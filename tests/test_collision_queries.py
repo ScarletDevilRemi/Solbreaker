@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pybullet as bullet
 
 from solbreaker.collision import CollisionWorld, Pose
 from solbreaker.battle import destructible_state
@@ -41,6 +42,20 @@ class StaticRayBatchTests(unittest.TestCase):
                     self.assertIs(self.world._static_rays(starts, ends), expected)
                 batch.assert_called_once_with(starts, ends, collisionFilterMask=8,
                                               numThreads=workers, physicsClientId=17)
+
+    def test_native_single_thread_bulk_preserves_order_and_exact_hits(self):
+        cid = bullet.connect(bullet.DIRECT)
+        self.addCleanup(bullet.disconnect, cid)
+        shape = bullet.createCollisionShape(bullet.GEOM_BOX, halfExtents=(1., 1., 1.), physicsClientId=cid)
+        box = bullet.createMultiBody(baseCollisionShapeIndex=shape, physicsClientId=cid)
+        bullet.setCollisionFilterGroupMask(box, -1, 8, -1, physicsClientId=cid)
+        self.world.cid = cid
+        self.world._ray_threads = 1
+        starts = [(i / 50. - 1.5, 2., .25) for i in range(150)]
+        ends = [(x, -2., z) for x, _, z in starts]
+        hits = tuple(self.world._static_rays(starts, ends))
+        self.assertEqual({h[0] for h in hits}, {box, -1})
+        self.assertEqual(hits, tuple(self.world._static_ray(a, b) for a, b in zip(starts, ends)))
 
     def test_single_ray_retains_the_scalar_entry_point(self):
         start, end = (0., 1., 0.), (0., 0., 0.)
