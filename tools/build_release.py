@@ -19,8 +19,8 @@ from tools.windows_bundle import RUNTIME, records
 
 # The Windows runtime crates retain the accepted build invocation. The legacy fixture is opt-in.
 WINDOWS_BUILD_DRIVERS = {
-    'tools/build_native.py': 'c4e78e4466f49404c90d0745e373c45e519900b36bf66a402141b4366a136c6d',
-    'solbreaker/native_platform.py': 'ce66b3204055a166ce4cb5d29371a8abe78b093e8f00419caab65628f5afb311',
+    'tools/build_native.py': '9ac49d35e2b7c0adef18e2b91839cc7273bf8088c9c9a7052a6454d08829d495',
+    'solbreaker/native_platform.py': 'ed138a48bb68911f5ecaa6811247ff4249f74075bd12b7e9756442a15ca475ec',
 }
 WINDOWS_INPUT_TAG = 'v0.1.0-alpha.5'
 WINDOWS_INPUT_COMMIT = '51c8f69242ab46f9be70fe199b2114fdf0338167'
