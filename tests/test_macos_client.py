@@ -143,6 +143,7 @@ class NativeGameTests(unittest.TestCase):
         self.assertTrue(macos_client.is_prepared(self.lab, self.connection))
         self.assertEqual(plistlib.loads(path.read_bytes())['CFBundleIdentifier'], previous)
         self.assertEqual(self.resources.call_count, 2)
+        self.assertFalse(macos_client.prepare_registration(self.lab)['restart_required'])
 
     def test_native_login_labels_preserve_unrelated_translations_and_map(self):
         import yaml

@@ -123,7 +123,7 @@ def main(argv=None):
     if args.command == 'camouflage' and args.vehicles and (args.set is not None or args.clear):
         camouflage.error('--vehicles cannot be combined with --set or --clear')
     try:
-        if args.command in ('prepare-client-registration', 'restore-t49-textures'):
+        if args.command == 'restore-t49-textures':
             from .platform_runtime import require_game_client
             require_game_client()
         if args.command in ('gui', 'tui'):
@@ -207,8 +207,13 @@ def main(argv=None):
                 result = prepare(args.game, args.output, profile, windows=args.windows,
                                  proton=args.proton, steam=args.steam)
         elif args.command == 'prepare-client-registration':
-            from .client_registration import install
-            result = install(args.lab)
+            from .platform_runtime import native_macos_client
+            if native_macos_client():
+                from .macos_client import prepare_registration
+                result = prepare_registration(args.lab)
+            else:
+                from .client_registration import install
+                result = install(args.lab)
         else:
             handlers = [logging.StreamHandler()]
             if args.log_file:

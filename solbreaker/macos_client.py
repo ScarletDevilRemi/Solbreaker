@@ -25,7 +25,7 @@ from .setup_progress import report
 
 APP = 'Solbreaker Local Game.app'
 RUNTIME = 'macos-native'
-CONTENT_VERSION = 2
+CONTENT_VERSION = 3
 EXECUTABLE = 'World of Tanks Blitz'
 PROFILE = 'SolbreakerConnection.json'
 CONNECTION_FILES = (*REGIONS, 'server_config_urls.yaml.dvpl', 'loginapp_wot.pubkey.dvpl')
@@ -124,9 +124,12 @@ def _verify_launch(app, identity):
 
 
 def _install_resources(resources, donor_resources, server_name):
-    from . import macos_game_login, macos_game_map
+    from . import macos_game_keyboard, macos_game_login, macos_game_map
     macos_game_map.install(resources, donor_resources)
     macos_game_login.install(resources, donor_resources, server_name)
+    macos_game_keyboard.install(resources, donor_resources)
+    menu = Path(__file__).with_name('assets') / 'macos-main-menu.nib'
+    atomic_write(_private_path(resources, 'Base.lproj/MainMenu.nib'), menu.read_bytes())
 
 
 def _seal(app, donor_resources, installation, profile, data, original_name, entitlements_path):
@@ -253,6 +256,16 @@ def _requested_profile(path, url):
     return None
 
 
+def prepare_registration(lab):
+    lab = Path(lab).expanduser().resolve(strict=True)
+    if not is_prepared(lab):
+        raise ValueError('Select a prepared native macOS game client folder')
+    with client_configuration_access(lab):
+        _, current, _ = _read_state(lab)
+        changed = _configure_locked(lab, current, upgrade=True)
+    return dict(client=str(lab), runtime=RUNTIME, content_version=CONTENT_VERSION, restart_required=changed)
+
+
 def connect(lab, *, profile=None, url=None):
     lab = Path(lab).expanduser().resolve(strict=True)
     if not is_prepared(lab):
@@ -287,3 +300,11 @@ def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
             args.append(str(replay))
         _run(args)
         return 0
+
+
+def replay_directory(lab):
+    """Locate recordings in the active game copy's App Sandbox container."""
+    _, _, info = _read_state(Path(lab).expanduser().resolve(strict=True))
+    identity = info['CFBundleIdentifier']
+    container = Path.home() / 'Library/Containers' / identity / 'Data'
+    return container / 'Library/Application Support' / identity / 'DAVAProject/replays'
