@@ -31,9 +31,10 @@ class RecordedDestinations:
     destinations: np.ndarray
     features: np.ndarray
     followed_by_shot: bool
+    future_path: np.ndarray | None = None
 
 
-def recorded_destinations(record, board, terrain, *, include_stops=False):
+def recorded_destinations(record, board, terrain, *, include_stops=False, sample_path=False):
     start = record['evidence']['period_start']
     shots = np.asarray(record['shots'], dtype=float)
     if shots.ndim != 1 or not np.isfinite(shots).all() or not np.isfinite(start):
@@ -75,7 +76,13 @@ def recorded_destinations(record, board, terrain, *, include_stops=False):
             if len(points)<2:
                 continue
             recorded_shot = bool(np.any((shots >= t) & (shots <= t+PERIOD+4.)))
-            yield RecordedDestinations(p, p-before, future, points, features, recorded_shot)
+            path = None
+            if sample_path:
+                horizons = np.array([PERIOD/3, 2*PERIOD/3, PERIOD])
+                path = np.column_stack([np.interp(t+horizons, times, axis) for axis in rows[:, 1:].T])
+                if np.any(np.linalg.norm(path-p, axis=1) > 45.*horizons):
+                    continue
+            yield RecordedDestinations(p, p-before, future, points, features, recorded_shot, path)
 
 
 def _observations(record, board, terrain):

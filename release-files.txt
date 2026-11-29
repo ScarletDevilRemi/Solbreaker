@@ -553,6 +553,7 @@ solbreaker/track_drive.py
 solbreaker/track_fall_damage.py
 solbreaker/train_bot.py
 solbreaker/train_bot_macro.py
+solbreaker/train_bot_path.py
 solbreaker/train_bot_position.py
 solbreaker/train_bot_seat_position.py
 solbreaker/train_bot_target.py
@@ -641,6 +642,7 @@ tests/test_static_visibility.py
 tests/test_steam_depot.py
 tests/test_terminal.py
 tests/test_time_stop.py
+tests/test_train_bot_path.py
 tests/test_training_reentry.py
 tests/test_training_room_bots.py
 tests/test_token_capacity.py

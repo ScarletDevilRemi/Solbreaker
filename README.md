@@ -235,6 +235,26 @@ To fit it, save the training-team activity along with the recorder tracks.
 Select `position-policy.json` under **My server → Bot positioning model** to
 try it in a local training room. The `serve`, `multiplayer-check` and
 `bot-evaluate` commands accept the same file through `--position-policy`.
+
+To train from the recorder's own path, use the trajectories saved by
+`--save-demonstrations`. This experimental model ranks minimap destinations
+by how closely they follow the player's movement at four, eight and twelve
+seconds. Training uses continuous windows with at least five metres of net
+movement at twelve seconds. Stops and loops that finish near their starting
+point fall outside that training sample. It uses the same launcher field.
+
+```sh
+.venv/bin/python -m solbreaker.train_bot_path --game "$game" --trajectories "$models/trajectories.json" --split-report "$models/training-report.json" --output "$models/path-policy.json"
+```
+
+The split report selects the original training games. For a fresh fit on
+other maps, replace `--split-report` and its path with `--hold-out-map` and
+the map keys to exclude. Maps that share the same geometry stay together.
+`--all-games` fits the deployment model on every supplied trajectory.
+`--label endpoint` uses the twelve-second destination alone for comparison.
+The command prints the model fingerprint and the number of training windows
+from each included game.
+
 For a team comparison against harder opposition, add `--room-difficulty hard`
 to `bot-evaluate`. Both teams receive the same difficulty in both side assignments.
 To compare two local positioning models, pass both paths to the same command.
