@@ -99,7 +99,11 @@ class MinimapPolicyTests(unittest.TestCase):
         b=self.bot(200,1,0.,0.); terrain=N(height=lambda x,z:0.)
         arena=N(started=10.,battle_mode='encounter',base_capture=N(point=N(contains=lambda p:False)),
                 terrain=terrain,vehicles={200:b})
-        director=N(arena=arena,navigation=N(nearest=lambda *a,**k:None),patrol_goal=lambda b,ai:(0.,0.,30.))
+        def unreachable(position, *, rings, blocked, entity):
+            self.assertEqual(entity, b.entity_id)
+            return None
+
+        director=N(arena=arena,navigation=N(nearest=unreachable),patrol_goal=lambda b,ai:(0.,0.,30.))
         runtime=PositionOrders(director,self.zero,(1,))
         runtime.boards[1]=self.board;stock=Order('regroup',(30.,0.,30.),3.)
         self.assertIs(runtime.order(b,N(route_bad_cells={}),12.,stock),stock)

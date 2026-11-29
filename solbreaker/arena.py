@@ -670,7 +670,7 @@ class Arena:
         return True
 
     @staticmethod
-    def _large_spawn_candidates(navigation, position, rings=18):
+    def _large_spawn_candidates(navigation, position, rings=18, *, entity=None):
         node = navigation.node(position)
         if node is None:
             return
@@ -683,7 +683,7 @@ class Arena:
                         continue
                     x, z = origin_x + dx, origin_z + dz
                     if not (0 <= x < navigation.nx and 0 <= z < navigation.nz
-                            and navigation.walkable[z, x]):
+                            and navigation.actor_walkable(entity, z * navigation.nx + x)):
                         continue
                     candidate = z*navigation.nx+x
                     point = navigation.point(candidate)
@@ -695,7 +695,6 @@ class Arena:
     def _settle_large_team_spawns(self, navigation):
         """Move formation cells off blockers or isolated navigation islands."""
         points = [list(team) for team in self.map_spec.team_spawns]
-        flat = navigation.walkable.ravel()
         minimum_spacing2 = 12.**2
         adjustments = {}
         routed = {
@@ -710,7 +709,7 @@ class Arena:
             position = self.world.poses[entity].position
             node = navigation.node(position)
             route = navigation.searches.get(entity) if entity in self.training_bots else None
-            if (node is not None and flat[node]
+            if (navigation.actor_walkable(entity, node)
                     and (entity not in self.training_bots or route is not None and route.route is not None)):
                 continue
             others = [other.position for other_entity, other in self.world.poses.items()
@@ -719,7 +718,7 @@ class Arena:
             anchors += sorted(routed[team], key=lambda point:
                               (point[0]-position[0])**2 + (point[2]-position[2])**2)
             candidates = (point for anchor in anchors
-                          for point in self._large_spawn_candidates(navigation, anchor))
+                          for point in self._large_spawn_candidates(navigation, anchor, entity=entity))
             seen = set()
             for x, _, z in candidates:
                 candidate_node = navigation.node((x, 0., z))

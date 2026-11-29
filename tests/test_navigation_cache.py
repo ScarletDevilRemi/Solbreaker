@@ -1,4 +1,5 @@
 from dataclasses import replace
+import math
 import multiprocessing as mp
 from pathlib import Path
 import struct
@@ -55,7 +56,7 @@ class NavigationCacheTests(unittest.TestCase):
         self.addCleanup(self.scene.close)
         self.store.load(self.scene, self.terrain)
 
-    def build(self, *, cached=True, entity=201, width=.7, engine_power=380.):
+    def build(self, *, cached=True, entity=201, width=.7, engine_power=380., other_slope=None):
         world = CollisionWorld.__new__(CollisionWorld)
         world.assets = self.scene
         world.terrain = self.terrain
@@ -64,12 +65,17 @@ class NavigationCacheTests(unittest.TestCase):
         vehicle = SimpleNamespace(tank_shapes=(('hull', np.array(((-width, -.3, -1.), (width, 1., 1.)))),),
             turret_node=None, max_slope=.5, definition=SimpleNamespace(mass=25000.,
                 drive=SimpleNamespace(engine_power_hp=engine_power, terrain_resistance=(1., 1.2, 1.4))))
-        world.assets_for = lambda ident: vehicle
+        vehicles = {entity: vehicle}
+        if other_slope is not None:
+            other = entity + 1
+            world.poses[other] = SimpleNamespace(position=(7., 0., -7.))
+            vehicles[other] = SimpleNamespace(**{**vars(vehicle), 'max_slope': other_slope})
+        world.assets_for = vehicles.__getitem__
         prepared = self.scene.mesh_files.prepared
         if not cached:
             self.scene.mesh_files.prepared = None
         try:
-            return finish(Navigation.build(world, (entity,), {entity: (7., 0., 7.)}))
+            return finish(Navigation.build(world, vehicles, {member: (7., 0., 7.) for member in vehicles}))
         finally:
             self.scene.mesh_files.prepared = prepared
 
@@ -80,6 +86,65 @@ class NavigationCacheTests(unittest.TestCase):
         self.assertEqual(first._landmark_fields, second._landmark_fields)
         a, b = first.searches[first_actor], second.searches[second_actor]
         self.assertEqual((a.start, a.goal, a.path, a.route), (b.start, b.goal, b.path, b.route))
+
+    def test_mixed_chassis_use_their_own_xml_grade_for_routes_and_corridors(self):
+        start, goal = (-14., 0., -6.), (14., 0., -6.)
+        hull = np.array(((-.7, 0., -1.), (.7, 1., 1.)))
+        angles = {1: math.radians(25), 2: math.radians(.1), 3: math.radians(.1)}
+        drive = SimpleNamespace(engine_power_hp=380., terrain_resistance=(1., 1.2, 1.4))
+        definition = SimpleNamespace(mass=25000., drive=drive)
+        world = SimpleNamespace(
+            poses={entity: SimpleNamespace(position=start) for entity in angles},
+            assets=SimpleNamespace(bounds=(-20., -16., 20., 16.), vertices=np.empty((0, 3)),
+                                   triangles=np.empty((0, 3), dtype=int), destructibles={}),
+            assets_for=lambda entity: SimpleNamespace(tank_shapes=(('hull', hull),), turret_node=None,
+                                                      max_slope=angles[entity], definition=definition),
+            _terrain_heights=lambda x, z: np.clip(x, -4., 4.) * .15,
+        )
+
+        def build(actors):
+            return finish(Navigation.build(world, actors, {i: goal for i in actors}))
+
+        # Both endpoints are on flats. Crossing the ramp between them requires
+        # 8.5 degrees. A mild hill for one tank remains a barrier for the other.
+        mixed, ordinary, restricted = build((1, 2, 3)), build((1,)), build((2,))
+        self.assertEqual(mixed.searches[1].path, ordinary.searches[1].path)
+        self.assertTrue(mixed.searches[1].path)
+        self.assertFalse(mixed.searches[2].path or restricted.searches[2].path)
+        self.assertIs(mixed.actor_climb_edges[2], mixed.actor_climb_edges[3])
+        self.assertEqual(mixed.actor_slopes[2], restricted.actor_slopes[2])
+        self.assertEqual(mixed.actor_climb_costs.get(2), restricted.actor_climb_costs.get(2))
+        self.assertEqual(mixed.actor_climb_costs.get(1), ordinary.actor_climb_costs.get(1))
+
+        mask = mixed.actor_climb_edges[2]
+        self.assertTrue(mixed.clear(start, goal))
+        self.assertFalse(mixed.clear(start, goal, climb_edges=mask))
+        self.assertTrue(mixed.clear(start, (-10., 0., -6.), climb_edges=mask))
+        # The body footprint and diagonal corner checks must match the grid
+        # this tank gets when it is alone, in both travel directions.
+        np.testing.assert_array_equal(mixed._edges & mask, restricted._edges)
+        np.testing.assert_array_equal(mixed.walkable.ravel() & mixed.actor_terrain_cells[2],
+                                      restricted.walkable.ravel())
+        hill = (0., 0., -6.)
+        self.assertEqual(mixed.nearest(hill, rings=0, entity=1), mixed.node(hill))
+        self.assertIsNone(mixed.nearest(hill, rings=0, entity=2))
+        self.assertFalse(mixed.clear(hill, (.1, 0., -6.), climb_edges=mask))
+        self.assertTrue(mixed.clear(hill, (.1, 0., -6.)))
+
+    def test_mixed_chassis_terrain_cache_reuses_constraints_by_grade(self):
+        limit = math.radians(.1)
+        cold = self.build(other_slope=limit)
+        warm = self.build(entity=213, other_slope=limit)
+        direct = self.build(cached=False, other_slope=limit)
+        self.assertGreater(cold.build_timings['nav_cache_misses'], 0)
+        self.assertEqual(warm.build_timings['nav_cache_misses'], 0)
+        self.assert_nav_equal(cold, warm, second_actor=213)
+        self.assert_nav_equal(cold, direct)
+        for label in ('actor_terrain_cells', 'actor_climb_edges'):
+            mask = getattr(cold, label)[202]
+            np.testing.assert_array_equal(mask, getattr(warm, label)[214])
+            np.testing.assert_array_equal(mask, getattr(direct, label)[202])
+            self.assertFalse(mask.flags.writeable)
 
     def test_prewarm_and_profile_reuse_preserve_paths_and_destruction(self):
         self.assertEqual(prewarm(self.scene.mesh_files.prepared, self.terrain, may_evict=lambda: False),

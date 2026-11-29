@@ -173,7 +173,7 @@ class PositionOrders:
         valid, goals = [0], [None]
         for i in range(1,len(kinds)):
             q = points[i]
-            node = nav.nearest((q[0],0.,q[1]), rings=2, blocked=ai.route_bad_cells)
+            node = nav.nearest((q[0], 0., q[1]), rings=2, blocked=ai.route_bad_cells, entity=eid)
             if node is not None:
                 valid.append(i); goals.append(nav.point(node))
         features = x[valid]

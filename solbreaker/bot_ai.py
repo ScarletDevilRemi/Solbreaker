@@ -1029,7 +1029,7 @@ class BotDirector:
             # real geometry; the normal drivetrain still validates each move.
             node=nav.node(bot.pose.position)
             rays=getattr(self.arena.world,'_static_rays',None)
-            if (node is None or nav.walkable.ravel()[node]
+            if (node is None or nav.actor_walkable(bot.entity_id, node)
                     or nav.node(end) is None or rays is None):return False
             width=self._traffic_size(bot)[0]
             offsets=(-width,0.,width)
@@ -1051,7 +1051,7 @@ class BotDirector:
     def _margin_escape(self, bot, ai, now):
         """Leave a conservative disc margin along the hull's current heading."""
         nav=self.navigation;node=nav.node(bot.pose.position)
-        if node is None or nav.walkable.ravel()[node]:
+        if node is None or nav.actor_walkable(bot.entity_id, node):
             ai.margin_goal=None
             return None
         x,y,z=bot.pose.position
@@ -1068,7 +1068,7 @@ class BotDirector:
         # Check two finite distances; never steer through an unavailable A*.
         for distance in (nav.radius*2.,nav.radius*3.):
             end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
-            if target is None or not nav.walkable.ravel()[target]:continue
+            if not nav.actor_walkable(bot.entity_id, target):continue
             end=(end[0],nav.point(target)[1],end[2])
             if not self._traffic_corridor_clear(bot,end):continue
             hits=rays([(x+dz*d,y+.8,z-dx*d) for d in offsets],
@@ -1539,7 +1539,7 @@ class BotDirector:
                 # physical geometry corridor check; never chase the enemy
                 # directly through an unavailable route.
                 entry=nav.point(search.start)
-                if (node is not None and not nav.walkable.ravel()[node]
+                if (node is not None and not nav.actor_walkable(bot.entity_id, node)
                         and math.dist(entry,bot.pose.position)<=nav.radius*2.):
                     x,y,z=bot.pose.position;ex,ey,ez=entry
                     distance=math.hypot(ex-x,ez-z)
