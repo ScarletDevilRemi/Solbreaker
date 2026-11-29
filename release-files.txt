@@ -360,6 +360,7 @@ solbreaker/bot_target_policy.py
 solbreaker/bot_team_openings.py
 solbreaker/bot_traffic.py
 solbreaker/bot_training_cli.py
+solbreaker/bot_training_output.py
 solbreaker/build_info.py
 solbreaker/camouflage.py
 solbreaker/captures.py
@@ -570,6 +571,7 @@ tests/test_bot_replay_evaluation.py
 tests/test_bot_target_policy.py
 tests/test_bot_team_openings.py
 tests/test_bot_training_cli.py
+tests/test_bot_training_output.py
 tests/test_camouflage.py
 tests/test_bot_combat.py
 tests/test_bot_contacts.py

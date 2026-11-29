@@ -76,9 +76,8 @@ def train_from_replays(manifest, game, output, *, save_demonstrations=False):
     payloads = (movement_data, target_data, _encode(reference), _encode(target_report), _encode(report))
     if save_demonstrations:
         payloads += (_encode(captures), _encode(allies))
-    output.mkdir(parents=True, exist_ok=True)
-    for name, data in zip(names, payloads):
-        atomic_write(output / name, data)
+    from .bot_training_output import publish_training
+    publish_training(output, dict(zip(names, payloads, strict=True)))
     return dict(matches=len(matches), output_dir=str(output), test=report['test'],
                 opponent_choice=target_report.get('reason'), human_reference=reference)
 
@@ -109,23 +108,25 @@ _MODEL_ENV = ('SOLBREAKER_BOT_POLICY', 'SOLBREAKER_TARGET_POLICY', 'SOLBREAKER_B
 
 @contextmanager
 def _model_snapshots(paths):
+    from .bot_training_output import stable_training_sources
     from .learned_bot import MAX_MODEL_BYTES
 
     fingerprints = {}
     snapshots = []
     with tempfile.TemporaryDirectory(prefix='solbreaker-bot-models-') as temporary:
-        for name, path, limit in zip(_MODEL_NAMES, paths, (MAX_MODEL_BYTES, 8192, 4096, 4096), strict=True):
-            if not path:
-                snapshots.append(None)
-                continue
-            with Path(path).expanduser().open('rb') as source:
-                raw = source.read(limit + 1)
-            if len(raw) > limit:
-                raise ValueError(f'Oversized {name} model')
-            snapshot = Path(temporary) / name
-            atomic_write(snapshot, raw)
-            snapshots.append(snapshot)
-            fingerprints[name] = hashlib.sha256(raw).hexdigest()
+        with stable_training_sources(paths) as sources:
+            for name, path, limit in zip(_MODEL_NAMES, sources, (MAX_MODEL_BYTES, 8192, 4096, 4096), strict=True):
+                if not path:
+                    snapshots.append(None)
+                    continue
+                with Path(path).expanduser().open('rb') as source:
+                    raw = source.read(limit + 1)
+                if len(raw) > limit:
+                    raise ValueError(f'Oversized {name} model')
+                snapshot = Path(temporary) / name
+                atomic_write(snapshot, raw)
+                snapshots.append(snapshot)
+                fingerprints[name] = hashlib.sha256(raw).hexdigest()
         yield snapshots, fingerprints
 
 

@@ -182,7 +182,9 @@ simulated seconds per wall-clock second. Set `--workers` to run multiple
 maps concurrently. Server bots keep using stock AI until
 you supply a model. In the desktop launcher, choose **My server → Bot movement
 model**, select `movement-policy.json` and start the server. Clear the field to
-use stock bots again. The optional `--target-policy` flag explicitly enables the
+use stock bots again. **Server benchmark → Test multiplayer** uses the selected
+model in its disposable training room and reports its decision counts.
+The optional `--target-policy` flag explicitly enables the
 experimental opponent choice. Native 11.22 live battle admission is still
 unavailable.
 

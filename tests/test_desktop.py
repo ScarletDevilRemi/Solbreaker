@@ -16,6 +16,10 @@ class DesktopTests(unittest.TestCase):
         for windows, flag in [(False, '--movement-policy'), (True, '-MovementPolicy')]:
             args = command('server', self.window.collect_settings(), windows=windows)
             self.assertEqual(args[args.index(flag) + 1], path)
+        (self.root / 'state').mkdir(exist_ok=True)
+        (self.root / 'state/manifest.json').write_text('{}')
+        check = command('multiplayer-check', self.window.collect_settings(), windows=False)
+        self.assertEqual(check[check.index('--movement-policy') + 1], path)
         field.clear()
         self.assertNotIn('--movement-policy', command('server', self.window.collect_settings(), windows=False))
 

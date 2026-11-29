@@ -38,10 +38,10 @@ class BotCommandTests(unittest.TestCase):
                         model.write_text('invalid replacement')
                         # A later server child must still see the original model.
                         compiled = subprocess.check_output([sys.executable, '-c',
-                            "import os; from solbreaker.bot_target_policy import TargetPolicy; "
-                            "print(TargetPolicy.load(os.environ['SOLBREAKER_TARGET_POLICY']).weights)"],
+                            "import json, os; from pathlib import Path; "
+                            "p=Path(os.environ['SOLBREAKER_TARGET_POLICY']); print(json.loads(p.read_bytes())['weights'])"],
                             text=True)
-                        self.assertEqual(compiled.strip(), '(1, 0, 0)')
+                        self.assertEqual(json.loads(compiled), [1, 0, 0])
                         raise RuntimeError('in server')
                 self.assertFalse(pinned.exists())
                 self.assertEqual(os.environ['SOLBREAKER_TARGET_POLICY'], 'original')

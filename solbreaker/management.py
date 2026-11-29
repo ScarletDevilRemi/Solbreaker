@@ -261,7 +261,10 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
     if action == 'multiplayer-check':
         if not (Path(state)/'manifest.json').is_file():
             raise ValueError('Сначала подготовь локальный сервер.')
-        return cli + ['multiplayer-check', '--state', state, '--output', str(PROJECT/'runtime/multiplayer-check.json')]
+        args = cli + ['multiplayer-check', '--state', state, '--output', str(PROJECT/'runtime/multiplayer-check.json')]
+        if settings.movement_policy:
+            args += ['--movement-policy', str(Path(settings.movement_policy).expanduser().absolute())]
+        return args
     if macos and client:
         if not settings.local_connection or not settings.local_profile_path.is_file():
             raise ValueError('Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.')

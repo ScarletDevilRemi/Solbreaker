@@ -404,9 +404,9 @@ class BotDirector:
             from .bot_opening import OpeningPolicy
             self.set_opening_policy(OpeningPolicy.load(opening_path).arm)
 
-    def set_opening_policy(self, arm, teams=(1, 2)):
+    def set_opening_policy(self, arm, teams=(1, 2), *, entities=None):
         from .bot_opening import OpeningChoices
-        self.opening_choices = OpeningChoices(self, arm, teams) if arm is not None else None
+        self.opening_choices = OpeningChoices(self, arm, teams, entities=entities) if arm is not None else None
         self.opening_policy_stats = self.opening_choices.stats if self.opening_choices is not None else {}
 
     def set_movement_policy(self, policy, teams=(1, 2), *, entities=None):

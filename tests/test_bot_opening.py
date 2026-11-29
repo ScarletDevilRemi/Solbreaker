@@ -39,6 +39,15 @@ class OpeningChoicesTests(unittest.TestCase):
         self.arena.battle_mode = 'elimination'
         self.assertFalse(OpeningChoices(self.director, 'circle', (1,)).goals)
 
+    def test_one_seat_policy_keeps_the_entire_friendly_roster_as_context(self):
+        near = OpeningChoices(self.director, 'three_circle', (1,), entities={5})
+        self.assertEqual(near.stats['configured_seats'], 1)
+        self.assertFalse(near.goals)
+        choice = OpeningChoices(self.director, 'circle', (1,), entities={5})
+        self.assertEqual(set(choice.goals), {5})
+        buddy = OpeningChoices(self.director, 'teammate_lane', (1,), entities={5})
+        self.assertEqual(buddy.goals, {5:self.patrols[4][0]})
+
     def test_local_server_opt_in_loads_and_control_matches_ignore_it(self):
         self.arena.training_bots = {eid:TrainingBot(eid) for eid in self.arena.vehicles}
         with TemporaryDirectory() as root:

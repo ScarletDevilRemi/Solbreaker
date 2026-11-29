@@ -29,8 +29,8 @@ class OpeningPolicy:
     def arm(self):
         return ARMS[max(range(len(ARMS)), key=self.utilities.__getitem__)]
 
-    def attach(self, director, team):
-        director.set_opening_policy(self.arm, (team,))
+    def attach(self, director, team, *, entities=None):
+        director.set_opening_policy(self.arm, (team,), entities=entities)
 
     def save(self, path):
         path = Path(path)
@@ -56,7 +56,8 @@ class OpeningPolicy:
 
 
 class OpeningChoices:
-    def __init__(self, director, arm, teams):
+    def __init__(self, director, arm, teams, *, entities=None):
+        selected = frozenset(entities) if entities is not None else None
         self.arena = arena = director.arena
         self.goals = {}
         self.stats = Counter()
@@ -69,10 +70,12 @@ class OpeningChoices:
         circle = arena.base_capture.point.position
         for team in teams:
             bots = [arena.vehicles[eid] for eid in director.patrols if arena.vehicles[eid].team == team]
-            self.stats['configured_seats'] += len(bots)
+            self.stats['configured_seats'] += sum(selected is None or v.entity_id in selected for v in bots)
             if arm == 'three_circle':
                 bots = sorted(bots, key=lambda v: (self._distance2(v.pose.position, circle), v.entity_id))[:3]
             for bot in bots:
+                if selected is not None and bot.entity_id not in selected:
+                    continue
                 if arm in ('circle', 'three_circle'):
                     goal = circle
                 elif arm == 'teammate_lane' and len(bots) > 1:

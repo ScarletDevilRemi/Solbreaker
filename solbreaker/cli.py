@@ -27,10 +27,6 @@ def main(argv=None):
     serve.add_argument('--sandbox', action='store_true', help='Allow sandbox controls in every battle')
     serve.add_argument('--state', type=Path, default=Path('data'))
     serve.add_argument('--resource-client', type=Path, help='prepared full client to use for server resources')
-    serve.add_argument('--movement-policy', type=Path, help='local learned movement model for training bots')
-    serve.add_argument('--movement-gate', type=Path, help='simulator-fitted gate for the matching movement model')
-    serve.add_argument('--target-policy', type=Path, help='local learned opponent-choice model for training bots')
-    serve.add_argument('--opening-policy', type=Path, help='simulator-selected opening patrol policy')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
     multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
@@ -53,10 +49,11 @@ def main(argv=None):
     opening.add_argument('--output-dir', required=True, type=Path)
     evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches against the stock training AI')
     evaluate.add_argument('--game', required=True, type=Path, help='installed game resources or Mac app')
-    evaluate.add_argument('--movement-policy', type=Path)
-    evaluate.add_argument('--movement-gate', type=Path)
-    evaluate.add_argument('--target-policy', type=Path)
-    evaluate.add_argument('--opening-policy', type=Path)
+    for command in (serve, multiplayer, evaluate):
+        command.add_argument('--movement-policy', type=Path, help='local learned movement model for training bots')
+        command.add_argument('--movement-gate', type=Path, help='simulator-fitted gate for the matching movement model')
+        command.add_argument('--target-policy', type=Path, help='local learned opponent-choice model for training bots')
+        command.add_argument('--opening-policy', type=Path, help='simulator-selected opening patrol policy')
     evaluate.add_argument('--maps', nargs='+', metavar='MAP')
     evaluate.add_argument('--seeds', nargs='+', type=int, metavar='SEED')
     evaluate.add_argument('--minutes', type=int, default=7)
@@ -184,7 +181,12 @@ def main(argv=None):
             result = fit_opening(args)
         elif args.command == 'multiplayer-check':
             from .multiplayer_check import run
-            result = asyncio.run(run(args.state))
+            from .bot_training_cli import serve_policies, _check_outputs
+            paths = (args.movement_policy, args.target_policy, args.movement_gate, args.opening_policy)
+            if args.output is not None:
+                _check_outputs([args.output], paths)
+            with serve_policies(*paths):
+                result = asyncio.run(run(args.state))
             if args.output is not None:
                 from .connection import atomic_write
                 atomic_write(args.output, (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode())
