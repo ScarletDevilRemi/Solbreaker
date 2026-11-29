@@ -17,6 +17,7 @@ docs/CLIENT_PATCHES.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
 docs/NATIVE_PHYSICS.md
+docs/NEURAL_PILOT.md
 docs/NEURAL_SELF_PLAY.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md

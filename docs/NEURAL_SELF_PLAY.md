@@ -2,6 +2,8 @@
 
 The standalone trainer runs full headless 7v7 Encounter games with Solbreaker's native server physics and an owned Blitz installation. PyTorch runs both inference and multi-agent PPO locally. Training has no account, Codex, LLM, Wargaming service or internet dependency after setup. The official Blitz client can remain closed.
 
+The first Mac pilot compared four controllers in 96 held-out games. [Measured outcomes and throughput](NEURAL_PILOT.md)
+
 ## Start on the Mac
 
 Use the prepared checkout and virtual environment. On a fresh machine, complete the repository's normal native server setup, then install PyTorch in its Python environment. The first pilot used Python 3.12 and PyTorch 2.15.0. For a Windows GPU, select the compatible CUDA build using the [PyTorch installer](https://pytorch.org/get-started/locally/).
