@@ -360,6 +360,7 @@ solbreaker/bot_reference.py
 solbreaker/bot_replay_evaluation.py
 solbreaker/bot_replay_loadouts.py
 solbreaker/bot_replay_spawns.py
+solbreaker/bot_replay_summary.py
 solbreaker/bot_roster.py
 solbreaker/bot_target_policy.py
 solbreaker/bot_team_openings.py
@@ -551,6 +552,7 @@ solbreaker/track_fall_damage.py
 solbreaker/train_bot.py
 solbreaker/train_bot_macro.py
 solbreaker/train_bot_position.py
+solbreaker/train_bot_seat_position.py
 solbreaker/train_bot_target.py
 solbreaker/training_config.py
 solbreaker/updates.py
@@ -576,6 +578,7 @@ tests/test_bot_reference.py
 tests/test_bot_replay_evaluation.py
 tests/test_bot_replay_loadouts.py
 tests/test_bot_replay_spawns.py
+tests/test_bot_replay_summary.py
 tests/test_bot_target_policy.py
 tests/test_bot_team_openings.py
 tests/test_bot_training_cli.py
@@ -588,6 +591,7 @@ tests/test_bot_engagement_tempo.py
 tests/test_bot_policy_evaluation.py
 tests/test_bot_position_agreement.py
 tests/test_bot_position_policy.py
+tests/test_bot_seat_position.py
 tests/test_captures.py
 tests/test_client_repairs.py
 tests/test_client_x11_input.py

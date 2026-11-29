@@ -238,6 +238,31 @@ To measure how closely the model follows recorded driving, run
 velocity and staying still. It reports the average error per battle and
 verifies the trajectory, model and split fingerprints against the training report.
 
+To train just the recorder's seat, start with the files from the positioning
+run above. Each match equips both teams from its replay and uses recorded
+starting pads where the replay identifies every friendly slot. The recorder
+uses the hard preset. The other thirteen slots use normal stock bots.
+
+```sh
+seat="$models/seat-position"
+.venv/bin/python -m solbreaker.train_bot_seat_position --game "$game" --inputs replays.json --report "$models/training-report.json" --reference "$models/position-policy.json" --reference-report "$models/position-training.json" --trajectories "$models/trajectories.json" --team-activity "$models/team-activity.json" --output-dir "$seat" --workers 3
+.venv/bin/python -m solbreaker.bot_replay_evaluation --game "$game" --inputs replays.json --report "$models/training-report.json" --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --loadouts recorded --spawns recorded --difficulty hard --partition test --jobs 2 --output "$seat/held-out-replays.json"
+```
+
+Training, model selection and confirmation use different simulator seeds on
+the training lineups. To continue an interrupted fit, repeat the trainer
+command with `--resume`. It verifies completed phases before reusing them.
+The second command evaluates the frozen policy on the
+historical test lineups. Add `--transfer-only` to the trainer command to
+test those training rosters on three other Encounter maps with their standard
+starts. The generated `seat-position-policy.json` also works in the launcher's
+**Bot positioning model** field.
+
+When repeating the recorder-seat evaluation with other `--seed` values, use
+`.venv/bin/python -m solbreaker.bot_replay_summary run1.json run2.json --output pooled.json`.
+It averages seeds within each held-out game, counts each human game once and
+checks that all runs used the same lineups, available replay evidence and models.
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.
