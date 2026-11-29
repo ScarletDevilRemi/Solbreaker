@@ -113,12 +113,21 @@ client.** The first standard match on Mines returned to the garage during
 loading because the client could not read the server’s 11.21 `Avatar`
 fields. The server now declines battle starts from the garage and training
 rooms, and attempts to rejoin a live battle, before loading the arena.
+The live battle adapter still needs the 11.22 Avatar and Vehicle property
+and method definitions. [Compatibility findings](docs/SOURCES.md).
 In the native game, the player dismissed the battle notice, selected the
 M48 Patton in the garage and created a Mines Encounter training room.
 The room showed the tank on Team A. The room browser listed its creator
 and one of twenty player slots occupied.
 In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
 ran at 60 simulation steps per second.
+
+The Mac server loaded 7,277 of the 7,301 selectable chassis, turret, gun and
+engine combinations from the installed game. It declines 24 combinations
+across the T-43, E 75, two Škoda variants and Titan Strife because their
+collision parts or armor material values could not be resolved.
+Terrain, collision geometry, team spawn heights and bot navigation prepared
+successfully for all 61 stock map choices and Solbreaker's Proving Ground.
 
 To check multiplayer on the server, point the command below at prepared
 server state. It uses the configured game resources and creates two
