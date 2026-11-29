@@ -415,11 +415,11 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         # The manifest vehicle is used to build actual arena collision assets,
         # so it takes the same narrow battle-only route as a selected garage
         # vehicle.  Lobby/catalog decoding never reaches this loader.
-        from .armor import load_battle_vehicle
+        from .armor import load_playable_vehicle
         from .progression import ProgressionService
-        self.definition = ProgressionService._require_battle_ready(load_battle_vehicle(
+        self.definition = load_playable_vehicle(
             Path(server.manifest['game']),*selection,
-            VehicleConfiguration.parse(configuration) if configuration is not None else None))
+            VehicleConfiguration.parse(configuration) if configuration is not None else None)
         self.progression = None
         self.progression_catalog = None
         if server.manifest.get('vehicle_progression', True):
@@ -1150,6 +1150,9 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                     entity_a=event.actor, entity_b=event.target, **event.data)
             elif event.kind in ('proving_range_series', 'proving_sector_restored'):
                 self.server.event(event.kind, arena_id=arena.result_id,
+                                  entity_id=event.actor, **event.data)
+            elif event.kind == 'practice_catalog_status' and not event.data['selected']:
+                self.server.event('practice_target_unavailable', arena_id=arena.result_id,
                                   entity_id=event.actor, **event.data)
             elif event.kind == 'drive_trace':
                 self.server.event('training_drive_trace', arena_id=arena.result_id,

@@ -122,10 +122,10 @@ def modules(game, target):
 
 
 def definition(game, target, packed_modules=0):
-    from .armor import load_battle_vehicle
+    from .armor import load_playable_vehicle
 
     configuration = modules(game, target).configuration(packed_modules) if packed_modules else None
-    entry = load_battle_vehicle(game, target.nation, target.model, configuration)
+    entry = load_playable_vehicle(game, target.nation, target.model, configuration)
     weapon = entry.weapon
     values = (entry.drive.forward, entry.drive.reverse, entry.drive.rotation, entry.health, weapon.reload)
     if (int.from_bytes(entry.descriptor[:2], 'little') != target.compact_id

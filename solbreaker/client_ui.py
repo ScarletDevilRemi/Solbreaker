@@ -67,7 +67,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 45
+SANDBOX_BINDINGS_VERSION = 46
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -81,7 +81,7 @@ SANDBOX_BINDING_STRINGS = {
                  'God': 'Toggle God Mode', 'God0': 'God Mode off', 'God1': 'God Mode on',
                  'TsGear': 'Time Stop is unavailable while a consumable is active.',
                  'Picked': 'Target selected. Place it with Num 4.',
-                 'NoTank': 'The selected tank cannot be used on this Polygon.',
+                 'NoTank': 'Choose another gun, turret or tank for this target.',
                  'Jump': 'Gravity Force thruster',
                  'Boost0': 'Boost off', 'Boost1': 'Boost on',
                  'Fly0': 'Flight off', 'Fly1': 'Flight on',
@@ -103,7 +103,7 @@ SANDBOX_BINDING_STRINGS = {
                  'God': 'Режим бога', 'God0': 'Режим бога выключен', 'God1': 'Режим бога включён',
                  'TsGear': 'Остановка времени недоступна, пока действует снаряжение.',
                  'Picked': 'Мишень выбрана. Чтобы поставить её, нажми Num 4.',
-                 'NoTank': 'Выбранный танк недоступен на этом Полигоне.',
+                 'NoTank': 'Выбери другое орудие, башню или танк для мишени.',
                  'Jump': 'Прыгнуть в «Гравитации»',
                  'Boost0': 'Форсаж выключен', 'Boost1': 'Форсаж включён',
                  'Fly0': 'Полёт выключен', 'Fly1': 'Полёт включён',

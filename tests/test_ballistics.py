@@ -19,6 +19,21 @@ from solbreaker.vehicle_data import ArmorMaterial, Component, Shell
 
 
 class ArmorMaterialTests(TestCase):
+    def test_battle_admission_caches_verdicts_per_selected_loadout(self):
+        from solbreaker.armor import load_playable_vehicle
+        from solbreaker.vehicle_data import VehicleConfiguration
+
+        invalid = Mock(armor_states_controller=None)
+        valid = Mock(armor_states_controller=None)
+        config = VehicleConfiguration(turret='turret_02', gun='gun_07')
+        with (patch('solbreaker.armor.load_battle_vehicle', side_effect=(invalid, invalid, valid)),
+              patch('solbreaker.armor.ArmorModel', side_effect=(ValueError('missing gun_07'), object())) as build):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, r'test/Tank .*turret_02, gun_07.*missing gun_07'):
+                    load_playable_vehicle('game', 'test', 'Tank', config)
+            self.assertIs(load_playable_vehicle('game', 'test', 'Tank'), valid)
+            self.assertEqual(build.call_count, 2)
+
     def test_unassigned_faces_do_not_replace_indexed_vehicle_armor(self):
         def entity(name, mesh):
             return {'name': name, 'components': {'render': {

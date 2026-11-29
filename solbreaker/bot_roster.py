@@ -92,7 +92,6 @@ def _catalog(game):
     return tuple(sorted(result, key=lambda item: item.key))
 
 
-@lru_cache(maxsize=64)
 def _geometry_supported(game, definition):
     """Check the exact module configuration before sharing a frozen recipe.
 
@@ -100,12 +99,8 @@ def _geometry_supported(game, definition):
     cannot establish. Only its verdict is retained, never meshes or a scene.
     The selected human vehicle does not pass through this NPC admission path.
     """
-    from .armor import ArmorModel
-    try:
-        ArmorModel(game, definition)
-    except (OSError, ValueError):
-        return False
-    return True
+    from .armor import battle_geometry_issue
+    return battle_geometry_issue(game, definition) is None
 
 
 @lru_cache(maxsize=96)

@@ -2598,8 +2598,9 @@ class Arena:
             if not target.installed:
                 raise ValueError('Missing Polygon vehicle resources')
             selected = definition(self.practice_game, target, selection >> 16)
-        except (KeyError, OSError, ValueError, ParseError):
-            self.emit('practice_catalog_status', player.entity_id, selected=False)
+        except (KeyError, OSError, ValueError, ParseError) as error:
+            self.emit('practice_catalog_status', player.entity_id, selected=False,
+                      selection=selection, reason=str(error))
             return
         controls.practice_target = selected
         self.emit('practice_catalog_status', player.entity_id, selected=True)
@@ -2671,8 +2672,9 @@ class Arena:
         if new_scene:
             try:
                 assets = self._make_practice_scene(selected)
-            except (OSError, ValueError, ParseError):
-                self.emit('practice_catalog_status', player_vehicle.entity_id, selected=False)
+            except (OSError, ValueError, ParseError) as error:
+                self.emit('practice_catalog_status', player_vehicle.entity_id, selected=False,
+                          vehicle=f'{selected.nation}/{selected.name}', reason=str(error))
                 return
         changed = assets is not current
         try:

@@ -187,21 +187,6 @@ class ProgressionService:
         """Definition for a stored descriptor and supported shell; reproduce the descriptor."""
         return self._decode_with_loader(descriptor, shells, load_vehicle)
 
-    @staticmethod
-    def _require_battle_ready(definition):
-        """Reject controller layouts whose state transition is not simulated.
-
-        Collision can query an immutable snapshot for a validated
-        ``MovableArmor`` vehicle, but the arena does not yet evaluate XML
-        health conditions and publish the corresponding state transition.
-        Admitting such a vehicle would freeze its plates at an arbitrary
-        state, so only default-state controllers are battle-ready for now.
-        """
-        controller = definition.armor_states_controller
-        if controller is not None and any(state.kind == 'health' for state in controller.states):
-            raise ValueError('Health-triggered movable armor is not battle-ready')
-        return definition
-
     def _decode_with_loader(self, descriptor, shells, loader):
         """Shared descriptor reproduction with an explicit definition loader."""
         research, configuration, raw = self._configuration(descriptor,shells)
@@ -228,11 +213,10 @@ class ProgressionService:
 
         Garage, catalog and editor flows intentionally continue through
         :meth:`_decode`.  This route is used only while constructing an arena,
-        where the collision geometry guard in ``load_battle_vehicle`` applies.
+        where the selected modules must pass the battle geometry checks.
         """
-        from .armor import load_battle_vehicle
-        return self._require_battle_ready(
-            self._decode_with_loader(descriptor, shells, load_battle_vehicle))
+        from .armor import load_playable_vehicle
+        return self._decode_with_loader(descriptor, shells, load_playable_vehicle)
 
     def definition_for(self, type_cd, configuration=None):
         research = self.resolve_type(type_cd)

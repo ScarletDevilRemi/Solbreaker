@@ -614,6 +614,38 @@ def load_battle_vehicle(game: Path, nation='usa', name='M2_lt', configuration=No
     return definition
 
 
+@lru_cache(maxsize=128)
+def battle_geometry_issue(game, definition):
+    """Cache a verdict for the selected modules without retaining their mesh arrays."""
+    try:
+        geometry = (load_movable_armor_geometry(game, definition.nation, definition.name)
+                    if definition.armor_states_controller is not None else None)
+        ArmorModel(game, definition, movable_geometry=geometry)
+    except (ValueError, OSError) as error:
+        return str(error)
+    return None
+
+
+def load_playable_vehicle(game, nation, name, configuration=None):
+    """Validate the choice before accepting it into a battle or changing a target."""
+    try:
+        vehicle = load_battle_vehicle(game, nation, name, configuration)
+        controller = vehicle.armor_states_controller
+        if controller is not None and any(state.kind == 'health' for state in controller.states):
+            raise ValueError('Health-triggered movable armor is not battle-ready')
+        issue = battle_geometry_issue(game, vehicle)
+        if issue is not None:
+            raise ValueError(issue)
+    except (ValueError, OSError) as error:
+        choice = f'{nation}/{name}'
+        if isinstance(configuration, VehicleConfiguration):
+            tags = ', '.join(tag for tag in (configuration.turret, configuration.gun) if tag)
+            if tags:
+                choice += f' ({tags})'
+        raise ValueError(f'{choice}: {error}. Choose another vehicle or module configuration.') from error
+    return vehicle
+
+
 class ArmorModel:
     def __init__(self, game, definition=None, *, movable_geometry=None):
         definition = definition or load_vehicle(Path(game))
@@ -693,8 +725,9 @@ class ArmorModel:
             required.remove(definition.gun.geometry)
         if casemate:
             required.remove(definition.turret.geometry)
-        if {p[0] for p in self.parts} != required:
-            raise ValueError('Incomplete armor geometry')
+        present = {p[0] for p in self.parts}
+        if present != required:
+            raise ValueError('Incomplete armor geometry: ' + ', '.join(sorted(required ^ present)))
         # A sphere about the hull origin, conservative for every gun/turret
         # angle. Used only to reject distant projectile segments cheaply.
         self.radius = max(float(np.linalg.norm(p[1],axis=2).max()) +

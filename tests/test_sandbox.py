@@ -580,6 +580,29 @@ class SandboxTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'Incompatible'):
             choices.configuration(0x0100)
 
+    def test_invalid_target_keeps_the_previous_selection_and_existing_vehicles(self):
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.)
+        arena.world = Mock()
+        arena.practice_game = Path('local-game')
+        arena.practice_target = previous = object()
+        occupants = dict(arena.vehicles)
+        catalog = {0x0101: SimpleNamespace(installed=True)}
+        reason = 'Missing gun_07 in the selected turret'
+        with (patch('solbreaker.practice_catalog.catalog', return_value=catalog),
+              patch('solbreaker.practice_catalog.definition', side_effect=ValueError(reason))):
+            request = sandbox.Control(sandbox.token(arena), 1, sandbox.PICK_TARGET, 0x0101, 0., 0., 0.)
+            arena.sandbox_control(1, request)
+        self.assertIs(arena.practice_target, previous)
+        self.assertEqual(arena.world.mock_calls, [])
+        self.assertEqual(arena.vehicles, occupants)
+        event = arena.events[-1]
+        self.assertEqual(event.kind, 'practice_catalog_status')
+        self.assertEqual(event.actor, arena.vehicle_for(1).entity_id)
+        self.assertEqual(event.data, dict(selected=False, selection=0x0101, reason=reason))
+
     def test_teleport_requires_sandbox_and_a_clear_destination(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)
         arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)
