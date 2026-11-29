@@ -25,7 +25,7 @@ from .setup_progress import report
 
 APP = 'Solbreaker Local Game.app'
 RUNTIME = 'macos-native'
-CONTENT_VERSION = 3
+CONTENT_VERSION = 4
 EXECUTABLE = 'World of Tanks Blitz'
 PROFILE = 'SolbreakerConnection.json'
 CONNECTION_FILES = (*REGIONS, 'server_config_urls.yaml.dvpl', 'loginapp_wot.pubkey.dvpl')

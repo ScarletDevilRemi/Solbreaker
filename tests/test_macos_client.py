@@ -156,3 +156,22 @@ class NativeGameTests(unittest.TestCase):
         self.assertEqual(mapping['Local PoC'], 'Custom: "local"')
         self.assertEqual(mapping['Login/LogInScreen/LoginWithWGN'], labels['Login/LogInScreen/LoginWithWGN'])
         self.assertEqual(mapping['Login/NewGame/GameButton'], 'CREATE LOCAL ACCOUNT')
+
+    def test_native_locale_tables_cover_every_advertised_match_mode(self):
+        import yaml
+        from solbreaker import profile
+        from solbreaker.training_config import BATTLE_MODES
+
+        keys = {'Local/TargetTitle', profile.PROVING_GROUND_TITLE, profile.PROVING_GROUND_DESCRIPTION}
+        for mode in BATTLE_MODES:
+            for returning in (True, False):
+                for values in profile.game_mode_descriptions(returning, mode).values():
+                    keys.update(v for v in values.values() if v.startswith('Local/'))
+        for russian in (True, False):
+            labels = macos_game_login._server_labels(russian)
+            encoded = macos_game_login._labels(b'"Stock": "original"\n', {}, 'Solbreaker', labels)
+            decoded = yaml.safe_load(encoded)
+            self.assertTrue(keys <= decoded.keys())
+            self.assertEqual(decoded['Local/TargetTitle'], 'ПОЛИГОН' if russian else 'TRAINING GROUND')
+            self.assertEqual(decoded['Stock'], 'original')
+            self.assertNotIn('Local/SbGod', decoded)

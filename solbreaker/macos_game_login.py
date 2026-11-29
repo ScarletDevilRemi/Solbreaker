@@ -27,10 +27,27 @@ RU = {
 }
 
 
-def _labels(raw, labels, server_name):
+def _server_labels(russian):
+    from .client_battle_settings import STRINGS
+    from .client_ui import BOT_QUEUE_STRINGS, LOCAL_MODE_STRINGS, STRINGS_EN, STRINGS_RU
+    from .localization import LABELS, login_error_labels
+    from .profile import TRAINING_RETURN
+
+    relative, locale, index = (STRINGS_RU, 'ru', 0) if russian else (STRINGS_EN, 'en', 1)
+    return {
+        **LOCAL_MODE_STRINGS[relative],
+        **BOT_QUEUE_STRINGS[relative],
+        TRAINING_RETURN: STRINGS[locale]['ReturnToBattle'],
+        **{key: values[index] for key, values in LABELS.items() if key.startswith('Local/')},
+        **login_error_labels(index),
+    }
+
+
+def _labels(raw, labels, server_name, additions=None):
     # Native locale files are flat, quoted scalar tables. Preserve unrelated
     # bytes, escaping and translations, including added map names.
-    labels = {**labels, LEGACY_SERVER_NAME: server_name, SERVER_NAME: server_name}
+    required = set(labels)
+    labels = {**(additions or {}), **labels, LEGACY_SERVER_NAME: server_name, SERVER_NAME: server_name}
     pattern = re.compile(r'^"(' + '|'.join(map(re.escape, labels)) + r')": [^\r\n]*', re.MULTILINE)
     found = set()
 
@@ -43,7 +60,7 @@ def _labels(raw, labels, server_name):
 
     result = pattern.sub(replace, raw.decode('utf-8'))
     missing = labels.keys() - found
-    if missing - {LEGACY_SERVER_NAME, SERVER_NAME}:
+    if missing & required:
         raise ValueError('The Mac game lacks expected login labels')
     rows = [json.dumps(k) + ': ' + json.dumps(labels[k], ensure_ascii=False) for k in sorted(missing)]
     return (result.rstrip('\r\n') + '\n' + ''.join(row + '\n' for row in rows)).encode()
@@ -74,4 +91,5 @@ def install(resources: Path, source: Path, server_name: str):
             'Login/LogInScreen/LoginWithWGN': EN['Login/LogInScreen/LoginWithWGN'],
             'Login/NewGame/GameButton': EN['Login/NewGame/GameButton'],
         }
-        atomic_write(path, dvpl.encode(_labels(dvpl.read(path), labels, server_name)))
+        game_labels = _server_labels(path.name == 'ru.yaml.dvpl')
+        atomic_write(path, dvpl.encode(_labels(dvpl.read(path), labels, server_name, game_labels)))
