@@ -19,6 +19,18 @@ class StaticRayBatchTests(unittest.TestCase):
         self.world.cid = 17
         self.world._ray_threads = 2
 
+    def test_macos_bulk_rays_avoid_pybullet_named_semaphores(self):
+        starts = [(0., 1., 0.)] * 128
+        ends = [(0., 0., 0.)] * len(starts)
+        for platform, expected in (('darwin', 1), ('linux', 2), ('win32', 2)):
+            with (self.subTest(platform=platform), patch('solbreaker.collision.sys.platform', platform),
+                  patch('solbreaker.collision.os.sched_getaffinity', return_value={0, 1}, create=True),
+                  patch('solbreaker.collision.bullet.rayTestBatch') as batch):
+                world = CollisionWorld(None, None, incremental=True)
+                self.addCleanup(world.close)
+                world._static_rays(starts, ends)
+                self.assertEqual(batch.call_args.kwargs['numThreads'], expected)
+
     def test_only_large_batches_use_two_workers_and_preserve_results(self):
         for count, workers in ((1, 1), (127, 1), (128, 2), (512, 2)):
             with self.subTest(count=count):

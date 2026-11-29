@@ -11,6 +11,7 @@ import os
 import re
 from pathlib import Path
 import struct
+import sys
 import time
 
 import numpy as np
@@ -653,7 +654,9 @@ class CollisionWorld:
         self.vehicle_assets = dict(vehicle_assets or {})
         available_cpus = (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity')
                           else os.cpu_count() or 1)
-        self._ray_threads = min(2, available_cpus)
+        # PyBullet 3.2.7's Darwin ray pool closes its named semaphores without
+        # unlinking them. Repeated world creation eventually exhausts the host.
+        self._ray_threads = 1 if sys.platform == 'darwin' else min(2, available_cpus)
         # Accepted driving model. Keep the historical flag names for launch
         # compatibility; explicit 0 still selects the legacy solver.
         self.experimental_6dof = (os.environ.get('SOLBREAKER_EXPERIMENTAL_6DOF', '1') == '1'
