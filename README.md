@@ -247,13 +247,16 @@ uses the hard preset. The other thirteen slots use normal stock bots.
 seat="$models/seat-position"
 .venv/bin/python -m solbreaker.train_bot_seat_position --game "$game" --inputs replays.json --report "$models/training-report.json" --reference "$models/position-policy.json" --reference-report "$models/position-training.json" --trajectories "$models/trajectories.json" --team-activity "$models/team-activity.json" --output-dir "$seat" --workers 3
 .venv/bin/python -m solbreaker.bot_replay_evaluation --game "$game" --inputs replays.json --report "$models/training-report.json" --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --loadouts recorded --spawns recorded --difficulty hard --partition test --jobs 2 --output "$seat/held-out-replays.json"
+.venv/bin/python -m solbreaker.bot_position_agreement --game "$game" --model "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --prior-position-report "$models/position-training.json" --trajectories "$models/trajectories.json" --report "$models/training-report.json" --output "$seat/recorded-driving.json"
 ```
 
 Training, model selection and confirmation use different simulator seeds on
 the training lineups. To continue an interrupted fit, repeat the trainer
 command with `--resume`. It verifies completed phases before reusing them.
 The second command evaluates the frozen policy on the
-historical test lineups. Add `--transfer-only` to the trainer command to
+historical test lineups. The third compares its 12-second forecasts with recorded movement
+using the original trajectories and the two linked training reports.
+Add `--transfer-only` to the trainer command to
 test those training rosters on three other Encounter maps with their standard
 starts. The generated `seat-position-policy.json` also works in the launcher's
 **Bot positioning model** field.

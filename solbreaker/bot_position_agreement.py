@@ -70,27 +70,54 @@ def compare(game, model, records, split):
                       'Each scorable match has equal weight in its partition.')
 
 
+def _verify_sources(proof, sources, prior):
+    inputs = proof['input_sha256']
+    if proof['model_sha256'] != sources['model'] or inputs['split_report'] != sources['split_report']:
+        raise ValueError('Files differ from the frozen positioning model or split')
+    if proof.get('schema') == 'solbreaker-seat-position-v1':
+        if prior is None:
+            raise ValueError('Supply the first training receipt with --prior-position-report')
+        origins = proof['model_origins']
+        if (not isinstance(origins, dict) or origins.get('first_model') != 'matched_first_training_report'
+                or origins.get('first_training_report_sha256') != sources['prior_position_report']):
+            raise ValueError('Recorder-seat training receipt does not bind this prior position report')
+        from .train_bot_seat_position import model_origins
+        # Validate the first model, imitation checkpoint and shared split.
+        # Preserve the seat trainer's declared origin for an external checkpoint.
+        model_origins(inputs, reconstructed=False, receipt=prior)
+        inputs = json.loads(prior)['input_sha256']
+    elif prior is not None:
+        raise ValueError('--prior-position-report applies only to recorder-seat training receipts')
+    if inputs['trajectories'] != sources['trajectories']:
+        raise ValueError('Trajectories differ from the frozen positioning training inputs')
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ('game', 'model', 'position-report', 'trajectories', 'report', 'output'):
         parser.add_argument('--'+flag, type=Path, required=True)
+    parser.add_argument('--prior-position-report', type=Path,
+                        help='First position-training.json bound by a recorder-seat training receipt')
     args = parser.parse_args(argv)
-    inputs = (args.model, args.position_report, args.trajectories, args.report)
+    inputs = (args.model, args.position_report, args.trajectories, args.report, args.prior_position_report)
     try:
         _check_outputs([args.output], inputs)
         with stable_training_sources(inputs) as files:
             with files[0].open('rb') as stream:
                 raw = stream.read(65537)
             model = PositionPolicy.from_bytes(raw)
-            provenance, tracks, original = [p.read_bytes() for p in files[1:]]
+            provenance, tracks, original = [p.read_bytes() for p in files[1:4]]
+            prior = files[4].read_bytes() if files[4] else None
         sources = dict(model=sha256(raw).hexdigest(), trajectories=sha256(tracks).hexdigest(),
                        split_report=sha256(original).hexdigest(), position_report=sha256(provenance).hexdigest())
         proof = json.loads(provenance)
-        if (proof['model_sha256'] != sources['model'] or any(
-                proof['input_sha256'][key] != sources[key] for key in ('trajectories', 'split_report'))):
-            raise ValueError('Files differ from the frozen positioning model or its training inputs')
+        if prior is not None:
+            sources['prior_position_report'] = sha256(prior).hexdigest()
+        _verify_sources(proof, sources, prior)
         report = compare(resolve_resource_root(args.game), model, json.loads(tracks), json.loads(original)['split'])
         report['source_sha256'] = sources
+        if prior is not None:
+            report['model_origins'] = proof['model_origins']
         args.output.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(args.output, (json.dumps(report, indent=2, allow_nan=False)+'\n').encode())
     except (ValueError, OSError, KeyError, TypeError) as exc:
