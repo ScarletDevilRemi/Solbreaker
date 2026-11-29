@@ -79,6 +79,17 @@ def terrain():
 
 
 class MassModelTests(unittest.TestCase):
+    def test_single_triangle_turret_retains_its_real_bounds(self):
+        hull = box((-1., 0., -2.), (1., 1., 2.))
+        turret = np.array(((-.1, -.05, -.2), (0., .05, .2), (.1, -.05, -.2)))
+        parts = vehicle_proxies((('hull', hull), ('turret', turret)), 'turret', (1., 2.))
+        self.assertEqual(parts[1].kind, 'box')
+        self.assertEqual(parts[1].center, (0., 0., 0.))
+        self.assertEqual(parts[1].half_extents, (.1, .05, .2))
+        with self.assertRaisesRegex(ValueError, 'Degenerate vehicle proxy geometry'):
+            vehicle_proxies((('hull', hull), ('turret', turret * (1., 0., 1.))),
+                            'turret', (1., 2.))
+
     def test_cache_keeps_the_exact_mass_model_at_different_turret_angles(self):
         from solbreaker.mass_properties import VehicleMassModel, from_named_meshes
         from solbreaker.orientation import matrix

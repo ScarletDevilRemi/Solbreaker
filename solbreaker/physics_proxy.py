@@ -34,14 +34,16 @@ def _vector(values, length, message):
     return result
 
 
-def _component(vertices):
+def _component(vertices, *, prism):
     try:
         if np.iscomplexobj(vertices):
             raise ValueError('Invalid vehicle proxy geometry')
         vertices = np.asarray(vertices, dtype=float)
     except (TypeError, ValueError, OverflowError) as error:
         raise ValueError('Invalid vehicle proxy geometry') from error
-    if (vertices.ndim != 2 or vertices.shape[1:] != (3,) or len(vertices) < 4
+    # Some casemates have a single indexed turret triangle. Its three axis
+    # extents define the box just as they would on a larger turret mesh.
+    if (vertices.ndim != 2 or vertices.shape[1:] != (3,) or len(vertices) < (4 if prism else 3)
             or not np.isfinite(vertices).all()):
         raise ValueError('Invalid vehicle proxy geometry')
     low, high = vertices.min(axis=0), vertices.max(axis=0)
@@ -128,9 +130,10 @@ def vehicle_proxies(tank_shapes, turret_node, support):
         if not isinstance(name, str) or not name or name in names:
             raise ValueError('Invalid vehicle proxy component name')
         names.add(name)
-        vertices, low, high, center, half_extents = _component(source)
         track = name.startswith('chassis_track_')
-        if name == 'hull' or track:
+        prism_part = name == 'hull' or track
+        vertices, low, high, center, half_extents = _component(source, prism=prism_part)
+        if prism_part:
             prism = _prism(vertices, low, high, track=track)
             parts.append(ProxyPart(name, 'prism', center, half_extents, prism))
         else:
