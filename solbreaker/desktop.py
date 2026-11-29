@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
     QVBoxLayout, QWidget)
 
 from . import __version__, benchmark_submission, discovery, updates
-from .management import PROJECT, Manager, Settings, friendly_error, has_prepared_copy, log_tail, read_log
+from .management import PROJECT, Manager, Settings, friendly_error, has_prepared_copy, log_tail, macos_client_status, read_log
 from .build_info import COMPATIBILITY
 from .connection import atomic_write
 from .replay_inspector import ReplayError, load_replay
@@ -783,9 +783,9 @@ class BenchmarkDialog(QDialog):
 class Window(QMainWindow):
     update_progress = Signal(str, object, object, object)
 
-    def __init__(self, config, *, host_only=None):
+    def __init__(self, config, *, macos=None):
         super().__init__()
-        self.host_only = sys.platform == 'darwin' if host_only is None else host_only
+        self.macos = sys.platform == 'darwin' if macos is None else macos
         self.config = Path(config)
         self.manager = Manager(Settings.load(config))
         self.update_kind = updates.package_kind(PROJECT)
@@ -837,14 +837,14 @@ class Window(QMainWindow):
         brand.setWordWrap(False)
         brand.setAlignment(Qt.AlignCenter)
         navigation.addWidget(brand)
-        caption = 'macOS 11.22 · Windows 11.21' if self.host_only else COMPATIBILITY
+        caption = 'macOS 11.22 · Windows 11.21' if self.macos else COMPATIBILITY
         version = label(caption, 'muted')
         version.setAlignment(Qt.AlignCenter)
         navigation.addWidget(version)
         navigation.addSpacing(24)
         self.nav = []
         self.stack = QStackedWidget()
-        first_page = tr('Ресурсы сервера') if self.host_only else tr('Игра')
+        first_page = tr('Игра')
         for index, name in enumerate((first_page, tr('Мой сервер'), tr('Параметры'), tr('Журнал'))):
             item = QPushButton(name)
             item.setObjectName('nav')
@@ -895,8 +895,8 @@ class Window(QMainWindow):
         self.notice = label('', 'muted')
         layout.addWidget(self.notice)
         horizontal.addWidget(body, 1)
-        if self.host_only:
-            self.host_home(caption)
+        if self.macos:
+            self.macos_home(caption)
         else:
             self.home()
         self.server_page()
@@ -961,7 +961,7 @@ class Window(QMainWindow):
         geometry = self.saveGeometry()
         size = self.size()
         page = self.stack.currentIndex()
-        local = not self.host_only and self.own.isChecked()
+        local = not self.macos and self.own.isChecked()
         log = self.log.toPlainText()
         old_root = self.takeCentralWidget()
         if self.benchmark_dialog is not None:
@@ -972,7 +972,7 @@ class Window(QMainWindow):
         self.restoreGeometry(geometry)
         if not self.isMaximized():
             self.resize(size)
-        if not self.host_only:
+        if not self.macos:
             self.own.setChecked(local)
         self.select(page)
         self.log.setPlainText(log)
@@ -1005,22 +1005,27 @@ class Window(QMainWindow):
         self.heading.setText(self.nav[index].text())
         self.nav[index].setChecked(True)
 
-    def host_home(self, caption):
+    def macos_home(self, caption):
         column = self.page()
         column.addWidget(LauncherBanner(caption), 1)
-        column.addWidget(label(tr('Выделенный сервер для macOS'), 'subheading'))
+        column.addWidget(label(tr('Локальная игра на macOS'), 'subheading'))
         column.addWidget(label(tr('Сервер читает ресурсы установленной игры World of Tanks Blitz 11.22 для macOS или Steam-сборки 11.21.0.1235_7376187 для Windows.'), 'muted'))
         paths = QFormLayout()
         self.path_field(paths, 'game', tr('Ресурсы игры'), 'resources')
+        self.path_field(paths, 'client', tr('Отдельная копия игры'))
         column.addLayout(paths)
         actions = QHBoxLayout()
-        self.prepare_host_button = button(tr('Подготовить сервер'), self.prepare_host, True)
+        self.prepare_host_button = button(tr('Подготовить сервер'), self.prepare_host)
         actions.addWidget(self.prepare_host_button)
         actions.addWidget(button(tr('Скачать совместимую сборку'), self.download_host_resources))
         actions.addStretch()
         column.addLayout(actions)
         self.host_status = label('', 'ready')
         column.addWidget(self.host_status)
+        self.mac_client_status = label('', 'muted')
+        column.addWidget(self.mac_client_status)
+        self.play_button = button('', self.macos_game_action, True)
+        column.addWidget(self.play_button)
         self.prepare_maps_button = button(tr('Подготовить карты'), lambda: self.execute('prepare-maps', play_mode='local'))
         column.addWidget(self.prepare_maps_button)
         self.map_preparation_status = label('', 'muted')
@@ -1042,6 +1047,17 @@ class Window(QMainWindow):
                 return
         if self.execute('prepare-server', play_mode='local'):
             self.select(3)
+
+    def macos_game_action(self):
+        can_prepare, prepared = self.macos_game_status()
+        if prepared:
+            self.execute('play', play_mode='local')
+        elif can_prepare and self.execute('prepare-client', play_mode='local'):
+            self.select(3)
+
+    def macos_game_status(self):
+        profile = Path(self.fields['state'].text().strip()).expanduser()/'connection.json'
+        return macos_client_status(self.fields['game'].text().strip(), self.fields['client'].text().strip(), profile)
 
     def download_host_resources(self):
         from .desktop_depot import DepotDialog
@@ -1216,7 +1232,7 @@ class Window(QMainWindow):
                                    'В одиночном бою и владельцу комнаты доступен редактор мишеней.'))
         self.sandbox.setChecked(self.manager.settings.sandbox)
         column.addWidget(self.sandbox)
-        if not self.host_only:
+        if not self.macos:
             column.addWidget(label(tr('Кнопка «Играть» сама запускает свой сервер. Здесь можно управлять им вручную.'), 'muted'))
         row = QHBoxLayout()
         self.start_button = button(tr('Запустить сервер'), lambda: self.execute('server'), True)
@@ -1257,25 +1273,26 @@ class Window(QMainWindow):
     def settings_page(self):
         column = self.page()
         column.addWidget(label(tr('Дополнительные параметры'), 'subheading'))
-        if not self.host_only:
+        if not self.macos:
             column.addWidget(label(tr('Для первого запуска достаточно мастера на главном экране. Здесь можно изменить пути, порты и сетевую конфигурацию.'), 'muted'))
             column.addWidget(button(tr('Открыть мастер установки'), self.start_wizard))
         if sys.platform == 'win32':
             column.addWidget(button(tr('Создать ярлык на рабочем столе'), self.create_windows_shortcut))
-        if not self.host_only:
+        if not self.macos:
             column.addWidget(button(tr('Восстановить текстуры T49 П'), self.restore_t49_textures))
         form = QFormLayout()
         form.setVerticalSpacing(12)
-        if not self.host_only:
+        if not self.macos:
             self.path_field(form, 'game', tr('Оригинальная игра'))
-        self.path_field(form, 'client', tr('Готовая копия клиента с ресурсами') if self.host_only else tr('Клиент Solbreaker'))
+        if not self.macos:
+            self.path_field(form, 'client', tr('Клиент Solbreaker'))
         self.path_field(form, 'state', tr('Данные сервера'))
-        if not self.host_only and sys.platform.startswith('linux'):
+        if not self.macos and sys.platform.startswith('linux'):
             self.path_field(form, 'proton', tr('Файл Proton'), 'file')
             self.path_field(form, 'steam', tr('Папка Steam'))
         self.path_field(form, 'backups', tr('Резервные копии'))
         self.path_field(form, 'network', tr('Сетевой TOML'), 'file')
-        if not self.host_only:
+        if not self.macos:
             lighting = QComboBox()
             for preset, title in (('original', 'Оригинал'), ('evening', 'Закат'), ('fog', 'Туман')):
                 lighting.addItem(tr(title), preset)
@@ -1471,7 +1488,7 @@ class Window(QMainWindow):
         settings = self.manager.settings
         client = Path(settings.client).expanduser()/'client' if settings.client else None
         game = Path(settings.game).expanduser() if settings.game else None
-        if game is not None and self.host_only:
+        if game is not None and self.macos:
             from .resource_source import resolve_resource_root
             try:
                 game = resolve_resource_root(game)
@@ -1731,6 +1748,10 @@ class Window(QMainWindow):
         lines = self.manager.drain()
         if lines:
             self.log.appendPlainText('\n'.join(lines))
+        if (self.macos and job is not None and job is not self.manager.job and job.returncode == 0
+                and job.action in ('prepare-server', 'prepare-client') and self.stack.currentIndex() == 3):
+            self.select(0)
+            self.refresh_status()
         if (job is not None and job.action == 'benchmark' and job is not self.manager.job
                 and job.returncode != 130):
             self.open_benchmark_report(automatic=True)
@@ -1805,7 +1826,7 @@ class Window(QMainWindow):
 
     def refresh_status(self):
         status = self.manager.server_status()
-        if self.host_only:
+        if self.macos:
             game = Path(self.fields['game'].text().strip()).expanduser()
             # Final build verification runs during preparation. Keep polling cheap.
             resources = (has_prepared_copy(self.fields['client'].text()) or (game/'wotblitz.exe').is_file()
@@ -1813,6 +1834,17 @@ class Window(QMainWindow):
                          or (game/'Data/version.txt.dvpl').is_file())
             local = True
             self.host_status.setText(tr(status))
+            can_prepare, prepared = self.macos_game_status()
+            running = self.manager.client is not None and self.manager.client.poll() is None
+            self.play_button.setText(tr('Играть') if prepared else tr('Подготовить копию игры'))
+            self.play_button.setEnabled(not self.manager.busy and not running and (prepared or can_prepare))
+            if prepared:
+                detail = 'Игра откроется в отдельном контейнере. Используй только локальный аккаунт Solbreaker.'
+            elif can_prepare:
+                detail = 'Лаунчер создаст отдельную копию приложения для локального сервера.'
+            else:
+                detail = 'Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.'
+            self.mac_client_status.setText(tr(detail))
             self.prepare_host_button.setEnabled(not self.manager.busy and status in (
                 'Сервер не подготовлен', 'Сервер остановлен', 'Ошибка запуска сервера'))
             self.language_picker.setEnabled(not self.manager.busy)

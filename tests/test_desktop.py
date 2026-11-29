@@ -25,7 +25,7 @@ class DesktopTests(unittest.TestCase):
         self.config = self.root/'preferences.json'
         Settings(state=str(self.root/'state'), client=str(self.root/'client'),
                  connection=str(self.root/'state/connection.json'), gui_theme='light').save(self.config)
-        self.window = Window(self.config, host_only=False)
+        self.window = Window(self.config, macos=False)
         self.window.show()
         self.app.processEvents()
         self.addCleanup(self.window.close)
@@ -70,7 +70,7 @@ class DesktopTests(unittest.TestCase):
         from solbreaker.desktop import Window
         from solbreaker.management import Settings
 
-        host = Window(self.config, host_only=True)
+        host = Window(self.config, macos=True)
         self.addCleanup(host.close)
         host.show()
         depot = self.root/'Steam depot'
@@ -79,9 +79,9 @@ class DesktopTests(unittest.TestCase):
         host.fields['game'].setText(str(depot))
         host.language_picker.setCurrentIndex(1)
         self.app.processEvents()
-        self.assertEqual(host.nav[0].text(), 'Server resources')
+        self.assertEqual(host.nav[0].text(), 'Game')
         self.assertEqual(host.fields['game'].text(), str(depot))
-        self.assertFalse(hasattr(host, 'play_button'))
+        self.assertFalse(host.play_button.isEnabled())
         self.assertNotIn('map_lighting', host.fields)
         self.assertNotIn('proton', host.fields)
         host.nav[1].setChecked(True)  # Cocoa accessibility activates the checkable navigation button.
@@ -93,6 +93,13 @@ class DesktopTests(unittest.TestCase):
         run.assert_called_once_with('prepare-server')
         self.assertEqual(host.stack.currentIndex(), 3)
         self.assertEqual(Settings.load(self.config).game, str(depot))
+        for ready, action in ((False, 'prepare-client'), (True, 'play')):
+            with (patch.object(host, 'macos_game_status', return_value=(True, ready)),
+                  patch.object(host.manager, 'run') as run):
+                host.refresh_status()
+                self.assertTrue(host.play_button.isEnabled())
+                host.play_button.click()
+                run.assert_called_once_with(action)
 
     def test_benchmark_report_opens_once_after_completion(self):
         from types import SimpleNamespace
@@ -494,7 +501,7 @@ class DesktopTests(unittest.TestCase):
             Settings(gui_language='de')
         self.window.language_picker.setCurrentIndex(1)
         self.window.close()
-        reopened = Window(self.config, host_only=False)
+        reopened = Window(self.config, macos=False)
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.play_button.text(), 'Set up game')
         self.assertEqual(reopened.language_picker.currentData(), 'en')

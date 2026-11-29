@@ -23,7 +23,8 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.title, f'Solbreaker {__version__}')
                 self.assertEqual(app.sub_title, 'macOS 11.22 · Windows 11.21' if sys.platform == 'darwin' else COMPATIBILITY)
                 if sys.platform == 'darwin':
-                    self.assertFalse(list(app.query('#client-tab')))
+                    self.assertTrue(list(app.query('#client-tab')))
+                    self.assertTrue(app.query_one('#play').disabled)
                     self.assertTrue(list(app.query('#prepare-server')))
                 labels = [str(widget.content) for widget in app.query(Label)]
                 self.assertIn('Папка совместимой сборки', labels)

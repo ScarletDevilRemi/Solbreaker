@@ -12,7 +12,7 @@ from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Rich
 
 from . import __version__
 from .build_info import COMPATIBILITY
-from .management import Manager, Settings, read_log
+from .management import Manager, Settings, macos_client_status, read_log
 
 
 class ExportPath(ModalScreen):
@@ -67,8 +67,8 @@ class Terminal(App):
 
     def __init__(self, config):
         super().__init__()
-        self.host_only = sys.platform == 'darwin'
-        if self.host_only:
+        self.macos = sys.platform == 'darwin'
+        if self.macos:
             self.sub_title = 'macOS 11.22 · Windows 11.21'
         self.config = Path(config)
         self.manager = Manager(Settings.load(config))
@@ -89,7 +89,7 @@ class Terminal(App):
                         yield Button('Запустить', id='server', variant='primary')
                         yield Button('Остановить', id='stop')
                         yield Button('Подготовить', id='prepare-server')
-                    if self.host_only:
+                    if self.macos:
                         yield Label('В разделе «Пути» выбери World of Tanks Blitz.app версии 11.22 или папку Windows-сборки 11.21.0.1235_7376187.', classes='help')
                         yield Button('Подготовить карты', id='prepare-maps')
                         yield Static('', id='map-preparation', markup=False)
@@ -98,19 +98,23 @@ class Terminal(App):
                     with Horizontal(classes='buttons'):
                         yield Button('Резервная копия', id='backup')
                         yield Button('Экспорт подключения', id='export')
-            if not self.host_only:
-                with TabPane('Клиент', id='client-tab'):
-                    yield Label('Отдельный клиент Solbreaker', classes='section')
+            with TabPane('Клиент', id='client-tab'):
+                yield Label('Отдельный клиент Solbreaker', classes='section')
+                if self.macos:
+                    yield Label('Подготовь локальный сервер, затем копию World of Tanks Blitz 11.22. Используй только локальный аккаунт Solbreaker.', classes='help')
+                else:
                     yield Label('Для Linux нужны установленный Steam и Proton.\nРегистрация и настройки боя доступны в игре.', classes='help')
-                    with Horizontal(classes='buttons'):
-                        yield Button('Играть', id='play', variant='primary')
+                with Horizontal(classes='buttons'):
+                    yield Button('Играть', id='play', variant='primary')
+                    if not self.macos:
                         yield Button('Подготовить карты', id='prepare-maps')
-                        yield Button('Подготовить клиент', id='prepare-client')
+                    yield Button('Подготовить клиент', id='prepare-client')
+                if not self.macos:
                     yield Static('', id='map-preparation', markup=False)
             with TabPane('Пути', id='paths-tab'):
                 with VerticalScroll():
                     for key, title in (('game', 'Папка совместимой сборки'), ('state', 'Данные сервера'),
-                                       ('client', 'Готовая копия клиента с ресурсами' if self.host_only else 'Отдельный клиент'),
+                                       ('client', 'Отдельный клиент'),
                                        ('backups', 'Резервные копии')):
                         yield from self.input_field(key, title)
                     if sys.platform.startswith('linux'):
@@ -120,7 +124,7 @@ class Terminal(App):
                     yield Button('Сохранить', id='save')
             with TabPane('Сеть', id='network-tab'):
                 with VerticalScroll():
-                    if not self.host_only:
+                    if not self.macos:
                         yield Label('Адрес имеет приоритет над файлом подключения.', classes='help')
                         yield from self.input_field('server_url', 'Адрес сервера для игры')
                         yield from self.input_field('connection', 'JSON-профиль подключения')
@@ -128,7 +132,7 @@ class Terminal(App):
                                        ('login_port', 'Login UDP-порт'), ('network', 'Сетевой TOML')):
                         yield from self.input_field(key, title)
                     with Horizontal(classes='buttons'):
-                        if not self.host_only:
+                        if not self.macos:
                             yield Button('Подключить клиент', id='connect', variant='primary')
                         yield Button('Применить TOML', id='network')
             with TabPane('Журнал', id='log-tab'):
@@ -146,7 +150,7 @@ class Terminal(App):
         for field in self.query(Input):
             values[field.id.removeprefix('field-')] = field.value.strip()
         values['reuse_native'] = self.query_one('#reuse_native', Checkbox).value
-        if self.host_only:
+        if self.macos:
             values['play_mode'] = 'local'
         elif any(values[key] != getattr(self.manager.settings, key) for key in ('connection', 'server_url')):
             values['play_mode'] = 'auto'
@@ -199,6 +203,12 @@ class Terminal(App):
         prepare_maps.display = self.manager.can_prepare_maps
         prepare_maps.disabled = self.manager.busy or status not in (
             'Сервер остановлен', 'Ошибка запуска сервера')
+        if self.macos:
+            settings = self.manager.settings
+            can_prepare, prepared = macos_client_status(settings.game, settings.client, settings.local_profile_path)
+            running = self.manager.client is not None and self.manager.client.poll() is None
+            self.query_one('#prepare-client', Button).disabled = self.manager.busy or running or not can_prepare
+            self.query_one('#play', Button).disabled = self.manager.busy or running or not prepared
 
     def poll(self):
         try:

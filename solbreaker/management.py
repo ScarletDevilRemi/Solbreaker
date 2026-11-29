@@ -12,7 +12,7 @@ import threading
 from .benchmark_report import html_output
 from .connection import atomic_write
 from .client_atmosphere import PRESETS
-from .platform_runtime import require_game_client
+from .platform_runtime import native_macos_client
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -213,10 +213,31 @@ def required(value, label):
     return str(Path(value).expanduser().absolute())
 
 
+def macos_client_status(game, client, connection):
+    """Return prepare/launch availability using small metadata files only."""
+    from .build_info import MACOS_BUILD_SHA256, MACOS_VERSION
+    from .connection import read_connection_profile
+    from .resource_source import resolve_resource_root
+    try:
+        profile = read_connection_profile(connection)
+        if (not isinstance(profile, dict) or profile.get('game_version') != MACOS_VERSION
+                or profile.get('exe_sha256') != MACOS_BUILD_SHA256):
+            return False, False
+    except (OSError, ValueError):
+        return False, False
+    from .macos_client import is_prepared
+    prepared = bool(client) and is_prepared(Path(client).expanduser(), connection=connection)
+    try:
+        source = resolve_resource_root(Path(game).expanduser())
+        can_prepare = bool(client) and source.parts[-2:] == ('Contents', 'Resources')
+    except (OSError, ValueError):
+        can_prepare = False
+    return can_prepare, prepared
+
+
 def command(action, settings, *, windows=None, interface=None, replay=None, depot=None, benchmark=None):
     """Build argv without a shell; both UIs use the exact same operations."""
-    if windows is None and action in ('prepare-client', 'connect', 'play'):
-        require_game_client()
+    macos = windows is None and native_macos_client()
     windows = sys.platform == 'win32' if windows is None else windows
     python = sys.executable
     if windows and Path(python).name.lower() == 'pythonw.exe':
@@ -231,6 +252,21 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         else:
             connection, server_url = settings.connection.strip(), settings.server_url.strip()
     cli = [python, '-u', '-m', 'solbreaker']
+    if macos and client:
+        if not settings.local_connection or not settings.local_profile_path.is_file():
+            raise ValueError('Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.')
+        profile = ['--connection', str(settings.local_profile_path.absolute())]
+        if action == 'prepare-client':
+            from .resource_source import resolve_resource_root
+            source = resolve_resource_root(Path(required(settings.game, 'папку оригинальной игры')))
+            if source.parts[-2:] != ('Contents', 'Resources'):
+                raise ValueError('Выбери приложение World of Tanks Blitz 11.22 для macOS.')
+            return cli + ['prepare-client', '--game', str(source.parent.parent), '--output', client] + profile
+        subcommand = 'launch-client' if action == 'play' else 'import-connection'
+        args = cli + [subcommand, '--lab', client] + profile
+        if action == 'play' and replay is not None:
+            args.extend(['--replay', str(replay)])
+        return args
     if action == 'benchmark':
         output, options = benchmark
         if has_prepared_copy(settings.client):
@@ -498,7 +534,12 @@ class Manager:
             if self.client is not None and self.client.poll() is None:
                 raise ValueError('Этот клиент уже запущен')
             lab = Path(required(self.settings.client, 'папку клиента'))
-            if not (lab/'manifest.json').is_file() or not (lab/'client/wotblitz.exe').is_file():
+            if native_macos_client():
+                from .macos_client import is_prepared
+                ready = is_prepared(lab, connection=self.settings.local_profile_path)
+            else:
+                ready = (lab/'manifest.json').is_file() and (lab/'client/wotblitz.exe').is_file()
+            if not ready:
                 raise ValueError('Сначала подготовь отдельный игровой клиент')
             local = self.settings.local_connection
             if local and self.server_status() in ('Сервер остановлен', 'Ошибка запуска сервера'):

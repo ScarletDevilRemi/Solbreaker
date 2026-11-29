@@ -64,14 +64,14 @@ class ManagementTests(unittest.TestCase):
 
     def test_replay_file_is_forwarded_after_the_local_server_starts(self):
         with TemporaryDirectory() as temporary:
-            client = Path(temporary)/'client'
+            client = Path(temporary).resolve()/'client'
             (client/'client').mkdir(parents=True)
             (client/'manifest.json').touch()
             (client/'client/wotblitz.exe').touch()
             manager = Manager(Settings(client=str(client), play_mode='local'))
             replay = str(Path(temporary)/'Пример & бой.wotbreplay')
             server = Mock(running=True, started=False)
-            with (patch('solbreaker.platform_runtime._platform', return_value='linux'),
+            with (patch('solbreaker.management.sys.platform', 'linux'),
                   patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
                   patch('solbreaker.management.Job', return_value=server),
                   patch('solbreaker.management.subprocess.Popen') as play):
@@ -220,20 +220,28 @@ class ManagementTests(unittest.TestCase):
             self.assertNotIn('--skip-dependencies', args)
             self.assertIn('--stop-on-stdin', command('server', settings))
 
-    def test_macos_client_actions_stop_before_starting_a_server_or_changing_files(self):
-        from solbreaker.client_setup import prepare
-        from solbreaker.management_tasks import import_connection, launch_client
-        with TemporaryDirectory() as folder, patch('solbreaker.platform_runtime._platform', return_value='darwin'):
-            lab = Path(folder) / 'client'
-            manager = Manager(Settings(client=str(lab), play_mode='local'))
-            for action in ('play', 'prepare-client', 'connect'):
-                with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'native macOS game client'):
-                    manager.run(action)
-            for operation in (launch_client, import_connection, lambda lab: prepare(lab, lab, lab)):
-                with self.assertRaisesRegex(ValueError, 'native macOS game client'):
-                    operation(lab)
+    def test_macos_prepare_and_launch_only_use_the_local_profile(self):
+        with TemporaryDirectory() as folder, patch('solbreaker.management.sys.platform', 'darwin'):
+            root = Path(folder)
+            lab = root/'client'
+            bundle = root/'World of Tanks Blitz.app'
+            settings = Settings(game=str(bundle), client=str(lab), state=str(root), play_mode='local')
+            manager = Manager(settings)
+            with self.assertRaisesRegex(ValueError, 'локальный сервер'):
+                manager.run('play')
             self.assertIsNone(manager.server)
             self.assertFalse(lab.exists())
+            profile = settings.local_profile_path
+            profile.write_text('{}')
+            with patch('solbreaker.resource_source.resolve_resource_root', return_value=bundle/'Contents/Resources'):
+                argv = command('prepare-client', settings)
+            self.assertEqual(argv[4:], ['prepare-client', '--game', str(bundle), '--output', str(lab),
+                                        '--connection', str(profile)])
+            self.assertEqual(command('play', settings)[4:], ['launch-client', '--lab', str(lab),
+                                                            '--connection', str(profile)])
+            for action in ('prepare-client', 'connect', 'play'):
+                with self.assertRaisesRegex(ValueError, 'локальный сервер'):
+                    command(action, replace(settings, play_mode='remote', server_url='https://example.test'))
 
     def test_server_uses_mac_resource_root_and_checks_both_build_fingerprints(self):
         from solbreaker import dvpl

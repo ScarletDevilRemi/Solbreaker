@@ -8,8 +8,16 @@ import re
 from PySide6.QtWidgets import QApplication
 
 ENGLISH = {
-    'Ресурсы сервера': 'Server resources',
-    'Выделенный сервер для macOS': 'macOS dedicated server',
+    'Локальная игра на macOS': 'Local game on macOS',
+    'Отдельная копия игры': 'Local game copy',
+    'Подготовить копию игры': 'Prepare game copy',
+    'Игра откроется в отдельном контейнере. Используй только локальный аккаунт Solbreaker.':
+        'The game opens in its own app container. Use only your local Solbreaker account.',
+    'Лаунчер создаст отдельную копию приложения для локального сервера.':
+        'The launcher creates a separate copy of the app for your local server.',
+    'Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.':
+        'First prepare the local server using the World of Tanks Blitz 11.22 app.',
+    'Выбери приложение World of Tanks Blitz 11.22 для macOS.': 'Choose the World of Tanks Blitz 11.22 app for macOS.',
     'Сервер читает ресурсы установленной игры World of Tanks Blitz 11.22 для macOS или Steam-сборки 11.21.0.1235_7376187 для Windows.':
         'The server reads resources from World of Tanks Blitz 11.22 for macOS or Windows Steam build 11.21.0.1235_7376187.',
     'Ресурсы игры': 'Game resources',
@@ -17,7 +25,6 @@ ENGLISH = {
     'Папка…': 'Choose folder…',
     'Выбери приложение World of Tanks Blitz': 'Choose the World of Tanks Blitz app',
     'Приложения macOS (*.app)': 'macOS applications (*.app)',
-    'Готовая копия клиента с ресурсами': 'Prepared client resource folder',
     'Папка совместимой сборки': 'Compatible game folder',
     'Подготовить сервер': 'Prepare server',
     'В папке установки есть файл или ссылка, мешающие обновлению. Распакуй новую версию в отдельную папку и укажи прежние пути к клиенту и данным в параметрах.':
