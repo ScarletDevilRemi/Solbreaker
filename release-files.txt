@@ -555,6 +555,7 @@ tests/test_dependencies.py
 tests/test_desktop.py
 tests/test_diagnostic_fast_paths.py
 tests/test_discovery.py
+tests/test_health_armor.py
 tests/test_launcher_stdin.py
 tests/test_loadout_prices.py
 tests/test_login_preferences.py

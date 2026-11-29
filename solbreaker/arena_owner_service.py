@@ -78,6 +78,7 @@ class ArenaOwnerService:
             boss = getattr(arena, 'big_boss', None)
             multiplier = HEALTH_MULTIPLIER if boss and vehicle.entity_id in boss.bosses else 1
             vehicle.max_health = vehicle.health = scene.armor.health * multiplier
+            vehicle.movable_armor_state = arena._movable_armor_snapshot_at(vehicle, arena.simulation_time)
             settings.append((account_id, {
                 name: getattr(scene, name, None)
                 for name in ('internal_geometry', 'engine_spec', 'ammo_rack_spec',
@@ -275,6 +276,9 @@ class ArenaOwnerService:
             vehicle = arena.vehicles[entity_id]
             vehicle.pose, vehicle.speed = pose, speed
             vehicle.health, vehicle.max_health, vehicle.flags = health, max_health, flags
+            controller = getattr(vehicle.definition, 'armor_states_controller', None)
+            if controller is not None and controller.default_state.kind == 'health':
+                vehicle.movable_armor_state = arena._movable_armor_snapshot_at(vehicle, arena.simulation_time)
             vehicle.shots, vehicle.hits, vehicle.damage = shots, hits, damage
             vehicle.ammo, vehicle.clip, vehicle.selected_shell = ammo, clip, shell
             vehicle.reload_at, vehicle.reload_total, vehicle.engine_mode = reload_at, reload_total, engine

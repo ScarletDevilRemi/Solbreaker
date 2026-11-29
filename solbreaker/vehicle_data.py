@@ -143,9 +143,7 @@ class Component:
 class ArmorStateCondition:
     """Static health threshold declared by an armorsStatesController state.
 
-    ``health_percent`` is the XML percentage, not a current vehicle-health
-    calculation.  The caller that eventually owns the controller transition
-    must establish its exact boundary and wire timing against the client.
+    The arena applies supported rules against current and maximum vehicle HP.
     """
     operation: str
     health_percent: float
@@ -189,13 +187,7 @@ class ArmorState:
 
 @dataclass(frozen=True)
 class ArmorStatesController:
-    """Parsed XML/YAML movable-armor declaration.
-
-    This is deliberately data only.  It does not inspect SC2 collision nodes,
-    decide active geometry, evaluate health, or make a vehicle battle-ready.
-    ``load_vehicle`` retains its explicit movable-armor refusal until those
-    separate collision and network contracts are recovered.
-    """
+    """Parsed XML/YAML declaration shared by the collision and arena loaders."""
     states: tuple[ArmorState, ...]
 
     def __post_init__(self):
@@ -211,6 +203,7 @@ class ArmorStatesController:
 
 
 _ARMOR_STATE_REFERENCE = re.compile(r'[A-Za-z0-9_]+\.armor_[1-9]\d*')
+TITAN_HND = ('other', 'Oth28_Sturmfeur_HW')
 
 
 @dataclass(frozen=True)
@@ -654,7 +647,16 @@ load_armor_states.cache_clear = _load_armor_states.cache_clear
 def load_vehicle(game: Path, nation='usa', name='M2_lt', configuration=None):
     if configuration is not None and not isinstance(configuration,VehicleConfiguration):
         raise ValueError('Expected VehicleConfiguration')
-    return _load_vehicle(Path(game),nation,name,configuration or VehicleConfiguration(),False)
+    try:
+        return _load_vehicle(Path(game), nation, name, configuration or VehicleConfiguration(), False)
+    except ValueError as error:
+        if (nation, name) != TITAN_HND or not str(error).startswith('Movable armor is not implemented:'):
+            raise
+    from .armor import load_playable_vehicle
+    definition = load_playable_vehicle(game, nation, name, configuration)
+    if definition.armor_states_controller.default_state.kind != 'health':
+        raise ValueError(f'Unrecognized Titan H-Nd movable armor controller: {nation}/{name}')
+    return definition
 
 
 def load_crew(game: Path, nation='usa', name='M2_lt'):
