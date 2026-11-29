@@ -405,6 +405,7 @@ solbreaker/loadouts.py
 solbreaker/localization.py
 solbreaker/login_preferences.py
 solbreaker/macos_client.py
+solbreaker/macos_game_keyboard.py
 solbreaker/macos_game_login.py
 solbreaker/macos_game_map.py
 solbreaker/macos_metrics.py
@@ -555,6 +556,7 @@ tests/test_login_preferences.py
 tests/test_mad_games.py
 tests/test_map_cache.py
 tests/test_macos_client.py
+tests/test_macos_game_keyboard.py
 tests/test_macos_game_map.py
 tests/test_management.py
 tests/test_missiles.py
