@@ -42,11 +42,11 @@ def _source(names):
     return {name: _digest((root / name).read_bytes()) for name in names}
 
 
-def _checkpoint(name, path, strategy):
+def _checkpoint(name, path, strategy, *, opening_bytes=None):
     from .bot_match_strategy import MatchStrategy
     if not name.strip() or name != name.strip():
         raise ValueError('Each checkpoint needs a stable nonempty name')
-    if name == 'stock' and (path or strategy):
+    if name == 'stock' and (path or strategy or opening_bytes is not None):
         raise ValueError('The stock anchor uses the ordinary simulator bot')
     sources = ['bot_match_strategy.py', 'bot_elo_supplies.py'] if strategy else []
     if strategy in MatchStrategy.FOCUS_VARIANTS:
@@ -57,9 +57,16 @@ def _checkpoint(name, path, strategy):
         sources.append('bot_objective_route.py')
     if strategy in MatchStrategy.CORRIDOR_VARIANTS:
         sources.extend(('bot_capture_corridor.py', 'bot_ai.py', 'arena.py'))
-    source = _source(sources)
-    return dict(name=name, position=_digest(path.read_bytes()) if path else None,
-                strategy=strategy, strategy_sources=source)
+    if strategy == MatchStrategy.OBJECTIVE_PILOT:
+        sources.append('bot_objective_access.py')
+    checkpoint = dict(name=name, position=_digest(path.read_bytes()) if path else None, strategy=strategy)
+    if opening_bytes is not None:
+        from .bot_opening import OpeningPolicy
+        OpeningPolicy.from_bytes(opening_bytes)
+        sources.append('bot_opening.py')
+        checkpoint['opening'] = _digest(opening_bytes)
+    checkpoint['strategy_sources'] = _source(sources)
+    return checkpoint
 
 
 def plan_openings(maps, seed, blocks):
@@ -92,10 +99,18 @@ def _run_lock(directory):
 
 def _play_one(task):
     from .bot_elo_matches import PolicySpec, run_game
+    from .bot_opening import OpeningPolicy
     from .bot_position_policy import PositionPolicy
-    game, case, descriptors, blobs = task
-    arms = [PolicySpec(d['name'], PositionPolicy.from_bytes(b) if b else None, d['strategy'])
-            for d, b in zip(descriptors, blobs, strict=True)]
+    if len(task) == 4:
+        task = (*task, (None, None))
+    game, case, descriptors, blobs, opening_blobs = task
+    arms = []
+    for descriptor, position, opening in zip(descriptors, blobs, opening_blobs, strict=True):
+        if descriptor.get('opening') != (_digest(opening) if opening is not None else None):
+            raise ValueError('Opening model differs from its checkpoint')
+        position_policy = PositionPolicy.from_bytes(position) if position is not None else None
+        opening_policy = OpeningPolicy.from_bytes(opening) if opening is not None else None
+        arms.append(PolicySpec(descriptor['name'], position_policy, descriptor['strategy'], opening_policy))
     sources = set(ENGINE_SOURCES)
     for descriptor in descriptors:
         sources.update(descriptor['strategy_sources'])
@@ -106,7 +121,16 @@ def _play_one(task):
     return result
 
 
-def _validate(case, result):
+def _opening_bytes(path):
+    if path is None:
+        return None
+    with Path(path).open('rb') as stream:
+        return stream.read(4097)
+
+
+def _validate(case, result, worker_sources=None):
+    if worker_sources is not None and result.get('worker_sources') != worker_sources:
+        raise ValueError('A worker loaded different game or checkpoint code from the frozen opening')
     for field in ('map', 'seed', 'lineup', 'candidate_side'):
         if case[field] != result[field]:
             raise ValueError(f'Wrong game receipt for {field}')
@@ -120,6 +144,10 @@ def _validate(case, result):
     seats = {(row['team'], row['slot']) for row in entries}
     if len(entries) != 14 or seats != {(team, slot) for team in (1, 2) for slot in range(7)}:
         raise ValueError('Expected fourteen distinct starting vehicles')
+    kits = {(e['team'], e['slot']): {k:v for k,v in e.items() if k not in ('team','position','yaw')}
+            for e in entries}
+    if any(kits[1, slot] != kits[2, slot] for slot in range(7)):
+        raise ValueError('Opposing seats have different vehicles or equipment')
     raw = json.dumps(entries, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     if _digest(raw) != result['entry_sha256']:
         raise ValueError('Starting configuration fingerprint does not match the game receipt')
@@ -132,7 +160,7 @@ def _validate_series(report):
         raise ValueError('Unexpected series format or opening assignments')
     matches = report['matches']
     for i, (case, match) in enumerate(zip(cases, matches, strict=True)):
-        _validate(case, match)
+        _validate(case, match, plan.get('worker_sources'))
         if [match['candidate'], match['opponent']] != [arm['name'] for arm in plan['checkpoints']]:
             raise ValueError('Receipt reports different checkpoints')
         if i % 2 and match['entry_sha256'] != matches[i - 1]['entry_sha256']:
@@ -175,8 +203,11 @@ def play(args):
     game = args.game.resolve()
     maps = tuple(args.maps.split(','))
     cases = plan_openings(maps, args.seed, len(maps) if args.blocks is None else args.blocks)
+    roles = ('candidate', 'opponent')
+    openings = [_opening_bytes(getattr(args, role + '_opening', None)) for role in roles]
     arms = [_checkpoint(getattr(args, role), getattr(args, role + '_position'),
-                        getattr(args, role + '_strategy')) for role in ('candidate', 'opponent')]
+                        getattr(args, role + '_strategy'), opening_bytes=opening)
+            for role, opening in zip(roles, openings)]
     if arms[0]['name'] == arms[1]['name'] or args.jobs < 1:
         raise ValueError('Use distinct checkpoints and at least one worker')
     blobs = [p.read_bytes() if p else None for p in (args.candidate_position, args.opponent_position)]
@@ -187,6 +218,9 @@ def play(args):
                     geometry={key:_digest(load_map_spec(game,key).geometry_path.read_bytes()) for key in maps},
                     engine=_source(ENGINE_SOURCES),
                     runner=_digest(Path(runner_path).read_bytes()))
+    protocol['worker_sources'] = dict(protocol['engine'])
+    for arm in arms:
+        protocol['worker_sources'].update(arm['strategy_sources'])
     directory = args.output
     directory.mkdir(parents=True, exist_ok=True)
     with _run_lock(directory):
@@ -203,18 +237,18 @@ def play(args):
                 receipt = json.loads(path.read_bytes())
                 if receipt['protocol_sha256'] != binding:
                     raise ValueError('Cached game belongs to another protocol')
-                _validate(case, receipt['game'])
+                _validate(case, receipt['game'], protocol['worker_sources'])
                 recorded[i] = receipt['game']
             else:
                 pending.append(i)
         def record(i, result):
-            _validate(cases[i], result)
+            _validate(cases[i], result, protocol['worker_sources'])
             _save(directory / f'game-{i+1:03d}.json', dict(protocol_sha256=binding, game=result))
             recorded[i] = result
             print(f"{len(recorded)}/{len(cases)}: {result['map']} side {result['candidate_side']} "
                   f"score {result['candidate_score']}", flush=True)
         def task(i):
-            return game, cases[i], arms, blobs
+            return game, cases[i], arms, blobs, openings
         if args.jobs == 1:
             for i in pending:
                 record(i, _play_one(task(i)))
@@ -239,6 +273,7 @@ def main(argv=None):
     series.add_argument('--opponent', default='stock')
     for role in ('candidate', 'opponent'):
         series.add_argument('--'+role+'-position', type=Path)
+        series.add_argument('--'+role+'-opening', type=Path, help='fitted model for the first Encounter patrol goal')
         series.add_argument('--'+role+'-strategy')
     series.add_argument('--maps', required=True, help='Comma-separated Encounter map keys')
     series.add_argument('--seed', required=True, type=int)

@@ -1,11 +1,17 @@
 from copy import deepcopy
+from contextlib import redirect_stdout
 from hashlib import sha256
+from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from solbreaker.bot_elo_series import _run_lock, ladder, plan_openings
+from solbreaker.bot_elo_series import _checkpoint, _run_lock, ladder, main, plan_openings
+from solbreaker.bot_opening import OpeningPolicy
 
 
 class SeriesTests(unittest.TestCase):
@@ -32,6 +38,29 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(rows['candidate']['losses'], 2)
         self.assertNotEqual(plan_openings(['a','b'],14,2), plan_openings(['a','b'],15,2))
 
+    def test_damage_cannot_change_a_rating(self):
+        report = self.series()
+        original = ladder([report])
+        report['matches'][0]['native']['teams'] = {'1': {'damage': 1000000}, '2': {'damage': 0}}
+        self.assertEqual(ladder([report]), original)
+
+    def test_cached_games_require_the_frozen_worker_revision_and_matched_kits(self):
+        report = self.series()
+        report['protocol']['worker_sources'] = {'arena.py': 'initial-source'}
+        for match in report['matches']:
+            match['worker_sources'] = dict(report['protocol']['worker_sources'])
+        ladder([report])
+        match = report['matches'][0]
+        match['worker_sources']['arena.py'] = 'changed-mid-series'
+        with self.assertRaisesRegex(ValueError, 'worker loaded different'):
+            ladder([report])
+        match['worker_sources'] = dict(report['protocol']['worker_sources'])
+        match['entry'][0]['selected_shell'] = 'different'
+        raw = json.dumps(match['entry'], sort_keys=True, separators=(',', ':')).encode()
+        match['entry_sha256'] = sha256(raw).hexdigest()
+        with self.assertRaisesRegex(ValueError, 'different vehicles or equipment'):
+            ladder([report])
+
     def test_unfinished_unbalanced_and_repeated_games_cannot_be_rated(self):
         valid = self.series()
         with self.assertRaises(ValueError):
@@ -53,3 +82,40 @@ class SeriesTests(unittest.TestCase):
                     pass
             with _run_lock(Path(directory)):
                 pass
+
+    def test_cli_freezes_each_opening_before_dispatch_and_retains_legacy_checkpoint_shape(self):
+        self.assertEqual(_checkpoint('stock', None, None), dict(name='stock', position=None,
+                         strategy=None, strategy_sources={}))
+        with self.assertRaisesRegex(ValueError, 'stock anchor'):
+            _checkpoint('stock', None, None, opening_bytes=b'{}')
+        with self.assertRaisesRegex(ValueError, 'size limit'):
+            _checkpoint('model', None, None, opening_bytes=b'0'*4097)
+        examples = self.series()['matches']
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [root/'first', root/'second']
+            for p, rewards in zip(paths, [(0., 0., 1., 0.), (0., 1., 0., 0.)]):
+                OpeningPolicy(rewards, 8).save(p)
+            digests = [sha256(p.read_bytes()).hexdigest() for p in paths]
+            geo = root/'geometry'
+            geo.write_bytes(b'game-geometry-fixture')
+            calls = []
+
+            def match(game, key, seed, lineup, side, candidate, opponent):
+                calls.append((candidate.opening.arm, opponent.opening.arm, side))
+                if len(calls) == 1:
+                    for p in paths:
+                        p.write_bytes(b'changed after dispatch')
+                return dict(examples[lineup*2 + side-1], opponent='other')
+
+            with patch.dict(os.environ), patch('solbreaker.map_catalog.load_map_spec', return_value=SimpleNamespace(geometry_path=geo)), \
+                    patch('solbreaker.bot_elo_matches.run_game', side_effect=match), redirect_stdout(StringIO()):
+                main(['play', '--game', directory, '--maps', 'map', '--seed', '12', '--output', str(root/'out'),
+                      '--candidate', 'candidate', '--candidate-opening', str(paths[0]),
+                      '--opponent', 'other', '--opponent-opening', str(paths[1])])
+            report = json.loads((root/'out'/'series.json').read_bytes())
+            checkpoints = report['protocol']['checkpoints']
+            self.assertEqual([c['opening'] for c in checkpoints], digests)
+            for row in report['matches']:
+                self.assertEqual(row['worker_sources']['bot_opening.py'], checkpoints[0]['strategy_sources']['bot_opening.py'])
+            self.assertEqual(calls, [('three_circle', 'circle', s) for s in (1, 2, 1, 2)])

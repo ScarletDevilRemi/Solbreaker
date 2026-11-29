@@ -163,11 +163,11 @@ class CaptureCorridors:
     def __init__(self):
         self.volunteers = {}
 
-    def prepare(self, director, nav, teams, stats):
+    def prepare(self, director, nav, teams, stats, *, exclude=()):
         arena = director.arena
         if arena.battle_mode != 'encounter' or arena.base_capture is None:
             return
-        entities = [e for e in arena.training_bots if arena.vehicles[e].team in teams]
+        entities = [e for e in arena.training_bots if e not in exclude and arena.vehicles[e].team in teams]
         if not entities:
             return
         grid = yield from _MapGrid.build(arena.world, nav, arena.base_capture.point, entities)

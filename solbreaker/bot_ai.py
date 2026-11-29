@@ -451,8 +451,7 @@ class BotDirector:
         nav = yield from Navigation.build(self.arena.world, self.arena.training_bots, goals)
         strategy = self.match_strategy
         if strategy is not None and strategy.corridors is not None:
-            teams = {team for team, name in strategy.variants.items() if name in strategy.CORRIDOR_VARIANTS}
-            yield from strategy.corridors.prepare(self, nav, teams, strategy.stats)
+            yield from strategy.prepare_navigation(nav)
         return nav
 
     def set_match_strategy(self, sides):

@@ -38,12 +38,13 @@ class MatchStrategy:
     ROUTE = 'capture-pressure-route'
     CORRIDOR = 'capture-corridor'
     CORRIDOR_PILOT = 'corridor-pilot'
-    CORRIDOR_VARIANTS = (CORRIDOR, CORRIDOR_PILOT)
+    OBJECTIVE_PILOT = 'objective-pilot'
+    CORRIDOR_VARIANTS = (CORRIDOR, CORRIDOR_PILOT, OBJECTIVE_PILOT)
     SUPPORT_FOCUS = 'capture-support-focus'
     SUPPORT_PILOT = 'capture-support-pilot'
     COMBAT_PILOT = 'combat-pilot'
     SCOREBOARD_PILOT = 'scoreboard-pilot'
-    PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT, CORRIDOR_PILOT)
+    PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT, CORRIDOR_PILOT, OBJECTIVE_PILOT)
     FOCUS_VARIANTS = (FOCUS, SUPPORT_FOCUS, *PILOT_VARIANTS)
     VARIANTS = (VARIANT, PRESSURE, ROUTE, CORRIDOR, *FOCUS_VARIANTS)
     # Lateral and depth offsets in units of the capture radius, ordered from
@@ -65,12 +66,34 @@ class MatchStrategy:
         self.stats = {team: Counter() for team in sides}
         self.next_item = {}
         self.corridors = None
+        # Mixed teams keep distinct assignment boards for reachable ordinary
+        # cappers and fine-route volunteers, whose lane numbers range to six.
+        self.volunteer_boards = {team: _Side() for team, name in sides.items() if name == self.OBJECTIVE_PILOT}
+        self.unreachable_at_spawn = set()
         if any(name in self.CORRIDOR_VARIANTS for name in sides.values()):
             from .bot_capture_corridor import CaptureCorridors
             self.corridors = CaptureCorridors()
         if self.ROUTE in sides.values():
             from .bot_objective_route import ObjectiveRoutes
             self.routes = ObjectiveRoutes()
+
+    def prepare_navigation(self, nav):
+        teams = {team for team, name in self.variants.items() if name in self.CORRIDOR_VARIANTS}
+        arena = self.director.arena
+        if arena.battle_mode != 'encounter' or arena.base_capture is None:
+            return
+        if not self.volunteer_boards:
+            yield from self.corridors.prepare(self.director, nav, teams, self.stats)
+            return
+        from .bot_objective_access import reachable_starts
+        starts = {eid: arena.vehicles[eid].pose.position for eid in arena.training_bots
+                  if arena.vehicles[eid].team in self.volunteer_boards}
+        connected = yield from reachable_starts(nav, arena.base_capture.point, starts)
+        self.unreachable_at_spawn = starts.keys() - connected
+        for eid in starts:
+            key = 'ordinary_circle_reachable' if eid in connected else 'ordinary_circle_disconnected'
+            self.stats[arena.vehicles[eid].team][key] += 1
+        yield from self.corridors.prepare(self.director, nav, teams, self.stats, exclude=connected)
 
     def _friends(self, team):
         arena = self.director.arena
@@ -85,6 +108,8 @@ class MatchStrategy:
         counts = self.stats[team]
         point = capture.point
         friends = self._friends(team)
+        if team in self.volunteer_boards:
+            friends = {eid: bot for eid, bot in friends.items() if eid not in self.unreachable_at_spawn}
         old = board.roles
         board.rested_until = {e:at for e,at in board.rested_until.items() if e in friends and at > now}
         progress, contested = capture.view()
@@ -118,7 +143,7 @@ class MatchStrategy:
 
     def _pressure_order(self, bot, now, stock, seen):
         team = bot.team
-        board = self.sides[team]
+        board = self.volunteer_boards.get(team, self.sides[team])
         point = self.director.arena.base_capture.point
         home = self.director.orders.home_centers[team]
         facing = math.atan2(home[0]-point.position[0],home[2]-point.position[2])
@@ -237,12 +262,13 @@ class MatchStrategy:
             apply_combat_supplies(self.director,bot,ai,now,self.stats[bot.team])
         variant = self.variants[bot.team]
         if variant in self.CORRIDOR_VARIANTS:
-            if bot.entity_id not in self.corridors.volunteers:
+            if bot.entity_id in self.corridors.volunteers:
+                return self._pressure_order(bot, now, stock, seen)
+            if variant != self.OBJECTIVE_PILOT or bot.entity_id in self.unreachable_at_spawn:
                 return stock
-            return self._pressure_order(bot, now, stock, seen)
         if variant == self.COMBAT_PILOT:
             return stock
-        if variant == self.SCOREBOARD_PILOT and not self._scoreboard_objective(bot.team, board, now):
+        if variant in (self.SCOREBOARD_PILOT, self.OBJECTIVE_PILOT) and not self._scoreboard_objective(bot.team, board, now):
             return stock
         if self.variants[bot.team] == self.ROUTE:
             desired = self._pressure_order(bot,now,stock,seen)

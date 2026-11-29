@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from solbreaker.bot_elo_matches import (_ammunition, _entry, _policies, describe_lineup,
                                          lineup_for, PolicySpec, DEVICES, CONSUMABLES)
+from solbreaker.bot_opening import OpeningPolicy
 from solbreaker.bot_position_policy import WIDTH, PositionPolicy
 import numpy as np
 
@@ -71,6 +72,22 @@ class EloMatchesTests(unittest.TestCase):
         for key,value in (('ammo_by_shell',{123:15}), ('consumables',()), ('health',98)):
             with self.subTest(key=key), patch.object(tanks[16],key,value), self.assertRaises(RuntimeError):
                 _entry(d,[equipped]*7)
+
+    def test_first_patrol_models_follow_both_sides_and_compose_with_other_policies(self):
+        circle = OpeningPolicy((0., 1., 0., 0.), 2)
+        lane = OpeningPolicy((0., 0., 0., 1.), 2)
+        candidate = PolicySpec('candidate', PositionPolicy(np.zeros(WIDTH)), 'scoreboard-pilot', circle)
+        opponent = PolicySpec('other', opening=lane)
+        for side in (1, 2):
+            director = Mock()
+            _policies(director, side, candidate, opponent)
+            director.set_opening_policy.assert_called_once_with({side: 'circle', 3-side: 'teammate_lane'},
+                                                                (side, 3-side))
+            director.set_position_policy.assert_called_once_with(candidate.position, (side,), opponent_policy=None)
+            director.set_match_strategy.assert_called_once_with({side: 'scoreboard-pilot'})
+        director = Mock()
+        _policies(director, 1, PolicySpec('candidate'), opponent)
+        director.set_opening_policy.assert_called_once_with({2: 'teammate_lane'}, (2,))
 
     def test_installed_roster_equipment_when_game_resources_are_available(self):
         manifest=Path(__file__).resolve().parents[1]/'data/manifest.json'

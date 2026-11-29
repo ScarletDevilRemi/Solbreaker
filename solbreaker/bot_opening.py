@@ -64,16 +64,25 @@ class OpeningChoices:
         self.arena = arena = director.arena
         self.goals = {}
         self.stats = Counter()
-        if arm not in ARMS or not teams or not set(teams) <= {1, 2}:
+        self.goal_teams = {}
+        teams = tuple(teams)
+        arms = arm if isinstance(arm, dict) else dict.fromkeys(teams, arm)
+        if (not teams or not set(teams) <= {1, 2} or set(arms) != set(teams)
+                or any(action not in ARMS for action in arms.values())):
             raise ValueError('Invalid opening action or team')
+        self.team_stats = {team: Counter() for team in arms}
+        self.arms = dict(arms)
         if arena.started and arena.step_count:
             raise ValueError('Select a game opening before the first live tick')
         if arena.battle_mode != 'encounter' or arena.base_capture is None:
             return
         circle = arena.base_capture.point.position
         for team in teams:
+            arm = arms[team]
             bots = [arena.vehicles[eid] for eid in director.patrols if arena.vehicles[eid].team == team]
-            self.stats['configured_seats'] += sum(selected is None or v.entity_id in selected for v in bots)
+            counts = self.team_stats[team]
+            counts['configured_seats'] = sum(selected is None or v.entity_id in selected for v in bots)
+            counts['changed_initial_goals'] = 0
             if arm == 'three_circle':
                 bots = sorted(bots, key=lambda v: (self._distance2(v.pose.position, circle), v.entity_id))[:3]
             for bot in bots:
@@ -89,7 +98,9 @@ class OpeningChoices:
                     continue
                 if goal != director.patrols[bot.entity_id][0]:
                     self.goals[bot.entity_id] = goal
-        self.stats['changed_initial_goals'] = len(self.goals)
+                    self.goal_teams[bot.entity_id] = team
+                    counts['changed_initial_goals'] += 1
+            self.stats.update(counts)
 
     @staticmethod
     def _distance2(a, b):
@@ -101,4 +112,5 @@ class OpeningChoices:
             return stock
         if self.arena.started:
             self.stats['live_goal_queries'] += 1
+            self.team_stats[self.goal_teams[entity]]['live_goal_queries'] += 1
         return self.goals[entity]

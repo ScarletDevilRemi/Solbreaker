@@ -1,10 +1,9 @@
 """Fit a categorical opening bandit from complete side-swapped Encounter games."""
-from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 from pathlib import Path
 import time
 
-from .bot_gate_training import REWARD_WEIGHTS, reward
+from .bot_elo import performance_rating
 from .bot_opening import ARMS, OpeningPolicy
 from .bot_policy_evaluation import DEFAULT_ROSTER, evaluation_map, run_match, summarize
 
@@ -26,6 +25,8 @@ def _play(args):
 
 
 def fit_scores(groups, team_size):
+    if type(team_size) is not int or team_size < 1:
+        raise ValueError('A training team must have at least one seat')
     if set(groups) != set(ARMS):
         raise ValueError('Each predeclared opening must be evaluated')
     arms, utilities = {}, []
@@ -37,8 +38,9 @@ def fit_scores(groups, team_size):
         if schedule is not None and observed != schedule:
             raise ValueError('Each opening must play the same map/seed pairs')
         schedule = observed
-        utility = sum(reward(row, team_size) for row in rows) / len(rows)
-        arms[arm] = dict(utility=utility, summary=summary, matches=rows)
+        utility = summary['learned']['points'] / len(rows)
+        arms[arm] = dict(utility=utility, performance_elo=performance_rating(utility),
+                         summary=summary, matches=rows)
         utilities.append(utility)
     return OpeningPolicy(tuple(utilities), len(schedule)), arms
 
@@ -65,10 +67,12 @@ def train_opening(game, *, maps=DEVELOPMENT_MAPS, seeds=DEVELOPMENT_SEEDS, roste
     if workers == 1:
         collect(map(_play, tasks))
     else:
-        with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
-            collect(pool.map(_play, tasks))
+        from .bot_stream_battles import _isolated_map
+        _isolated_map(_play, tasks, min(workers, len(tasks)),
+                      on_result=lambda _, result: collect((result,)))
     policy, arms = fit_scores(results, len(roster))
     return policy, dict(method='matched full-game categorical bandit', maps=maps, seeds=seeds, minutes=minutes,
-                        roster=roster, reward_weights=REWARD_WEIGHTS, arms=arms, selected=policy.arm,
+                        roster=roster, scoring=dict(win=1., draw=.5, loss=0., stock_elo=100.),
+                        arms=arms, selected=policy.arm,
                         matches=sum(len(rows) for rows in results.values()),
                         wall_seconds=round(time.perf_counter()-start, 6), workers=workers)

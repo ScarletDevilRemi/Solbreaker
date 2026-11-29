@@ -39,6 +39,19 @@ class OpeningChoicesTests(unittest.TestCase):
         self.arena.battle_mode = 'elimination'
         self.assertFalse(OpeningChoices(self.director, 'circle', (1,)).goals)
 
+    def test_independent_sides_keep_their_own_goal_and_query_counts(self):
+        choice = OpeningChoices(self.director, {1: 'three_circle', 2: 'circle'}, (1, 2))
+        self.assertEqual(choice.team_stats[1], {'configured_seats': 5, 'changed_initial_goals': 3})
+        self.assertEqual(choice.team_stats[2], {'configured_seats': 1, 'changed_initial_goals': 1})
+        self.arena.started = self.arena.simulation_time = 4.
+        self.assertEqual(choice.goal(11, self.ai, self.stock), (0., 0., 0.))
+        self.assertEqual(choice.goal(5, self.ai, self.stock), self.stock)
+        self.assertEqual(choice.team_stats[1]['live_goal_queries'], 0)
+        self.assertEqual(choice.team_stats[2]['live_goal_queries'], 1)
+        self.assertEqual(choice.stats['live_goal_queries'], 1)
+        with self.assertRaisesRegex(ValueError, 'action or team'):
+            OpeningChoices(self.director, {1: 'circle'}, (1, 2))
+
     def test_one_seat_policy_keeps_the_entire_friendly_roster_as_context(self):
         near = OpeningChoices(self.director, 'three_circle', (1,), entities={5})
         self.assertEqual(near.stats['configured_seats'], 1)
@@ -84,6 +97,8 @@ def match(side, winner):
 class OpeningBanditTests(unittest.TestCase):
     def test_rewards_choose_highest_mean_and_keep_stock_on_exact_tie(self):
         groups = {arm:[match(1,1),match(2,1)] for arm in ARMS}
+        groups['teammate_lane'][0]['teams']['1']['damage'] = 1000000
+        groups['teammate_lane'][0]['teams']['1']['base_peak'] = 99
         fitted, _ = fit_scores(groups, 7)
         self.assertEqual(fitted.arm, 'stock')
         groups['three_circle'] = [match(1,1), match(2,2)]

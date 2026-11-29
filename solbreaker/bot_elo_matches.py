@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from .bot_policy_evaluation import EquippedMatch, evaluation_definitions, run_match
+from .bot_opening import OpeningPolicy
 from .bot_position_policy import PositionPolicy
 from .bot_roster import TOP, _bot_vehicle
 from .consumables import ConsumableState, resolve_loadout
@@ -32,6 +33,7 @@ class PolicySpec:
     name: str
     position: PositionPolicy | None = None
     tactical: str | None = None
+    opening: OpeningPolicy | None = None
 
 
 def lineup_for(seed, lineup):
@@ -119,8 +121,11 @@ def describe_lineup(game, seed, lineup):
 def _policies(director, side, candidate, opponent):
     if candidate.position is not None or opponent.position is not None:
         director.set_position_policy(candidate.position, (side,), opponent_policy=opponent.position)
-    tactics = {team: spec.tactical for team, spec in ((side, candidate), (3 - side, opponent))
-               if spec.tactical is not None}
+    specs = ((side, candidate), (3 - side, opponent))
+    openings = {team: spec.opening.arm for team, spec in specs if spec.opening is not None}
+    if openings:
+        director.set_opening_policy(openings, tuple(openings))
+    tactics = {team: spec.tactical for team, spec in specs if spec.tactical is not None}
     if tactics:
         director.set_match_strategy(tactics)
 
@@ -169,6 +174,7 @@ def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent):
             tank.consumables = tuple(ConsumableState(spec) for spec in roster[slot].consumables)
             tank.consumable_clock = arena.epoch
         live['orders'] = director.position_orders
+        live['opening'] = director.opening_choices
         live['tactics'] = getattr(director, 'match_strategy', None)
         live['slots'] = dict(arena.spawn_slots)
         live['tanks'] = arena.vehicles
@@ -199,6 +205,10 @@ def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent):
                     opponent_position=dict(native.get('opponent_position_policy', {})),
                     active_position_slots=active, consumable_uses=supplies,
                     tactical={} if tactics is None else tactics.stats)
+    opening = live['opening']
+    if opening is not None:
+        activity['opening'] = {team: dict(arm=arm, **opening.team_stats[team])
+                               for team, arm in opening.arms.items()}
     fingerprint = sha256(json.dumps(entries, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     return dict(map=map_key, seed=seed, lineup=lineup, candidate_side=candidate_side,
                 candidate=candidate.name, opponent=opponent.name, winner=winner,

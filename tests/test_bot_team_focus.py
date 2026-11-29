@@ -155,7 +155,8 @@ class TeamFocusTests(unittest.TestCase):
 
     def test_focus_and_pilot_strategy_source_bindings(self):
         for name in ('capture-pressure-focus', 'capture-support-focus', 'capture-support-pilot',
-                     'combat-pilot', 'scoreboard-pilot'):
+                     'combat-pilot', 'scoreboard-pilot', 'objective-pilot'):
             sources = _checkpoint('candidate', None, name)['strategy_sources']
             self.assertIn('bot_team_focus.py', sources)
             self.assertEqual('bot_ai.py' in sources, name.endswith('-pilot'))
+            self.assertEqual('bot_objective_access.py' in sources, name == 'objective-pilot')

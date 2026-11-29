@@ -306,6 +306,8 @@ Interrupted series resume in the same directory with the same arguments.
 
 Give each frozen checkpoint a unique name. To update the baseline, pass the
 rated checkpoint's name, positioning weights and strategy as the opponent.
+Use `--candidate-opening` and `--opponent-opening` to compare fitted first-patrol
+models. Each can run alongside a positioning model and a room strategy.
 The offline fit combines connected matchups. It gives equal weight to each
 four-game opening and reports conservative 95% limits over independent
 openings. An undefeated checkpoint with a perfect score has an open upper
@@ -319,6 +321,12 @@ sets each team independently and records its tournament loadout. In ordinary
 strategy-enabled rooms, each bot receives equipment and ammunition compatible
 with its own vehicle, gun and available slots. Human players keep their selected
 garage loadouts.
+
+`scoreboard-pilot` starts with the positioning policy and uses the public
+elimination score and clock to decide when to send teammates to the base.
+`objective-pilot` also checks which spawn positions can reach the circle
+through the ordinary map planner. Up to two volunteers can use a finer
+game route when the planner cannot connect their spawn to the capture area.
 
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares
