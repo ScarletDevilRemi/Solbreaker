@@ -1,0 +1,207 @@
+"""Exercise resume and checkpoint commits with real PPO updates on small synthetic rooms."""
+import importlib.util
+import json
+import tempfile
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+
+from solbreaker import neural_training as trainer
+
+
+@unittest.skipUnless(importlib.util.find_spec('torch'), 'optional Torch training dependencies')
+class NeuralTrainingTests(unittest.TestCase):
+    def setUp(self):
+        from solbreaker.bot_capture_memory import CaptureRoutePolicy
+        from solbreaker.bot_position_policy import PositionPolicy, WIDTH
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.game = self.root / 'game'
+        self.game.mkdir()
+        (self.game / 'wotblitz.exe').touch()
+        self.position = self.root / 'position.json'
+        PositionPolicy(np.zeros(WIDTH)).save(self.position)
+        self.routes = self.root / 'routes.json'
+        policy = CaptureRoutePolicy.from_demonstrations([dict(map='fort', side=1, paths=[dict(
+            vehicle='Maus', arrival=40, held_seconds=30, path=[[0, 0, k] for k in range(4)])])])
+        self.routes.write_bytes(policy.to_bytes())
+        self.calls = []
+        self.interrupt_after = None
+        self.stack.enter_context(patch('solbreaker.neural_arena.collect_game', side_effect=self.native_room))
+        self.stack.enter_context(patch.object(trainer, '_run_jobs', side_effect=self.workers))
+
+    def workers(self, tasks, workers, callback):
+        for i, task in enumerate(reversed(tasks)):
+            if self.interrupt_after is not None and len(self.calls) >= self.interrupt_after:
+                raise KeyboardInterrupt
+            callback(i, trainer._collect(task))
+
+    def native_room(self, game, map_key, seed, lineup, side, learner, opponent, *, sample_seed, decision_seconds):
+        from solbreaker.bot_elo_matches import PolicySpec
+        from solbreaker.neural_ppo import NeuralPolicy
+        label = 'win-seeking' if isinstance(opponent, PolicySpec) else 'neural' if isinstance(opponent, NeuralPolicy) else opponent
+        if label == 'win-seeking':
+            self.assertEqual(opponent.tactical, 'win-seeking-pilot')
+            self.assertIsNotNone(opponent.capture_route)
+            self.assertIsNotNone(opponent.position)
+        self.calls.append((map_key, seed, lineup, side, sample_seed, label))
+        rng = np.random.default_rng(sample_seed)
+        obs = rng.uniform(-1, 1, (3, 7, 130)).astype('float32')
+        alive = np.ones((3, 7), bool)
+        obs[:, :, 0] = alive
+        mask = np.ones((3, 7, 9), bool)
+        actions, logps, values = [], [], []
+        memory = np.zeros((7, 192), np.float32)
+        for frame in range(len(obs)):
+            act, logp, v, memory = learner.act(obs[frame], mask[frame], memory, rng, alive=alive[frame])
+            actions.append(act)
+            logps.append(logp)
+            values.append(v[0])
+        finish = seed % 3
+        score = .5 if finish == 0 else float(finish == side)
+        terminal = .05 if finish == 0 else score
+        return (dict(candidate_side=side, winner=finish, candidate_score=score, entry_sha256='synthetic',
+                     native=dict(finish_reason='synthetic', physics='native', native_ground_steps=42,
+                                 seconds=12., ticks=3)),
+                dict(obs=obs, mask=mask, alive=alive, actions=np.stack(actions), logp=np.stack(logps),
+                     values=np.asarray(values), rewards=np.array([0., 0., terminal], np.float32),
+                     done=np.array([False, False, True]), initial_memory=np.zeros((7, 192), np.float32)))
+
+    def start(self, name='a', **kwargs):
+        return trainer.train(self.game, self.root / name, maps=['fort', 'rudniki'], seed=1, games_per_update=3,
+                             position_path=self.position, capture_route_path=self.routes, epochs=1,
+                             snapshot_every=1, progress=None, **kwargs)
+
+    def test_interrupted_collection_matches_uninterrupted_training_and_saved_update(self):
+        self.interrupt_after = 1
+        with self.assertRaises(KeyboardInterrupt):
+            self.start(matches=3)
+        out = self.root / 'a'
+        self.assertEqual(trainer.read_checkpoint(out)['matches'], 0)
+        self.assertEqual(len(list((out / 'batches/00000001').glob('game-*.npz'))), 1)
+        self.interrupt_after = None
+        a = trainer.train(self.game, out, resume=True, matches=3, workers=2, progress=None)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual({row[-1] for row in self.calls}, {'stock', 'win-seeking', 'neural'})
+        b = self.start('b', matches=3)
+        for key in ('model', 'optimizer', 'opponents', 'rng', 'matches', 'updates', 'outcomes'):
+            self.assertEqual(a[key], b[key], key)
+        self.assertNotEqual(a['opponents'][0], a['model'])
+        self.assertEqual(len(trainer.load_last_batch(out)), 3)
+        replay = trainer.replay_update(out)
+        self.assertTrue(replay['matches_committed_policy'])
+        self.assertIn(replay['optimizer_sha256'], a['optimizer'])
+        self.assertEqual(replay['update_metrics']['team_steps'], 9)
+
+    def test_failure_between_update_and_commit_resumes_and_bounds_retention(self):
+        out = self.root / 'a'
+        original = trainer._save
+        def interrupt(path, value):
+            if path.name == 'state.json' and value['updates'] == 1:
+                raise KeyboardInterrupt
+            return original(path, value)
+        with patch.object(trainer, '_save', side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.start(matches=3)
+        self.assertEqual(len(self.calls), 3)
+        result = trainer.train(self.game, out, resume=True, matches=4, progress=None)
+        self.assertEqual((len(self.calls), result['matches'], result['updates']), (4, 4, 2))
+        self.assertFalse(list((out / 'batches/00000001').glob('game-*.npz')))
+        self.assertTrue((out / 'batches/00000001/games.json').is_file())
+        self.assertEqual(len(trainer.load_last_batch(out)), 1)
+        self.assertTrue(trainer.replay_update(out)['matches_committed_policy'])
+        same = trainer.train(self.game, out, resume=True, matches=4, progress=None)
+        self.assertEqual(result, same)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_existing_output_changed_inputs_and_config_are_rejected(self):
+        output = self.root / 'occupied'
+        output.mkdir()
+        user_file = output / 'notes'
+        user_file.write_text('keep')
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            self.start('occupied', matches=1)
+        self.assertEqual(user_file.read_text(), 'keep')
+        a = self.start(matches=0)
+        with self.assertRaisesRegex(ValueError, 'configuration'):
+            trainer.train(self.game, self.root / 'a', matches=0, epochs=2, resume=True)
+        self.position.write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'different frozen opponent'):
+            trainer.train(self.game, self.root / 'a', matches=0, position_path=self.position, resume=True)
+        self.assertEqual(trainer.read_checkpoint(self.root / 'a'), a)
+
+    def test_pending_plan_mismatch_fails_without_running_a_game(self):
+        out = self.root / 'a'
+        self.interrupt_after = 0
+        with self.assertRaises(KeyboardInterrupt):
+            self.start(matches=3)
+        path = out / 'batches/00000001/plan.json'
+        doc = json.loads(path.read_bytes())
+        doc['cases'][0]['side'] = 9
+        path.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, 'Pending neural rollout plan'):
+            trainer.train(self.game, out, matches=3, resume=True, progress=None)
+        self.assertFalse(self.calls)
+
+    def test_opponent_snapshots_and_reciprocal_seeds_in_frozen_plan(self):
+        state = self.start(matches=0)
+        state['opponents'] = ['first', 'older', 'new']
+        plan = trainer._make_plan(state, 24)
+        self.assertEqual(plan, trainer._make_plan(state, 24))
+        pairs = zip(plan['cases'][::2], plan['cases'][1::2])
+        for first, second in pairs:
+            self.assertEqual((first['map'], first['seed'], first['lineup']), (second['map'], second['seed'], second['lineup']))
+            self.assertNotEqual(first['side'], second['side'])
+        from collections import Counter
+        self.assertEqual(Counter(c['opponent'] for c in plan['cases']), {'stock':8, 'neural':8, 'win-seeking':8})
+        self.assertGreater(len({r['opponent_model'] for r in plan['cases'] if r['opponent']=='neural'}), 1)
+
+    def test_stop_finishes_current_update_and_is_ignored_on_future_resume(self):
+        root = self.root / 'stop'
+        with self.assertRaisesRegex(ValueError, 'No active trainer'):
+            trainer.request_stop(root)
+        request = {}
+        def stop_after_game(text):
+            if text.startswith('Game ') and not request:
+                request.update(trainer.request_stop(root))
+        state = trainer.train(self.game, root, maps=['fort'], games_per_update=2, epochs=1, matches=4,
+                              position_path=self.position, capture_route_path=self.routes, progress=stop_after_game)
+        self.assertEqual(state['matches'], 2)
+        self.assertEqual(request['status'], 'stop requested')
+        self.assertFalse((root / trainer._ACTIVE).exists())
+        self.assertFalse(list(root.glob('.neural-stop-*')))
+        stale = root / ('.neural-stop-' + request['session'])
+        stale.touch()
+        later = trainer.train(self.game, root, resume=True, matches=4, progress=None)
+        self.assertFalse(stale.exists())
+        self.assertEqual(later['matches'], 4)
+        self.assertEqual(later['timing']['games'], 4)
+        self.assertEqual(later['timing']['updates'], 2)
+        self.assertGreater(later['timing']['matches_per_hour'], 0.)
+        self.assertAlmostEqual(later['timing']['matches_per_hour'], 14400 / later['timing']['wall_seconds'])
+        self.assertGreater(later['timing']['learning_wall_seconds'], 0.)
+        self.assertGreater(later['timing']['collection_wall_seconds'], 0.)
+        self.assertGreaterEqual(later['timing']['simulated_game_seconds'], 48.)
+
+    def test_unmeasured_crash_explicitly_censors_wall_throughput(self):
+        root = self.root / 'a'
+        self.interrupt_after = 1
+        with self.assertRaises(KeyboardInterrupt):
+            self.start(matches=3)
+        timing = root / 'batches/00000001/timing.json'
+        observed = json.loads(timing.read_bytes())
+        self.assertFalse(observed['active'])
+        self.assertGreater(observed['seconds']['collection'], 0.)
+        observed['active'] = True  # Simulate loss of the process before its interruption handler.
+        timing.write_text(json.dumps(observed))
+        self.interrupt_after = None
+        state = trainer.train(self.game, root, resume=True, matches=3, progress=None)
+        metrics = json.loads((root / state['last_batch'] / 'metrics.json').read_bytes())
+        self.assertEqual(metrics['attempts'], 2)
+        self.assertGreater(metrics['collection_wall_seconds'], observed['seconds']['collection'])
+        self.assertFalse(metrics['wall_time_complete'])
+        self.assertIsNone(metrics['matches_per_hour'])
+        self.assertIsNone(state['timing']['matches_per_hour'])

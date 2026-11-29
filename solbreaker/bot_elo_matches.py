@@ -160,7 +160,7 @@ def _entry(director, roster):
 
 
 def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent, *,
-             on_minimap_sample=None, on_capture_members=None):
+             on_minimap_sample=None, on_capture_members=None, on_start=None, map_spec=None):
     """Play one of the four seven-minute native matches in a paired map/seed block."""
     if type(candidate_side) is not int or candidate_side not in (1, 2):
         raise ValueError('Choose Elo candidate team 1 or 2')
@@ -189,8 +189,12 @@ def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent, *
 
     def started(director):
         entries.extend(_entry(director, roster))
+        if on_start is not None:
+            on_start(director, entries)
 
-    with evaluation_definitions(game, map_key, definitions, definitions) as resources:
+    if map_spec is not None and map_spec.key != map_key:
+        raise ValueError('Starting map must match the supplied native geometry')
+    with evaluation_definitions(game, map_key, definitions, definitions, spec=map_spec) as resources:
         native = run_match(game, EquippedMatch(resources, by_seat), seed, 7,
                            learned_team=candidate_side, configure=configure, on_start=started,
                            difficulty='normal', per_slot=True, validate_mirror=True,

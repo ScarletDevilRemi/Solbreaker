@@ -17,6 +17,8 @@ docs/CLIENT_PATCHES.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
 docs/NATIVE_PHYSICS.md
+docs/NEURAL_PILOT.md
+docs/NEURAL_SELF_PLAY.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
@@ -512,6 +514,14 @@ solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
 solbreaker/navigation_failures.py
 solbreaker/network.py
+solbreaker/neural_arena.py
+solbreaker/neural_benchmark.py
+solbreaker/neural_cli.py
+solbreaker/neural_contact.py
+solbreaker/neural_evaluation.py
+solbreaker/neural_imitation.py
+solbreaker/neural_ppo.py
+solbreaker/neural_training.py
 solbreaker/orientation.py
 solbreaker/owner_async.py
 solbreaker/owner_channel.py
@@ -653,6 +663,12 @@ tests/test_native_physics.py
 tests/test_native_windows.py
 tests/test_navigation_cache.py
 tests/test_navigation_failures.py
+tests/test_neural_arena.py
+tests/test_neural_contact.py
+tests/test_neural_evaluation.py
+tests/test_neural_ppo.py
+tests/test_neural_tools.py
+tests/test_neural_training.py
 tests/test_owner_input_batch.py
 tests/test_packaging.py
 tests/test_profile_redirects.py

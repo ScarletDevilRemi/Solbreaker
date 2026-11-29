@@ -156,6 +156,10 @@ latest successful report to `runtime/multiplayer-check.json`.
 .venv/bin/python -m solbreaker multiplayer-check --state data
 ```
 
+### Train a neural team with self-play
+
+Run multi-agent PPO locally on full native seven-a-side games. The trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
+
 ### Train bots from native Mac replays
 
 `bot-train` fits a short-horizon movement model from the recorder’s own driving

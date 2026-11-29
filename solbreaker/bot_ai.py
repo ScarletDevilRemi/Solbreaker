@@ -423,6 +423,7 @@ class BotDirector:
                           firing_repositions=0,finisher_switches=0)
 
         self.position_orders = None
+        self.neural_teams = {}
         self.position_policy_stats = {}
         self.capture_routes = {}
         self.match_strategy = None
@@ -1458,6 +1459,13 @@ class BotDirector:
             capture_with_contact = seen and order is not None and order.kind in ('capture','objective_approach')
             if capture_with_contact:
                 ai.cover_goal = None
+        neural = self.neural_teams.get(bot.team) if self.neural_teams else None
+        if neural is not None:
+            movement_order = neural.order(bot, seen)
+            if movement_order is not None:
+                order = movement_order
+                capture_with_contact = seen
+                ai.cover_goal = None
         kind='combat' if seen and not capture_with_contact else order.kind if order is not None else 'patrol'
         if kind!=ai.order_kind:
             ai.approach_ground=None;ai.next_approach_check=0.
@@ -1526,6 +1534,9 @@ class BotDirector:
             if not traffic_flags:ai.check_at=ai.check_position=ai.check_yaw=None
             if ai.route_watch_pause_at is None:ai.route_watch_pause_at=now
             return
+        if neural is not None and order is not None and order.kind == 'neural_hold':
+            bot.flags = 0
+            return
         if self._drive_route_exit(bot,ai,now):return
         # Even an expired retreat goes through its stop/settle transition.
         cover=ai.cover_goal is not None
@@ -1544,7 +1555,7 @@ class BotDirector:
                 stop_distance=stop)
             return
         strategy = self.match_strategy
-        if strategy is not None and strategy.corridors is not None:
+        if neural is None and strategy is not None and strategy.corridors is not None:
             course = strategy.corridors.controls(self, bot, ai, now, strategy.stats.get(bot.team))
             if course is not None:
                 waypoint, flags = course
@@ -1740,6 +1751,9 @@ class BotDirector:
             bot.last_input=now
             if a.step_count%self.DECISION_TICKS==self.phases[eid]:due.append(eid)
         self._perceive(due,now)
+        if self.neural_teams:
+            for controller in self.neural_teams.values():
+                controller.step(now)
         if self.observed_shots or self.team_pushes:
             self._update_team_pushes(now)
         for eid in due:
@@ -1755,6 +1769,8 @@ class BotDirector:
                 continue
             ai = a.training_bots[eid]
             self._decide(bot, ai, now)
+            if self.neural_teams and bot.team in self.neural_teams:
+                self.neural_teams[bot.team].observe_drive(bot, ai)
             if getattr(a, 'mad_games_mode', False):
                 target = a.vehicles.get(ai.target_id) if ai.target_id in ai.visible else None
                 a._training_bot_mad_mobility(bot, target, now)
