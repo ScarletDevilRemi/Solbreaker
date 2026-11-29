@@ -2,6 +2,7 @@
 import math
 import struct
 from types import SimpleNamespace
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import UUID
@@ -32,6 +33,22 @@ def report(token, sequence=1, flags=0, shot=0, direction=(0., 0., 0.)):
 
 
 class SandboxTests(TestCase):
+    def test_practice_picker_keeps_dotted_component_names_in_xml_order(self):
+        from solbreaker.practice_catalog import Target, modules
+        import xml.etree.ElementTree as ET
+
+        vehicle = b'''<vehicle><chassis><Tracks/></chassis><engines><Engine.Mk.IV/></engines>
+          <turrets0><Turret.1><guns><_8.4cm/><GunB/></guns></Turret.1></turrets0></vehicle>'''
+        catalogs = {kind: ET.fromstring('<catalog/>') for kind in ('chassis', 'engines', 'turrets', 'guns')}
+        target = Target(1, 'test', 'DottedModules', '', None, None, True)
+        with (patch('solbreaker.practice_catalog.read', return_value=vehicle),
+              patch('solbreaker.practice_catalog._component_catalogs', return_value=catalogs)):
+            choices = modules(Path('dotted-module-test'), target)
+        self.assertEqual(choices.configuration(0).gun, '_8.4cm')
+        self.assertEqual(choices.configuration(0).engine, 'Engine.Mk.IV')
+        self.assertEqual(choices.configuration(0x100).turret, 'Turret.1')
+        self.assertEqual(choices.configuration(0x100).gun, 'GunB')
+
     def test_owner_can_restore_an_arena_with_the_scenario_editor_disabled(self):
         participants = [dict(id=1, nickname='Pilot')]
         terrain = SimpleNamespace(height=lambda x, z: 0.)

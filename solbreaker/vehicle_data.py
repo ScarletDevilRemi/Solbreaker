@@ -18,6 +18,7 @@ from .dvpl import read
 from .modules import GunSpec, ModuleProtection, TrackSpec
 
 _ASSET_PATH = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_. -]*(?:/[A-Za-z0-9_-][A-Za-z0-9_. -]*)+\.sc2')
+COMPONENT_TAG = re.compile(r'[A-Za-z0-9_.-]+')
 
 
 def _asset_base(root, mapping, key, prefix):
@@ -43,7 +44,7 @@ class VehicleConfiguration:
         for field in fields(self):
             value = getattr(self,field.name)
             if value is not None and (not isinstance(value,str) or value in ('.','..')
-                                      or not re.fullmatch(r'[A-Za-z0-9_.-]+',value)):
+                                      or not COMPONENT_TAG.fullmatch(value)):
                 raise ValueError(f'Invalid vehicle configuration: {field.name}')
 
     @classmethod
