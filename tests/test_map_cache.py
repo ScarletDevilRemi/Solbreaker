@@ -18,6 +18,23 @@ from solbreaker.mesh_files import MeshFiles
 from solbreaker.terrain import MapTerrain
 
 
+class MeshSerializationTests(unittest.TestCase):
+    def test_batches_preserve_scene_coordinates_and_obj_face_indices(self):
+        rng = np.random.default_rng(927)
+        vertices = rng.uniform(-1200., 1200., size=(4100, 3))
+        vertices[0] = (-0., 1e-307, np.nextafter(1., 2.))
+        faces = rng.integers(0, len(vertices), size=(4130, 3), dtype=np.int32)
+        faces[-1] = (0, 1, np.iinfo(np.int32).max)
+        expected = (''.join('v ' + ' '.join(format(float(v), '.17g') for v in row) + '\n' for row in vertices)
+                  + ''.join('f ' + ' '.join(str(int(i) + 1) for i in row) + '\n' for row in faces))
+        with tempfile.TemporaryDirectory() as directory:
+            files = MeshFiles(directory)
+            filename, created = files.mesh_with_creation_status(vertices, faces)
+            self.assertTrue(created)
+            self.assertEqual(Path(filename).read_text(), expected)
+            self.assertEqual(files.mesh_with_creation_status(vertices, faces), (filename, False))
+
+
 def fixture(root, map_id=6):
     base = root / str(map_id)
     base.mkdir()
