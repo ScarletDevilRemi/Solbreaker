@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from solbreaker.base_capture import CapturePoint
 from solbreaker.bot_navigation import Navigation
 from solbreaker.collision import CollisionScene, CollisionWorld
 from solbreaker.map_cache import DERIVED_ARRAYS, MapCache
@@ -37,6 +38,86 @@ def read_derived(cache):
 
     arrays, hit = finish(cache.derive('a'*64, build))
     return arrays['data'].tolist(), hit
+
+
+class EncounterDestinationTests(unittest.TestCase):
+    def setUp(self):
+        self.center = (20.5, 0., 20.5)
+        self.circle = CapturePoint(self.center, radius=12.)
+        self.blocked = np.zeros((42, 42), dtype=bool)
+
+    def graph(self):
+        return Navigation((0., 0., 42., 42.), np.zeros(self.blocked.shape),
+                          self.blocked, cell=1.)
+
+    def test_preserves_a_valid_preferred_point_and_ordinary_path(self):
+        nav = self.graph()
+        goal = (21.2, 0., 20.7)
+        with patch.object(nav, 'nearest', wraps=nav.nearest) as nearest:
+            for _ in range(3):
+                self.assertIs(nav.capture_goal(1, goal, self.circle, 2.), goal)
+            self.assertEqual(nearest.call_count, 1)
+        search = nav.request(1, (3.5, 0., 3.5), goal)
+        while nav.queue:
+            nav.step()
+        self.assertEqual(search.path[-1], nav.node(goal))
+
+    def test_resolves_a_blocked_goal_with_actor_clearance_and_stopping_room(self):
+        self.blocked[14:27, 14:27] = True
+        nav = self.graph()
+        self.assertIsNone(nav.nearest(self.center))
+        start = (7.5, 0., 11.5)
+        first = nav.capture_goal(1, self.center, self.circle, 2.)
+        mask = ~self.blocked.ravel()
+        mask[nav.node(first)] = False
+        nav.actor_terrain_cells[2] = mask
+        second = nav.capture_goal(2, self.center, self.circle, 2.)
+        self.assertNotEqual(first, second)
+        blocked = frozenset({nav.node(second)})
+        third = nav.capture_goal(2, self.center, self.circle, 2., blocked)
+        self.assertNotIn(third, (first, second))
+        self.assertLessEqual(math.dist(third, self.center), self.circle.radius - 2.)
+        search = nav.request(2, start, third, blocked=blocked)
+        while nav.queue:
+            nav.step()
+        self.assertEqual(nav.point(search.path[-1]), third)
+
+    def test_a_snap_outside_the_circle_cannot_become_a_capture_goal(self):
+        self.blocked[:] = True
+        self.blocked[20, 25] = False
+        nav = self.graph()
+        circle = CapturePoint(self.center, radius=4.)
+        self.assertFalse(circle.contains(nav.point(nav.nearest(self.center))))
+        with patch.object(nav, 'nearest', wraps=nav.nearest) as nearest:
+            for _ in range(3):
+                self.assertIsNone(nav.capture_goal(1, self.center, circle, 1.))
+            self.assertEqual(nearest.call_count, 1)
+        nav.generation += 1
+        nav.walkable[20, 20] = True
+        self.assertEqual(nav.capture_goal(1, self.center, circle, 1.), self.center)
+
+    def test_failed_route_uses_another_cell_without_rejecting_a_new_objective(self):
+        self.blocked[19:22, 19:22] = True
+        self.blocked[20, 20] = False
+        nav = self.graph()
+        start = (8.5, 0., 20.5)
+        clear = frozenset()
+        self.assertEqual(nav.capture_goal(1, self.center, self.circle, 2., clear), self.center)
+        failed = nav.request(1, start, self.center)
+        while nav.queue:
+            nav.step()
+        self.assertTrue(failed.done)
+        self.assertFalse(failed.path)
+        alternative = nav.capture_goal(1, self.center, self.circle, 2., clear, failed)
+        self.assertNotEqual(alternative, self.center)
+        self.assertEqual(nav.capture_goal(1, self.center, self.circle, 2., clear, failed), alternative)
+        route = nav.request(1, start, alternative)
+        while nav.queue:
+            nav.step()
+        self.assertEqual(nav.point(route.path[-1]), alternative)
+        new_preference = (20.7, 0., 20.5)
+        for _ in range(2):
+            self.assertEqual(nav.capture_goal(1, new_preference, self.circle, 2., clear, failed), new_preference)
 
 
 class NavigationCacheTests(unittest.TestCase):

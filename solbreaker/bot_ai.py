@@ -1322,6 +1322,7 @@ class BotDirector:
 
     def _drive(self, bot, ai, now):
         a=self.arena;nav=self.navigation
+        capture_without_endpoint=False
         ai.route_watch_obstacle=None
         ai.route_watch_entity=None
         patrol_changed=False
@@ -1403,6 +1404,16 @@ class BotDirector:
             goal=ai.known[chosen][0];self._cover(bot,ai,goal,now)
         elif order is not None:
             goal=order.goal
+            if nav is not None and kind=='capture' and capture is not None:
+                blocked=frozenset(n for n,until in ai.route_bad_cells.items() if until>now)
+                search=nav.searches.get(bot.entity_id) if ai.route_kind==kind else None
+                destination=nav.capture_goal(bot.entity_id,goal,capture.point,order.stop_distance,blocked,search)
+                capture_without_endpoint=destination is None
+                if destination is not None:
+                    goal=destination
+                if ai.route_kind==kind and goal!=ai.order_goal:
+                    ai.route_kind=None
+                    ai.next_plan=0.
         else:
             goal=self.patrol_goal(bot,ai)
             if goal is None:
@@ -1510,7 +1521,10 @@ class BotDirector:
         self._prune_route_obstacles(bot,ai,now)
         blocked=frozenset(ai.route_bad_cells)
         search=nav.searches.get(bot.entity_id)
-        if now>=ai.next_plan:
+        if capture_without_endpoint:
+            if search is not None:nav.cancel(bot.entity_id)
+            search=None
+        elif now>=ai.next_plan:
             plan_goal = nav.point(search.goal) if search is not None else goal
             moved = math.hypot(plan_goal[0] - goal[0], plan_goal[2] - goal[2]) > 8.
             retry=search is not None and search.done and not search.path

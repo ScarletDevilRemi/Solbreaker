@@ -60,6 +60,15 @@ class Search:
     landmark_terms: tuple = ()
 
 
+@dataclass
+class _CaptureDestination:
+    key: tuple
+    node: int | None
+    goal: tuple | None
+    alternatives: list | None = None
+    previous_failure: Search | None = None
+
+
 class Navigation:
     CELL = 2.
     MAX_CELLS = 262144
@@ -113,6 +122,7 @@ class Navigation:
         self.removed = set()
         self.generation = 0
         self.searches = {}
+        self._capture_destinations = {}
         self.queue = deque()
         self.routes = OrderedDict()
         self._landmark_fields = {}
@@ -621,6 +631,51 @@ class Navigation:
                         if best is None or rank<best:best=rank
             if best is not None:return best[1]
         return None
+
+    def capture_goal(self, entity, preferred, circle, stop, blocked=(), failed=None):
+        """Resolve one Encounter order. A* still owns reachability and its tick budget."""
+        key = (self.generation, preferred, circle.position, circle.radius, stop, blocked)
+        state = self._capture_destinations.get(entity)
+        if state is None or state.key != key:
+            node = self.nearest(preferred, blocked=blocked, entity=entity)
+            usable = node is not None and circle.contains(self.point(node))
+            state = _CaptureDestination(key, node, preferred if usable else None)
+            self._capture_destinations[entity] = state
+            # An old task's exhausted search cannot reject a fresh assignment.
+            if failed is not None and failed.done and not failed.path:
+                state.previous_failure = failed
+        if state.goal is not None:
+            if (failed is None or failed is state.previous_failure or not failed.done or failed.path or failed.goal != state.node
+                    or failed.generation != self.generation or failed.blocked != blocked):
+                return state.goal
+        if state.alternatives is None:
+            # Enumerate within the clipped capture rectangle once per actor,
+            # geometry generation and exclusion set. Leave room to brake inside.
+            cx, _, cz = circle.position
+            radius = max(0., circle.radius - stop)
+            x0, z0 = self.bounds[:2]
+            columns = range(max(0, math.ceil((cx-radius-x0)/self.cell-.5)),
+                            min(self.nx, math.floor((cx+radius-x0)/self.cell-.5)+1))
+            rows = range(max(0, math.ceil((cz-radius-z0)/self.cell-.5)),
+                         min(self.nz, math.floor((cz+radius-z0)/self.cell-.5)+1))
+            candidates = []
+            for z in rows:
+                for x in columns:
+                    node = z*self.nx+x
+                    if node == state.node or node in blocked or not self.actor_walkable(entity, node):
+                        continue
+                    px, _, pz = self.point(node)
+                    if (px-cx)**2 + (pz-cz)**2 <= radius**2:
+                        candidates.append(((px-preferred[0])**2 + (pz-preferred[2])**2, node))
+            state.alternatives = sorted(candidates, reverse=True)
+        # Try each endpoint at most once. An empty list leaves only the driver's
+        # existing short, clearance-checked approach until the graph changes.
+        if state.alternatives:
+            _, state.node = state.alternatives.pop()
+            state.goal = self.point(state.node)
+        else:
+            state.node = state.goal = None
+        return state.goal
 
     def traversable(self, a, b, *, blocked=(), climb_edges=None):
         az,ax=divmod(a,self.nx);bz,bx=divmod(b,self.nx)
