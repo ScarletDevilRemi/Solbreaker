@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 from .mobility import engine_acceleration, rolling_acceleration
+from .navigation_failures import UnreachableRegions
 from .navigation_cache import NavigationCache, sample_coordinates
 
 
@@ -58,6 +59,8 @@ class Search:
     effort_back: list = field(default_factory=list)
     climb_costs: bytes | None = None
     landmark_terms: tuple = ()
+    origin_generation: int = -1
+    origin_terrain: object = None
 
 
 @dataclass
@@ -124,12 +127,13 @@ class Navigation:
         self.searches = {}
         self._capture_destinations = {}
         self.queue = deque()
+        self._unreachable = UnreachableRegions()
         self.routes = OrderedDict()
         self._landmark_fields = {}
         self._edges = np.zeros(self.nx*self.nz,dtype=np.uint8)
         self._offsets = tuple(dz*self.nx+dx for dx,dz,_ in self.NEIGHBOURS)
         self._update_edges()
-        self.stats = dict(expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0,
+        self.stats = dict(expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0, reused_failures=0,
                           path_work=0,max_work_per_step=0,reused=0,waypoint_probes=0)
 
     @classmethod
@@ -484,6 +488,7 @@ class Navigation:
         # losing its entire frontier whenever another prop is destroyed.
         previous = self.generation
         self.generation+=1
+        self._unreachable.clear()
         for search in self.searches.values():
             if not search.done and search.generation == previous:
                 search.generation = self.generation
@@ -773,7 +778,8 @@ class Navigation:
         terms=tuple((forward,reverse,forward[b],reverse[b]) for forward,reverse in fields)
         search=Search(a,b,self.generation,[(self._estimate(a,b,terms),0.,a)],{a:0.},
                       blocked=blocked,climb_edges=climb_edges,climb_costs=climb_costs,
-                      landmark_terms=terms)
+                      landmark_terms=terms, origin_generation=self.generation,
+                      origin_terrain=self.actor_terrain_cells.get(entity))
         previous_tail=None
         if (old is not None and old.goal==b and old.route is not None
                 and old.climb_edges is climb_edges and old.climb_costs is climb_costs):
@@ -836,7 +842,9 @@ class Navigation:
         return value
 
     def step(self, budget=EXPANSIONS_PER_STEP):
-        expanded=work=0
+        expanded = work = 0
+        if self._unreachable.pending is not None and budget > 0:
+            work = self._unreachable.compact(budget, busy=bool(self.queue))
         # Count heap pops too: stale entries must not evade the frame budget.
         while self.queue and work<budget:
             entity=self.queue.popleft();s=self.searches.get(entity)
@@ -844,6 +852,18 @@ class Navigation:
             if s.generation!=self.generation:
                 # Leave a completed fallback available until the director
                 # requests a fresh search from the vehicle's live position.
+                continue
+            if (not s.expanded and self._unreachable.regions
+                    and self._unreachable.rejects(self, entity, s)):
+                # The request stays pending until its ordinary scheduler turn.
+                # Charge a unit so even a queue of known failures remains bounded.
+                s.done = True
+                s.frontier.clear()
+                s.costs.clear()
+                s.parents.clear()
+                self.stats['failed'] += 1
+                self.stats['reused_failures'] += 1
+                work += 1
                 continue
             if s.tracing:
                 # Reconstruct/cache one vertex per work unit. Long paths do
@@ -894,6 +914,7 @@ class Navigation:
                 else:self.queue.append(entity)
                 continue
             if not s.frontier or s.expanded>=self.MAX_SEARCH_NODES:
+                self._unreachable.remember(self, entity, s)
                 s.done=True;s.frontier.clear();s.costs.clear();s.parents.clear()
                 self.stats['failed']+=1;continue
             _,cost,node=heapq.heappop(s.frontier)

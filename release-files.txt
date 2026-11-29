@@ -497,6 +497,7 @@ solbreaker/native_physics.py
 solbreaker/native_platform.py
 solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
+solbreaker/navigation_failures.py
 solbreaker/network.py
 solbreaker/orientation.py
 solbreaker/owner_async.py
@@ -624,6 +625,7 @@ tests/test_native_build.py
 tests/test_native_physics.py
 tests/test_native_windows.py
 tests/test_navigation_cache.py
+tests/test_navigation_failures.py
 tests/test_owner_input_batch.py
 tests/test_packaging.py
 tests/test_profile_redirects.py
