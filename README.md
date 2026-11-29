@@ -313,6 +313,17 @@ installed modules. Each recorder's starting ammunition has its own check.
 .venv/bin/python -m solbreaker.bot_stream_reference --game "$game" --inputs replays.json --report "$models/training-report.json" --independent-inputs new-replays.json --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --output "$seat/independent-routes.json"
 ```
 
+To play each of those lineups headlessly, run the native comparison. Each
+pair gives the recorder seat hard difficulty and uses normal difficulty for
+the other thirteen seats. The model controls the recorder in the second
+room. The report includes the actual starting vehicles and ammunition,
+damage, shots, team results and route error over the time all compared
+vehicles were alive. Verified friendly start pads are required for route error.
+
+```sh
+.venv/bin/python -m solbreaker.bot_stream_battles --game "$game" --inputs replays.json --report "$models/training-report.json" --independent-inputs new-replays.json --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --seed 95021 --jobs 2 --output "$seat/independent-battles.json"
+```
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.
