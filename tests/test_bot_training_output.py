@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import multiprocessing
 import os
 from pathlib import Path
@@ -15,27 +16,50 @@ def generation(tag):
     return {name: (tag + ':' + name).encode() for name in NAMES}
 
 
-def writer(output, tag, mode, signal=None, release=None):
+def writer(output, tag, mode, pipe=None):
     """Separate processes exercise the same kernel file lock used by the CLI."""
     original = os.replace
     try_lock = store._try_lock
+    contention_reported = False
     def replace(src, dst):
         result = original(src, dst)
         if Path(src).parent.name == 'new' and Path(dst) == Path(output) / NAMES[0]:
             if mode == 'crash':
                 os._exit(29)
             if mode == 'pause':
-                signal.set()
-                if not release.wait(10):
+                pipe.send('paused')
+                if not pipe.poll(10) or pipe.recv() != 'resume':
                     raise RuntimeError('Publication test did not resume writer')
         return result
     def observe_lock(path, **kwargs):
+        nonlocal contention_reported
         lock = try_lock(path, **kwargs)
-        if lock is None and mode == 'contend':
-            signal.set()
+        if lock is None and mode == 'contend' and not contention_reported:
+            pipe.send('contending')
+            contention_reported = True
         return lock
     with patch.object(store.os, 'replace', replace), patch.object(store, '_try_lock', observe_lock):
         store.publish_training(output, generation(tag))
+
+
+@contextmanager
+def running_writer(output, tag, mode):
+    ctx = multiprocessing.get_context('spawn')
+    parent, child = ctx.Pipe()
+    worker = ctx.Process(target=writer, args=(output, tag, mode, child))
+    try:
+        with child:
+            worker.start()
+        yield parent
+        worker.join(10)
+        if worker.exitcode != 0:
+            raise AssertionError(f'Publication writer did not exit cleanly: {worker.exitcode}')
+    finally:
+        parent.close()
+        if worker.pid is not None and worker.is_alive():
+            worker.terminate()
+            worker.join(2)
+        worker.close()
 
 
 class PublicationTests(unittest.TestCase):
@@ -71,31 +95,22 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob(store._STAGE + '*')), [])
 
     def test_concurrent_writers_serialize_matching_filenames(self):
-        ctx = multiprocessing.get_context('spawn')
-        paused, competing, release = ctx.Event(), ctx.Event(), ctx.Event()
-        first = ctx.Process(target=writer, args=(self.root, 'first', 'pause', paused, release))
-        second = ctx.Process(target=writer, args=(self.root, 'second', 'contend', competing))
-        first.start()
-        try:
-            self.assertTrue(paused.wait(10))
-            second.start()
-            self.assertTrue(competing.wait(10))
-        finally:
-            release.set()
-            first.join(10)
-            if second.pid is not None:
-                second.join(10)
-        self.assertEqual((first.exitcode, second.exitcode), (0, 0))
+        with running_writer(self.root, 'first', 'pause') as first:
+            self.assertTrue(first.poll(10))
+            self.assertEqual(first.recv(), 'paused')
+            with running_writer(self.root, 'second', 'contend') as second:
+                try:
+                    self.assertTrue(second.poll(10))
+                    self.assertEqual(second.recv(), 'contending')
+                finally:
+                    first.send('resume')
         self.assert_generation('second')
 
     def test_reader_waits_for_whole_generation_after_first_visible_replace(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
-        ctx = multiprocessing.get_context('spawn')
-        paused, release, waited = ctx.Event(), ctx.Event(), threading.Event()
+        waited = threading.Event()
         store.publish_training(self.root, generation('prior'))
-        child = ctx.Process(target=writer, args=(self.root, 'new', 'pause', paused, release))
-        child.start()
         try_lock = store._try_lock
         def observed(path, **kwargs):
             result = try_lock(path, **kwargs)
@@ -105,19 +120,16 @@ class PublicationTests(unittest.TestCase):
         def read():
             with store.stable_training_sources([self.root / name for name in NAMES]) as snapshot:
                 return [p.read_bytes() for p in snapshot]
-        try:
-            self.assertTrue(paused.wait(10))
+        with running_writer(self.root, 'new', 'pause') as child:
+            self.assertTrue(child.poll(10))
+            self.assertEqual(child.recv(), 'paused')
             with patch.object(store, '_try_lock', observed), ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(read)
                 try:
                     self.assertTrue(waited.wait(10))
                 finally:
-                    release.set()
+                    child.send('resume')
                 self.assertEqual(future.result(timeout=10), list(generation('new').values()))
-        finally:
-            release.set()
-            child.join(10)
-        self.assertEqual(child.exitcode, 0)
 
     def test_next_publish_recovers_abrupt_exit_before_staging(self):
         store.publish_training(self.root, generation('prior'))

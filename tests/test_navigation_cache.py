@@ -1,6 +1,5 @@
 from dataclasses import replace
 import math
-import multiprocessing as mp
 from pathlib import Path
 import struct
 import tempfile
@@ -17,7 +16,7 @@ from solbreaker.map_cache import DERIVED_ARRAYS, MapCache
 from solbreaker.mesh_files import MeshFiles
 from solbreaker.navigation_cache import prewarm
 from solbreaker.terrain import MapTerrain
-from tests.test_map_cache import TestCacheStore, fixture, map_only
+from tests.test_map_cache import TestCacheStore, concurrent_cache_results, fixture, map_only
 
 
 def finish(generator):
@@ -28,9 +27,7 @@ def finish(generator):
             return result.value
 
 
-def read_derived(cache, gate, queue):
-    gate.wait(10)
-
+def read_derived(cache):
     def build():
         with (cache.root / 'derived-builds').open('a') as stream:
             stream.write('build\n')
@@ -39,7 +36,7 @@ def read_derived(cache, gate, queue):
         return {'data': np.arange(16)}
 
     arrays, hit = finish(cache.derive('a'*64, build))
-    queue.put((arrays['data'].tolist(), hit))
+    return arrays['data'].tolist(), hit
 
 
 class NavigationCacheTests(unittest.TestCase):
@@ -217,22 +214,6 @@ class NavigationCacheTests(unittest.TestCase):
         self.assert_nav_equal(self.build(cached=False), self.build())
 
     def test_two_owners_publish_one_derived_entry(self):
-        context = mp.get_context('spawn')
-        gate, queue = context.Event(), context.Queue()
-        workers = [context.Process(target=read_derived, args=(self.store, gate, queue)) for _ in range(2)]
-        try:
-            for worker in workers:
-                worker.start()
-            gate.set()
-            results = [queue.get(timeout=15) for _ in workers]
-        finally:
-            for worker in workers:
-                if worker.pid is not None:
-                    worker.join(2)
-                    if worker.is_alive():
-                        worker.terminate()
-                        worker.join(2)
-                    worker.close()
-            queue.close()
+        results = concurrent_cache_results(read_derived, self.store)
         self.assertCountEqual(results, [(list(range(16)), False), (list(range(16)), True)])
         self.assertEqual((self.store.root / 'derived-builds').read_text().splitlines(), ['build'])

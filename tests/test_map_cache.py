@@ -79,11 +79,53 @@ class SlowStore(TestCacheStore):
         return super()._write(stage, key, spec, terrain)
 
 
-def acquire(cache, spec, gate, queue):
-    gate.wait(10)
+def _cache_worker(pipe, action, args):
+    with pipe:
+        pipe.send('ready')
+        if not pipe.poll(10) or pipe.recv() != 'start':
+            raise TimeoutError('Cache worker did not receive its start signal')
+        pipe.send(action(*args))
+
+
+def concurrent_cache_results(action, *args):
+    """Release two spawned cache owners together and collect both results."""
+    context = mp.get_context('spawn')
+    workers = []
+    try:
+        for _ in range(2):
+            parent, child = context.Pipe()
+            worker = context.Process(target=_cache_worker, args=(child, action, args))
+            workers.append((worker, parent))
+            with child:
+                worker.start()
+        for _, pipe in workers:
+            if not pipe.poll(10) or pipe.recv() != 'ready':
+                raise TimeoutError('Cache worker did not reach the start barrier')
+        for _, pipe in workers:
+            pipe.send('start')
+        results = []
+        for _, pipe in workers:
+            if not pipe.poll(15):
+                raise TimeoutError('Cache worker did not return its result')
+            results.append(pipe.recv())
+        for worker, _ in workers:
+            worker.join(2)
+            if worker.exitcode != 0:
+                raise AssertionError(f'Cache worker did not exit cleanly: {worker.exitcode}')
+        return results
+    finally:
+        for worker, pipe in workers:
+            pipe.close()
+            if worker.pid is not None and worker.is_alive():
+                worker.terminate()
+                worker.join(2)
+            worker.close()
+
+
+def acquire(cache, spec):
     prepared, metrics = cache.acquire(spec, MapTerrain(spec.map_root, spec))
     try:
-        queue.put(metrics['cache'])
+        return metrics['cache']
     finally:
         prepared.close()
 
@@ -181,25 +223,8 @@ class MapCacheTests(unittest.TestCase):
         self.assertTrue(path.exists())
 
     def test_two_processes_share_one_builder(self):
-        context = mp.get_context('spawn')
-        gate, queue = context.Event(), context.Queue()
-        children = [context.Process(target=acquire, args=(self.cache, self.spec, gate, queue))
-                    for _ in range(2)]
-        try:
-            for child in children:
-                child.start()
-            gate.set()
-            self.assertCountEqual((queue.get(timeout=15), queue.get(timeout=15)), ('cache_miss', 'cache_hit'))
-        finally:
-            for child in children:
-                if child.pid is None:
-                    continue
-                child.join(2)
-                if child.is_alive():
-                    child.terminate()
-                    child.join(2)
-                child.close()
-            queue.close()
+        results = concurrent_cache_results(acquire, self.cache, self.spec)
+        self.assertCountEqual(results, ('cache_miss', 'cache_hit'))
         self.assertEqual((self.cache.root / 'builds').read_text().splitlines(), ['6'])
 
 
