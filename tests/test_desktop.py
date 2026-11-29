@@ -8,6 +8,21 @@ import unittest
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Install the GUI extra to exercise Qt')
 class DesktopTests(unittest.TestCase):
+    def test_bot_strategy_round_trips_and_reaches_the_server(self):
+        from solbreaker.management import Settings, command
+        box = self.window.fields['bot_match_strategy']
+        self.assertEqual(box.currentData(), '')
+        box.setCurrentIndex(box.findData('win-seeking-pilot'))
+        settings = self.window.collect_settings()
+        settings.save(self.config)
+        restored = Settings.load(self.config)
+        self.assertEqual(restored.bot_match_strategy, 'win-seeking-pilot')
+        for windows, flag in ((False, '--bot-match-strategy'), (True, '-BotMatchStrategy')):
+            args = command('server', restored, windows=windows)
+            self.assertEqual(args[args.index(flag)+1], 'win-seeking-pilot')
+        box.setCurrentIndex(box.findData(''))
+        self.assertNotIn('--bot-match-strategy', command('server', self.window.collect_settings(), windows=False))
+
     def test_model_picker_supplies_optional_server_argument_and_can_be_cleared(self):
         from solbreaker.management import command
         field = self.window.fields['movement_policy']
@@ -17,19 +32,28 @@ class DesktopTests(unittest.TestCase):
         self.window.fields['opening_policy'].setText(opening)
         position = str(self.root / 'local positioning.json')
         self.window.fields['position_policy'].setText(position)
+        route = str(self.root / 'capture routes.json')
+        route_field = self.window.fields['capture_route_policy']
+        self.assertEqual(route_field.accessibleName(), 'Модель маршрута к базе')
+        route_field.setText(route)
         for windows, flag in [(False, '--movement-policy'), (True, '-MovementPolicy')]:
             args = command('server', self.window.collect_settings(), windows=windows)
             self.assertEqual(args[args.index(flag) + 1], path)
             self.assertEqual(args[args.index('-OpeningPolicy' if windows else '--opening-policy') + 1], opening)
             self.assertEqual(args[args.index('-PositionPolicy' if windows else '--position-policy') + 1], position)
+            self.assertEqual(args[args.index('-CaptureRoutePolicy' if windows else '--capture-route-policy') + 1], route)
         (self.root / 'state').mkdir(exist_ok=True)
         (self.root / 'state/manifest.json').write_text('{}')
         check = command('multiplayer-check', self.window.collect_settings(), windows=False)
         self.assertEqual(check[check.index('--movement-policy') + 1], path)
         self.assertEqual(check[check.index('--opening-policy') + 1], opening)
         self.assertEqual(check[check.index('--position-policy') + 1], position)
+        self.assertEqual(check[check.index('--capture-route-policy') + 1], route)
         field.clear()
-        self.assertNotIn('--movement-policy', command('server', self.window.collect_settings(), windows=False))
+        route_field.clear()
+        args = command('server', self.window.collect_settings(), windows=False)
+        self.assertNotIn('--movement-policy', args)
+        self.assertNotIn('--capture-route-policy', args)
 
     @classmethod
     def setUpClass(cls):

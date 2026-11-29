@@ -156,6 +156,13 @@ async def check_room(lobby, players):
         details['opening_policy'] = dict(director.opening_policy_stats)
     if director.position_orders is not None:
         details['position_policy'] = dict(director.position_policy_stats)
+    if director.capture_routes:
+        details['capture_routes'] = {str(team): dict(routes.stats) for team, routes in director.capture_routes.items()}
+    if director.match_strategy is not None:
+        strategy = director.match_strategy
+        details['bot_match_strategy'] = {
+            str(team): {'name': name, 'activity': dict(strategy.stats[team])}
+            for team, name in strategy.variants.items()}
     return details
 
 

@@ -14,6 +14,7 @@ import random
 import re
 import xml.etree.ElementTree as ET
 
+from .consumables import ConsumableSpec
 from .dvpl import read
 from .roster import LARGE_TEAM_SIZE, TEAMS, TEAM_SIZE, validate_teams
 from .vehicle_data import VehicleConfiguration, VehicleDefinition, load_vehicle
@@ -48,6 +49,8 @@ class BotVehicle:
     definition: VehicleDefinition
     vehicle_class: str | None
     sandbox_preset: tuple[int, ...] = ()
+    shells: tuple[int, ...] = ()
+    consumables: tuple[ConsumableSpec | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

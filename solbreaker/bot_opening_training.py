@@ -1,10 +1,9 @@
 """Fit a categorical opening bandit from complete side-swapped Encounter games."""
-from concurrent.futures import ProcessPoolExecutor
 from itertools import product
 from pathlib import Path
 import time
 
-from .bot_gate_training import REWARD_WEIGHTS, reward
+from .bot_elo import performance_rating
 from .bot_opening import ARMS, OpeningPolicy
 from .bot_policy_evaluation import DEFAULT_ROSTER, evaluation_map, run_match, summarize
 
@@ -25,7 +24,11 @@ def _play(args):
     return arm, key, rows
 
 
-def fit_scores(groups, team_size):
+def fit_scores(groups, team_size, *, objective='win-rate'):
+    if type(team_size) is not int or team_size < 1:
+        raise ValueError('A training team must have at least one seat')
+    if objective not in ('win-rate', 'elo-score'):
+        raise ValueError('Unknown training objective')
     if set(groups) != set(ARMS):
         raise ValueError('Each predeclared opening must be evaluated')
     arms, utilities = {}, []
@@ -37,16 +40,25 @@ def fit_scores(groups, team_size):
         if schedule is not None and observed != schedule:
             raise ValueError('Each opening must play the same map/seed pairs')
         schedule = observed
-        utility = sum(reward(row, team_size) for row in rows) / len(rows)
-        arms[arm] = dict(utility=utility, summary=summary, matches=rows)
+        own = summary['learned']
+        score = own['points'] / len(rows)
+        # All arms play the same number of games. Any additional outright win
+        # outranks all possible draw tiebreaks in this finite tournament.
+        utility = ((own['wins'] + .5 * own['draws'] / (len(rows) + 1)) / len(rows)
+                   if objective == 'win-rate' else score)
+        arms[arm] = dict(utility=utility, win_rate=own['wins'] / len(rows),
+                         elo_score=score, performance_elo=performance_rating(score),
+                         summary=summary, matches=rows)
         utilities.append(utility)
     return OpeningPolicy(tuple(utilities), len(schedule)), arms
 
 
 def train_opening(game, *, maps=DEVELOPMENT_MAPS, seeds=DEVELOPMENT_SEEDS, roster=DEFAULT_ROSTER,
-                  minutes=7, workers=1, progress=None):
+                  minutes=7, workers=1, progress=None, objective='win-rate'):
     game = Path(game)
     maps, seeds, roster = tuple(maps), tuple(seeds), tuple(roster)
+    if objective not in ('win-rate', 'elo-score'):
+        raise ValueError('Unknown training objective')
     if (not maps or len(set(maps)) != len(maps) or not seeds or len(set(seeds)) != len(seeds)
             or any(type(seed) is not int for seed in seeds) or not roster
             or type(minutes) is not int or not 1 <= minutes <= 60
@@ -65,10 +77,12 @@ def train_opening(game, *, maps=DEVELOPMENT_MAPS, seeds=DEVELOPMENT_SEEDS, roste
     if workers == 1:
         collect(map(_play, tasks))
     else:
-        with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as pool:
-            collect(pool.map(_play, tasks))
-    policy, arms = fit_scores(results, len(roster))
+        from .bot_stream_battles import _isolated_map
+        _isolated_map(_play, tasks, min(workers, len(tasks)),
+                      on_result=lambda _, result: collect((result,)))
+    policy, arms = fit_scores(results, len(roster), objective=objective)
     return policy, dict(method='matched full-game categorical bandit', maps=maps, seeds=seeds, minutes=minutes,
-                        roster=roster, reward_weights=REWARD_WEIGHTS, arms=arms, selected=policy.arm,
+                        roster=roster, objective=objective, scoring=dict(win=1., draw=.5, loss=0., stock_elo=100.),
+                        arms=arms, selected=policy.arm,
                         matches=sum(len(rows) for rows in results.values()),
                         wall_seconds=round(time.perf_counter()-start, 6), workers=workers)

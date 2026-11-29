@@ -430,6 +430,11 @@ class Arena:
                     if (not bot_enabled or any(not isinstance(row, BotVehicle) for row in self.bot_roster)
                             or [(row.team, row.slot) for row in self.bot_roster] != slots):
                         raise ValueError('Bot vehicle recipe does not match the training roster')
+                    if (use_local_bot_policy and self.battle_mode == 'encounter' and bot_game is not None
+                            and os.getenv('SOLBREAKER_BOT_MATCH_STRATEGY')):
+                        from .bot_room_equipment import equip_roster
+                        self.bot_roster, self.bot_scene_settings = equip_roster(
+                            bot_game, self.bot_roster, self.bot_scene_settings)
                     if not build_world and own.definition is not None:
                         own.health = own.max_health = own.definition.health
                         own.gun = GunAim(own.definition.aiming)
@@ -478,6 +483,12 @@ class Arena:
                         if self.training_bot is None:
                             self.training_bot = ai
                     target.definition = definition
+                    if self.bot_roster and self.bot_roster[index].shells:
+                        recipe = self.bot_roster[index]
+                        target.loadout_shells = recipe.shells
+                        target.consumables = tuple(ConsumableState(spec) if spec is not None else None
+                                                   for spec in recipe.consumables)
+                        target.consumable_clock = self.epoch
                     if self.sandbox_enabled and self.bot_roster:
                         target.sandbox_preset = self.bot_roster[index].sandbox_preset
                     assets = next((scene for entry,scene in asset_cache if entry == definition), None)
@@ -637,7 +648,6 @@ class Arena:
                     self.time_stop_enabled = False
                     self.emit('time_stop_worker_error', reason=str(error))
         if self.training_bots:
-            from .bot_navigation import Navigation
             if self.bot_director is None:self.bot_director=BotDirector(self)
             if self.bot_director.navigation is None:
                 if self._bot_navigation_builder is None:
@@ -645,7 +655,7 @@ class Arena:
                     self._navigation_cpu_ms = 0.
                     goals={eid:self.bot_director.patrol_goal(self.vehicles[eid],self.training_bots[eid])
                            for eid in self.training_bots}
-                    self._bot_navigation_builder=Navigation.build(self.world,self.training_bots,goals)
+                    self._bot_navigation_builder=self.bot_director.build_navigation(goals)
                 cpu = time.thread_time()
                 try:
                     next(self._bot_navigation_builder)
@@ -1485,9 +1495,13 @@ class Arena:
         damage = contact.shell.damage_devices
         if damage <= 0:
             return
-        # Projectile substeps accumulate floating-point time independently of
-        # the fixed grid. Clip only that numerical boundary drift.
+        # The motion pass and bot controls run before projectile contacts.
+        # A landing or a repair kit may already have advanced this vehicle's
+        # tracks to the end of this same frame.
         at = max(self.module_clock, min(now, contact.at))
+        for track in target.tracks.values():
+            if track.last_advanced_at is not None:
+                at = max(at, min(now, track.last_advanced_at))
         self._advance_tracks(target, at)
         state = target.tracks[contact.hit.part]
         if self.mad_games_mode:
@@ -3311,6 +3325,10 @@ class Arena:
         vehicle = self.vehicle_for(account_id)
         if setting == 17 and shell_id == 0:
             return self.reload_magazine(account_id)
+        return self.select_vehicle_shell(vehicle, setting, shell_id)
+
+    def select_vehicle_shell(self, vehicle, setting, shell_id):
+        """Apply a shell selection at the current simulation tick for a player or a bot."""
         if (not self.started or self.finished_at or not vehicle.alive or setting not in (0,1)
                 or type(shell_id) is not int or vehicle.ammo_by_shell.get(shell_id,0)<=0):
             return False
@@ -5098,6 +5116,10 @@ class Arena:
                 shooter.piercings += 1
                 target.piercings_received += 1
             self.emit('feedback',event.shooter,target.entity_id,outcome=result.outcome)
+            if direct and shell is not None:
+                observer = getattr(self.training_bots.get(event.shooter), 'shell_feedback', None)
+                if observer is not None:
+                    observer.record(target.entity_id, shell.compact_id, damage > 0)
         if damage:
             damage = self._damage_health(target, damage, event.shooter, fire_at, shell_hit=True,
                                          hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect))

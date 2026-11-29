@@ -1240,8 +1240,22 @@ class Window(QMainWindow):
         column.addWidget(self.sandbox)
         policy_form = QFormLayout()
         self.bot_model_rows = []
+        strategy = QComboBox()
+        strategy.setAccessibleName(tr('Стратегия ботов'))
+        for key, title in (('', 'Стандартная'), ('capture-support-pilot', 'Поддержка захвата'),
+                           ('scoreboard-pilot', 'По счёту боя'), ('objective-pilot', 'Игра на цель'),
+                           ('win-seeking-pilot', 'Игра на победу')):
+            strategy.addItem(tr(title), key)
+        selected = self.manager.settings.bot_match_strategy
+        if strategy.findData(selected) < 0:
+            strategy.addItem(selected, selected)
+        strategy.setCurrentIndex(strategy.findData(selected))
+        self.fields['bot_match_strategy'] = strategy
+        self.bot_model_rows.append(strategy)
+        policy_form.addRow(tr('Стратегия ботов'), strategy)
         for key, title in (('movement_policy', 'Модель движения ботов'), ('opening_policy', 'Модель начала боя'),
-                           ('position_policy', 'Модель выбора позиции')):
+                           ('position_policy', 'Модель выбора позиции'),
+                           ('capture_route_policy', 'Модель маршрута к базе')):
             self.path_field(policy_form, key, tr(title), 'file')
             self.fields[key].setPlaceholderText(tr('Пустое поле — стандартное поведение'))
             self.fields[key].setClearButtonEnabled(True)

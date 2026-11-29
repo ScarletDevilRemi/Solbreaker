@@ -216,7 +216,9 @@ countdown observation. Opponents keep their module-derived HP. The default
 uses module-derived HP for both teams.
 
 `bot-train-opening` fits the first patrol destination against full headless
-match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
+match outcomes. It prefers the most outright wins, then the most draws when
+the win counts tie. Use `--training-objective elo-score` to select by chess
+points. It takes `--game`, `--output-dir` and `--workers`. Supply its
 `opening-policy.json` to `serve` or `bot-evaluate` with `--opening-policy`.
 In **My server**, the **Bot opening model** field can be used alone or together
 with **Bot movement model**.
@@ -283,6 +285,90 @@ With `--opponent-position-policy` alone, the `learned` team uses stock positioni
 ```sh
 .venv/bin/python -m solbreaker bot-evaluate --game "$game" --position-policy "$models/position-policy.json" --opponent-position-policy ./second-fit/position-policy.json --maps rudniki --seeds 61001 --output "$models/position-comparison.json"
 ```
+
+### Checkpoint Elo
+
+Rate teams of seven in local native Encounter games. The stock Solbreaker bot
+anchors the ladder at 100. A win earns one point and a draw earns half a point.
+The chess expected score for checkpoint A is `1 / (1 + 10 ** ((R_B - R_A) / 400))`.
+A score of 9/10 against stock gives a performance rating of about 482.
+
+Each map and seed produces two Tier X lineups that differ in two slots. Both
+teams receive the same lineup, and each lineup plays twice with starts swapped.
+Every seat receives top modules, nine compatible devices, three provisions, a
+full mixed ammunition rack and three consumables including Adrenaline. The
+score report binds every receipt to the actual starting equipment and spawn.
+Interrupted series resume in the same directory with the same arguments.
+
+```sh
+.venv/bin/python -m solbreaker.bot_elo_series play --game "$game" --candidate navigation-v1 --candidate-position "$models/position-policy.json" --maps rudniki,fort,desert_train --seed 61001 --jobs 3 --output runtime/elo/navigation
+.venv/bin/python -m solbreaker.bot_elo_series play --game "$game" --candidate challenger --candidate-position "$models/position-policy.json" --candidate-strategy capture-support --opponent navigation-v1 --opponent-position "$models/position-policy.json" --maps rudniki,fort,desert_train --seed 62001 --jobs 3 --output runtime/elo/challenger
+.venv/bin/python -m solbreaker.bot_elo_series rate runtime/elo/navigation/series.json runtime/elo/challenger/series.json --output runtime/elo/ladder.json
+```
+
+Give each frozen checkpoint a unique name. To update the baseline, pass the
+rated checkpoint's name, positioning weights and strategy as the opponent.
+Use `--candidate-opening` and `--opponent-opening` to compare fitted first-patrol
+models. Each can run alongside a positioning model and a room strategy.
+The offline fit combines connected matchups. It gives equal weight to each
+four-game opening and reports conservative 95% limits over independent
+openings. An undefeated checkpoint with a perfect score has an open upper
+bound. The fit uses timed-out draws exactly as recorded by the arena. Use fresh
+opening seeds for confirmation after choosing a checkpoint on development games.
+
+To use a strategy in a local Encounter training room, pass
+`--bot-match-strategy capture-support` to `serve` or `multiplayer-check`.
+This enables it for the room's AI teammates and opponents. The Elo runner
+sets each team independently and records its tournament loadout. In ordinary
+strategy-enabled rooms, each bot receives equipment and ammunition compatible
+with its own vehicle, gun and available slots. Human players keep their selected
+garage loadouts.
+
+`scoreboard-pilot` starts with the positioning policy and uses the public
+elimination score and clock to decide when to send teammates to the base.
+`objective-pilot` also checks which spawn positions can reach the circle
+through the ordinary map planner. Up to two volunteers can use a finer
+game route when the planner cannot connect their spawn to the capture area.
+
+In **My server**, choose **Win-seeking** under **Bot strategy** to use
+`win-seeking-pilot`. It presses the Encounter circle with up to three assigned
+teammates if 90 seconds have elapsed and neither eliminations nor friendly
+flag progress have advanced for 45 seconds. An opposing flag counter of 20
+or the halfway point on the clock also triggers a push.
+They keep approaching during visible contact and hold an
+uncontested circle. If the remaining time rules out a flag win, they resume
+ordinary engagements. A severely outnumbered team can still deny a possible
+enemy capture. The strategy uses the public match clock, scoreboard and flag
+counter together with friendly positions.
+
+To measure the tradeoff in matched games, run
+`.venv/bin/python -m solbreaker.bot_elo_series compare BASELINE/series.json CHALLENGER/series.json --output changes.json`.
+The output counts all nine win/draw/loss transitions and checks the opponent,
+map, roster, equipment and starting positions. Elo continues to count a draw
+as half a point.
+
+To teach bots a capture route, play a set of local training games and save
+the winning vehicles’ minimap paths. Both teams play each of two fully
+equipped Tier X lineups from both starts. Each map and side contributes its
+fastest completed flag win with a usable route. The trainer follows vehicles
+that stayed inside the circle for the final twelve seconds. It preserves an
+existing model when no one demonstrates a qualifying capture.
+
+```sh
+.venv/bin/python -m solbreaker bot-train-capture-routes --game "$game" --maps rudniki fort desert_train canyon --seed 61001 --position-policy "$models/position-policy.json" --workers 3 --output "$models/capture-routes.json"
+.venv/bin/python -m solbreaker.bot_elo_series play --game "$game" --candidate capture-memory --candidate-position "$models/position-policy.json" --candidate-strategy win-seeking-pilot --candidate-capture-route "$models/capture-routes.json" --maps rudniki,fort,desert_train,canyon --seed 62011 --jobs 3 --output runtime/elo/capture-memory
+```
+
+In **My server**, choose the exported file under **Bot capture route model**.
+The server also accepts `--capture-route-policy`. Up to two bots on each team
+can follow a demonstration that starts within ten metres of their own spawn
+on the matching map and side. Their steering can replace an ordinary yield
+or parking decision. A bot still completes a passing manoeuvre already in
+progress, and the normal vehicle physics and collisions apply.
+A bot resumes its ordinary orders if it strays more than ten metres from the
+path or makes no progress for fourteen seconds. Unmatched starts use their
+regular strategy. To measure the benefit, compare with the same positioning
+model and strategy on the same evaluation starts, then test a fresh seed.
 
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares

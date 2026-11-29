@@ -92,7 +92,8 @@ def _position_activity(director):
 
 
 def run_match(game, resources, seed, minutes, policy=None, learned_team=0, configure=None, *,
-              validate_mirror=True, per_slot=False, learned_slot=None, tempo_seat=None, difficulty='normal'):
+              validate_mirror=True, per_slot=False, learned_slot=None, tempo_seat=None, difficulty='normal',
+              on_start=None, on_minimap_sample=None, on_capture_members=None):
     """One seeded symmetric encounter. Team zero selects the unmodified reference AI."""
     if learned_team not in (0, 1, 2) or not 1 <= minutes <= 60:
         raise ValueError('Select a valid policy team and a finite room duration')
@@ -174,6 +175,14 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
             for first, second in zip(teams[1], teams[2], strict=True):
                 if (first.descriptor, first.max_health) != (second.descriptor, second.max_health):
                     raise RuntimeError('Opposing stock vehicle configurations do not match')
+        if on_start is not None:
+            on_start(director)
+        previous_members = {}
+        if on_capture_members is not None:
+            on_capture_members(arena, 0.)
+            previous_members = arena.base_capture.members.copy()
+        if on_minimap_sample is not None:
+            on_minimap_sample(arena, 0.)
         start = time.perf_counter()
         peaks = [0., 0.]
         occupation_ticks = Counter()
@@ -187,9 +196,14 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
             arena.step(clock + tick * arena.STEP)
             if tick != arena.step_count:
                 raise RuntimeError(f'Fixed game tick {tick} was skipped')
+            capture = arena.base_capture
+            if on_capture_members is not None and capture.members != previous_members:
+                on_capture_members(arena, min(tick * arena.STEP, arena.battle_seconds))
+                previous_members = capture.members.copy()
+            if on_minimap_sample is not None and (tick % 30 == 0 or arena.finished_at):
+                on_minimap_sample(arena, min(tick * arena.STEP, arena.battle_seconds))
             if tempo is not None:
                 tempo.tick(clock + tick * arena.STEP)
-            capture = arena.base_capture
             for team in set(capture.members.values()):
                 occupation_ticks[team] += 1
             peaks[0] = max(peaks[0], capture.totals[0])
