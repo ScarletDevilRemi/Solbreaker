@@ -33,7 +33,7 @@ class DesktopTests(unittest.TestCase):
     def test_benchmark_settings_reach_the_managed_command(self):
         from dataclasses import replace
         from unittest.mock import patch
-        from solbreaker.desktop import BenchmarkDialog, QFileDialog
+        from solbreaker.desktop import QFileDialog
         from solbreaker.management import command
 
         game = self.root / 'game files'
@@ -44,19 +44,18 @@ class DesktopTests(unittest.TestCase):
         self.window.refresh_status()
         self.assertTrue(self.window.benchmark_button.isEnabled())
 
-        dialog = BenchmarkDialog(self.window)
+        self.window.benchmark_button.click()
+        dialog = self.window.benchmark_dialog
+        self.assertTrue(dialog.isVisible())
         dialog.scenarios.setCurrentIndex(dialog.scenarios.findData('players'))
         dialog.tanks.setCurrentIndex(dialog.tanks.findData('8'))
         dialog.seconds.setValue(20)
         dialog.arenas.setValue(3)
         dialog.maps.setText('rudniki, canal')
-        dialog.accept()
-        self.window.benchmark_dialog = dialog
         target = self.root / 'my report'
-        with (patch.object(dialog, 'exec', return_value=dialog.result()),
-              patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), 'JSON')),
+        with (patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), 'JSON')),
               patch.object(self.window.manager, 'run') as run):
-            self.window.benchmark_button.click()
+            dialog.report_button.click()
         self.assertEqual(self.window.stack.currentIndex(), 3)
         action, = run.call_args.args
         argv = command(action, self.window.manager.settings, **run.call_args.kwargs)
@@ -67,31 +66,38 @@ class DesktopTests(unittest.TestCase):
 
     def test_benchmark_dialog_runs_multiplayer_from_prepared_state_without_a_file_picker(self):
         from unittest.mock import patch
-        from PySide6.QtCore import QTimer
-        from solbreaker.desktop import QFileDialog
+        from solbreaker.desktop import QFileDialog, Window
 
         state = self.root/'state'
         state.mkdir()
         (state/'manifest.json').write_text('{}')
-        self.window.language_picker.setCurrentIndex(1)
-        self.window.refresh_status()
-        self.assertTrue(self.window.benchmark_button.isEnabled())
+        host = Window(self.config, macos=True, language='en')
+        self.addCleanup(host.close)
+        host.fields['game'].setText(str(self.root/'missing-game'))
+        host.show()
+        host.refresh_status()
+        self.assertTrue(host.benchmark_button.isEnabled())
 
-        def choose_check():
-            dialog = self.window.benchmark_dialog
-            dialog.multiplayer_button.click()
-            if dialog.isVisible():
-                dialog.reject()
-
-        with (patch.object(self.window.manager, 'run') as run,
+        with (patch.object(host.manager, 'run') as run,
               patch.object(QFileDialog, 'getSaveFileName') as picker):
-            QTimer.singleShot(0, choose_check)
-            self.window.benchmark_button.click()
+            host.benchmark_button.click()
+            dialog = host.benchmark_dialog
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(dialog.report_button.isEnabled())
+            for height in (640, 700, 740, 640):
+                host.resize(1120, height)
+                host.manager.notice = 'Test'
+                host.poll()
+                self.app.processEvents()
+                host.manager.notice = 'Готово'
+                host.poll()
+                self.app.processEvents()
+            self.assertEqual(dialog.multiplayer_button.text(), 'Test multiplayer')
+            dialog.multiplayer_button.click()
         run.assert_called_once_with('multiplayer-check')
         picker.assert_not_called()
-        self.assertEqual(self.window.benchmark_dialog.multiplayer_button.text(), 'Test multiplayer')
-        self.assertFalse(self.window.benchmark_dialog.report_button.isEnabled())
-        self.assertEqual(self.window.stack.currentIndex(), 3)
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(host.stack.currentIndex(), 3)
 
     def test_macos_host_prepares_resources_and_preserves_settings_across_language_switch(self):
         from unittest.mock import patch
@@ -200,13 +206,16 @@ class DesktopTests(unittest.TestCase):
     def test_exact_build_compatibility_caption_in_both_languages(self):
         from PySide6.QtWidgets import QLabel
         from solbreaker.build_info import COMPATIBILITY
+        from solbreaker.desktop import LauncherBanner
         self.assertEqual(COMPATIBILITY, 'Compatible with build 11.21.0.1235_7376187')
         for language in (0, 1):
             self.window.language_picker.setCurrentIndex(language)
             self.app.processEvents()
-            captions = [item for item in self.window.findChildren(QLabel)
-                        if item.text() == COMPATIBILITY]
-            self.assertEqual(len(captions), 2)
+            page = self.window.centralWidget()
+            self.assertIn(COMPATIBILITY, [item.text() for item in page.findChildren(QLabel)])
+            banner = page.findChild(LauncherBanner)
+            self.assertEqual(banner.caption, COMPATIBILITY)
+            self.assertIn(COMPATIBILITY, banner.accessibleName())
     def test_preparation_stage_updates_activity(self):
         import json
         self.window.start_wizard()
@@ -438,8 +447,13 @@ class DesktopTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertLess(banner.geometry().bottom(), self.window.server_choice.geometry().top())
                 self.assertTrue(home.rect().contains(self.window.play_button.parentWidget().geometry()))
-                # Platform font metrics affect the actual space left for the banner.
-                self.assertEqual(banner.version.isVisible(), banner.height() >= 92)
+
+        blank = LauncherBanner('')
+        captioned = LauncherBanner('Build 11.22')
+        for height in (76, 92, 190):
+            blank.resize(360, height)
+            captioned.resize(360, height)
+            self.assertEqual(blank.grab().toImage() == captioned.grab().toImage(), height < 92)
 
     def test_small_window_icon_has_a_contrasting_background(self):
         from solbreaker.desktop import application_icon

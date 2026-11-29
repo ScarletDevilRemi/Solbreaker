@@ -218,26 +218,15 @@ class LauncherBanner(QFrame):
     def __init__(self, caption=COMPATIBILITY):
         super().__init__()
         self.cover = QPixmap(str(ASSETS/'launcher-cover.png'))
+        self.caption = caption
         self.setMaximumHeight(190)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 8, 24, 10)
-        layout.addStretch()
         self.setAccessibleName('Solbreaker — ' + caption)
-        self.version = label(caption)
-        self.version.setStyleSheet('color: #ddd6e8; background: transparent;')
-        layout.addWidget(self.version)
 
     def sizeHint(self):
-        return QSize(super().sizeHint().width(), 190)
+        return QSize(0, 190)
 
     def minimumSizeHint(self):
-        size = super().minimumSizeHint()
-        size.setHeight(max(size.height(), 76))
-        return size
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.version.setVisible(event.size().height() >= 92)
+        return QSize(0, 76)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -249,6 +238,10 @@ class LauncherBanner(QFrame):
         if not self.cover.isNull():
             image = self.cover.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
             painter.drawPixmap((self.width()-image.width())//2, (self.height()-image.height())//2, image)
+        if self.height() >= 92:
+            painter.setPen(QColor('#ddd6e8'))
+            painter.drawText(self.rect().adjusted(24, 8, -24, -10),
+                             Qt.AlignLeft | Qt.AlignBottom | Qt.TextWordWrap, self.caption)
 
 
 class SetupWizard(QDialog):
@@ -1001,6 +994,9 @@ class Window(QMainWindow):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(16)
         scroll = QScrollArea()
+        # Cocoa can feed a width change back into a wrapped page while resizing its scrollbar.
+        if self.macos:
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
         self.stack.addWidget(scroll)
@@ -1672,10 +1668,14 @@ class Window(QMainWindow):
             return
         if self.benchmark_dialog is None:
             self.benchmark_dialog = BenchmarkDialog(self)
+            self.benchmark_dialog.finished.connect(self.finish_benchmark_dialog)
         dialog = self.benchmark_dialog
         dialog.multiplayer_button.setEnabled((Path(self.manager.settings.state).expanduser()/'manifest.json').is_file())
         dialog.report_button.setEnabled(self.benchmark_resources_ready)
-        result = dialog.exec()
+        dialog.open()
+
+    def finish_benchmark_dialog(self, result):
+        dialog = self.benchmark_dialog
         if result == dialog.MULTIPLAYER_CHECK:
             if self.execute('multiplayer-check'):
                 self.select(3)
