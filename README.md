@@ -115,10 +115,11 @@ fields. The server now declines battle starts from the garage and training
 rooms, and attempts to rejoin a live battle, before loading the arena.
 The live battle adapter still needs the 11.22 Avatar and Vehicle property
 and method definitions. [Compatibility findings](docs/SOURCES.md).
-In the native game, the player dismissed the battle notice, selected the
-M48 Patton in the garage and created a Mines Encounter training room.
-The room showed the tank on Team A. The room browser listed its creator
-and one of twenty player slots occupied.
+In the native game, the player dismissed the battle notice and selected the
+M48 Patton in the garage. Two players then signed into separate native game
+windows and joined opposing teams in the same Mines Encounter training room.
+Both clients showed the two teams. Clicking **Ready** on the guest updated
+the host's roster, and the room list showed **2/20** players.
 In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
 ran at 60 simulation steps per second.
 
@@ -128,6 +129,8 @@ across the T-43, E 75, two Škoda variants and Titan Strife because their
 collision parts or armor material values could not be resolved.
 Terrain, collision geometry, team spawn heights and bot navigation prepared
 successfully for all 61 stock map choices and Solbreaker's Proving Ground.
+On each of those 62 maps, two server-side vehicles spawned on opposing teams
+and responded to controls during 36 native simulation ticks.
 
 To check multiplayer on the server, point the command below at prepared
 server state. It uses the configured game resources and creates two
