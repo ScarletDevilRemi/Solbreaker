@@ -13,7 +13,7 @@ game files. For a security issue, use [private reporting](SECURITY.md).
 
 ## Working on the code
 
-The [installation guide](README.ru.md) covers dependencies and local setup.
+The [installation guide](README.md#start-playing) covers dependencies and local setup.
 Native server components are built with:
 
 ```sh
