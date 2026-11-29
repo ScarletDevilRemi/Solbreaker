@@ -354,6 +354,7 @@ solbreaker/bot_opening.py
 solbreaker/bot_opening_training.py
 solbreaker/bot_orders.py
 solbreaker/bot_policy_evaluation.py
+solbreaker/bot_position_agreement.py
 solbreaker/bot_position_policy.py
 solbreaker/bot_reference.py
 solbreaker/bot_replay_evaluation.py
@@ -585,6 +586,7 @@ tests/test_bot_contacts.py
 tests/test_bot_demonstrations.py
 tests/test_bot_engagement_tempo.py
 tests/test_bot_policy_evaluation.py
+tests/test_bot_position_agreement.py
 tests/test_bot_position_policy.py
 tests/test_captures.py
 tests/test_client_repairs.py

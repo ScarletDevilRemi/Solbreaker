@@ -232,6 +232,11 @@ try it in a local training room. The `serve`, `multiplayer-check` and
 `bot-evaluate` commands accept the same file through `--position-policy`.
 For a team comparison against harder opposition, add `--room-difficulty hard`
 to `bot-evaluate`. Both teams receive the same difficulty in both side assignments.
+To measure how closely the model follows recorded driving, run
+`.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares
+12-second movement forecasts with continuing at the recorder's previous
+velocity and staying still. It reports the average error per battle and
+verifies the trajectory, model and split fingerprints against the training report.
 
 ### Windows x64
 

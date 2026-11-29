@@ -1,6 +1,7 @@
 """Fit a minimap destination ranker by human imitation and sampled game returns."""
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from itertools import product
 import hashlib
 from pathlib import Path
@@ -22,7 +23,17 @@ DEVELOPMENT_SEED = 75201
 VALIDATION_SEEDS = (75301, 75302)
 
 
-def _observations(record, board, terrain):
+@dataclass
+class RecordedDestinations:
+    position: np.ndarray
+    previous_displacement: np.ndarray
+    future_position: np.ndarray
+    destinations: np.ndarray
+    features: np.ndarray
+    followed_by_shot: bool
+
+
+def recorded_destinations(record, board, terrain, *, include_stops=False):
     start = record['evidence']['period_start']
     shots = np.asarray(record['shots'], dtype=float)
     if shots.ndim != 1 or not np.isfinite(shots).all() or not np.isfinite(start):
@@ -49,7 +60,7 @@ def _observations(record, board, terrain):
                                for axis in rows[:, 1:].T])
             future = np.array([np.interp(t+PERIOD, times, axis) for axis in rows[:, 1:].T])
             step = np.linalg.norm(future-p)
-            if step < 5. or step > 45.*PERIOD:
+            if (not include_stops and step < 5.) or step > 45.*PERIOD:
                 continue
             near = context[index]
             if near is not None and (not isinstance(near, (list, tuple)) or len(near) != 5):
@@ -63,11 +74,19 @@ def _observations(record, board, terrain):
             points, features = np.asarray(points[1:]), features[1:]
             if len(points)<2:
                 continue
-            delta = points - p
-            projected = delta*np.minimum(1.,step/np.maximum(1e-6,np.linalg.norm(delta,axis=1)))[:,None]
-            scores = 1. - np.linalg.norm(p+projected-future,axis=1)/max(step,12.)
             recorded_shot = bool(np.any((shots >= t) & (shots <= t+PERIOD+4.)))
-            yield features-features.mean(axis=0), scores-scores.mean(), 1.5 if recorded_shot else 1.
+            yield RecordedDestinations(p, p-before, future, points, features, recorded_shot)
+
+
+def _observations(record, board, terrain):
+    for sample in recorded_destinations(record, board, terrain):
+        p, future = sample.position, sample.future_position
+        delta = sample.destinations - p
+        step = np.linalg.norm(future-p)
+        projected = delta*np.minimum(1.,step/np.maximum(1e-6,np.linalg.norm(delta,axis=1)))[:,None]
+        scores = 1. - np.linalg.norm(p+projected-future,axis=1)/max(step,12.)
+        features = sample.features
+        yield features-features.mean(axis=0), scores-scores.mean(), 1.5 if sample.followed_by_shot else 1.
 
 
 def imitate(game, trajectories, team_activity, split):
