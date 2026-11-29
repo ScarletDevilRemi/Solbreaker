@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feat/macos-port]
   workflow_call:
 
 permissions:
@@ -55,3 +55,42 @@ jobs:
           "$RUNNER_TEMP/solbreaker-ci/bin/python" -m unittest discover -s tests
       - name: Check the source package
         run: python tools/package_source.py --output "$RUNNER_TEMP/Solbreaker-source.zip"
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install locked server and launcher dependencies
+        run: |
+          python -m venv .venv
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            export OPENSSL_DIR="$(brew --prefix openssl@3)"
+          fi
+          for profile in gui tui server; do
+            .venv/bin/python tools/install_dependencies.py --profile "$profile"
+          done
+          echo 'Pillow==13.0.0 --hash=sha256:67c8d44ad89fa7eb88de5d6ef6199b1e03dd24974f85a67639fc8badb801fe79 --hash=sha256:fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52' > "$RUNNER_TEMP/map-test-dependencies.txt"
+          .venv/bin/python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/map-test-dependencies.txt"
+      - name: Build and load native libraries and Finder app
+        run: |
+          .venv/bin/python tools/build_native.py --jobs 2
+          .venv/bin/python -c 'from tools.setup_state import verify_native; verify_native()'
+          .venv/bin/python tools/build_macos_app.py
+          codesign --verify --strict runtime/Solbreaker.app
+          runtime/Solbreaker.app/Contents/MacOS/Solbreaker --help
+      - name: Run tests and package the reviewed sources
+        run: |
+          .venv/bin/python -m unittest discover -s tests
+          .venv/bin/python tools/package_source.py --output "$RUNNER_TEMP/Solbreaker-source.zip"

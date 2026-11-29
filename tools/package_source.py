@@ -133,14 +133,14 @@ def validate_contents(payloads):
 
 
 def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=None,
-            linux_native=None, server_only=False, windows_physics=None,
+            linux_native=None, server_only=False, windows_physics=None, windows_armor=None,
             linux_contact=None,
             windows_contact=None, depot_bundle=None):
     if bool(windows_native) != bool(windows_wheel):
         raise ValueError('Provide both the Windows DLL directory and the Python 3.12 Bullet wheel')
     if windows_runtime and not windows_native:
         raise ValueError('Portable runtime requires the accepted Windows native inputs')
-    if (windows_physics or windows_contact) and not windows_native:
+    if (windows_physics or windows_armor or windows_contact) and not windows_native:
         raise ValueError('Rebuilt Windows libraries require the remaining pinned Windows inputs')
     if linux_native and (windows_native or not server_only):
         raise ValueError('Linux libraries are only supported in a dedicated Linux package')
@@ -168,9 +168,11 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
         payloads['runtime/manager.json'] = b'{"reuse_native": true, "play_mode": "local"}\n'
     if windows_native:
         expected = json.loads(payloads['requirements/native-artifacts.json'])['sha256']
+        rebuilt_crates = {crate for crate, path in (('physics_core', windows_physics), ('armor_query', windows_armor))
+                          if path is not None}
         binaries = {'solbreaker/native/'+crate+'/'+filename:
                     Path(windows_native)/filename for crate, filename in WINDOWS_LIBRARIES.items()
-                    if crate != 'physics_core' or windows_physics is None}
+                    if crate not in rebuilt_crates}
         # Older accepted native sets retain the Python contact-query fallback.
         contact = Path(windows_native)/'_contact_queries.pyd'
         if windows_contact is None and contact.exists():
@@ -190,6 +192,7 @@ def package(output, *, windows_native=None, windows_wheel=None, windows_runtime=
                 raise ValueError('Native package input differs from accepted SHA-256: '+path.name)
             payloads[name] = content
         rebuilt = {'solbreaker/native/physics_core/solbreaker_physics_core.dll': windows_physics,
+                   'solbreaker/native/armor_query/tfs_armor_query.dll': windows_armor,
                    'solbreaker/_contact_queries.pyd': windows_contact}
         for name, path in rebuilt.items():
             if path is None:
