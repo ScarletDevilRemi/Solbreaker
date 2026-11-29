@@ -113,8 +113,10 @@ client.** The first standard match on Mines returned to the garage during
 loading because the client could not read the server’s 11.21 `Avatar`
 fields. The server now declines battle starts from the garage and training
 rooms, and attempts to rejoin a live battle, before loading the arena.
-In the native game, the player dismissed the battle notice and selected
-the M48 Patton in the garage.
+In the native game, the player dismissed the battle notice, selected the
+M48 Patton in the garage and created a Mines Encounter training room.
+The room showed the tank on Team A. The room browser listed its creator
+and one of twenty player slots occupied.
 In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
 ran at 60 simulation steps per second.
 
