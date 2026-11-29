@@ -100,6 +100,13 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(host.play_button.isEnabled())
                 host.play_button.click()
                 run.assert_called_once_with(action)
+        replay = self.root / 'local.wotbreplay'
+        with (patch.object(host, 'macos_game_status', return_value=(True, True)),
+              patch('solbreaker.desktop.QFileDialog.getOpenFileName', return_value=(str(replay), '')),
+              patch.object(host.manager, 'run') as run):
+            host.refresh_status()
+            host.open_replay_button.click()
+            run.assert_called_once_with('play', replay=str(replay))
 
     def test_benchmark_report_opens_once_after_completion(self):
         from types import SimpleNamespace

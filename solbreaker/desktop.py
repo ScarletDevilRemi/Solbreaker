@@ -1030,8 +1030,12 @@ class Window(QMainWindow):
         column.addWidget(self.prepare_maps_button)
         self.map_preparation_status = label('', 'muted')
         column.addWidget(self.map_preparation_status)
+        self.open_replay_button = button(tr('Открыть реплей…'), self.select_replay)
         self.replay_view_button = button(tr('Посмотреть траекторию…'), self.select_replay_view)
-        column.addWidget(self.replay_view_button)
+        replay_actions = QHBoxLayout()
+        replay_actions.addWidget(self.open_replay_button)
+        replay_actions.addWidget(self.replay_view_button)
+        column.addLayout(replay_actions)
 
     def prepare_host(self):
         from .resource_source import resolve_resource_root
@@ -1462,6 +1466,12 @@ class Window(QMainWindow):
 
     def replay_directory(self):
         lab = Path(self.manager.settings.client).expanduser()
+        if self.macos:
+            from .macos_client import replay_directory
+            try:
+                return replay_directory(lab)
+            except (OSError, ValueError):
+                return Path.home()
         documents = document(lab/'manifest.json').get('documents') or lab/'documents'
         return Path(documents)/'DAVAProject/replays'
 
@@ -1469,7 +1479,7 @@ class Window(QMainWindow):
         directory = self.replay_directory()
         path, _ = QFileDialog.getOpenFileName(self, tr('Открыть реплей…'),
             str(directory if directory.is_dir() else Path.home()), tr('Реплеи Blitz (*.wotbreplay)'))
-        if not path or not self.save(play_mode='local' if self.own.isChecked() else 'remote'):
+        if not path or not self.save(play_mode='local' if self.macos or self.own.isChecked() else 'remote'):
             return
         try:
             self.manager.run('play', replay=path)
@@ -1488,6 +1498,9 @@ class Window(QMainWindow):
         settings = self.manager.settings
         client = Path(settings.client).expanduser()/'client' if settings.client else None
         game = Path(settings.game).expanduser() if settings.game else None
+        if client is not None and self.macos:
+            from .macos_client import APP
+            client = Path(settings.client).expanduser() / APP / 'Contents/Resources'
         if game is not None and self.macos:
             from .resource_source import resolve_resource_root
             try:
@@ -1848,6 +1861,7 @@ class Window(QMainWindow):
             self.prepare_host_button.setEnabled(not self.manager.busy and status in (
                 'Сервер не подготовлен', 'Сервер остановлен', 'Ошибка запуска сервера'))
             self.language_picker.setEnabled(not self.manager.busy)
+            self.open_replay_button.setEnabled(prepared and not running and not self.manager.busy)
             self.replay_view_button.setEnabled(self.replay_view_task is None)
         else:
             local = self.own.isChecked()

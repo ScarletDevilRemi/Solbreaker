@@ -122,9 +122,13 @@ def validate_map_reference(meta, catalog):
 
 
 def _default_loader():
+    from pathlib import Path
     from solbreaker.map_catalog import load_map_spec
 
     def load(game, key):
+        game = Path(game)
+        if game.suffix.lower() == '.app':
+            game = game / 'Contents/Resources'
         return load_map_spec(game, key)
     return load
 
