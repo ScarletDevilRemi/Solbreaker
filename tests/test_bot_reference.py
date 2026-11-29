@@ -11,8 +11,9 @@ from solbreaker.bot_reference import read_scorecard, reference_roster, replay_ve
 
 
 class ScorecardTests(unittest.TestCase):
-    def capture(self, path, *, arena=1234, end=b'\x86q\x01.', omit_owner=False, winner=1, reason=None, health=()):
-        meta = dict(version='11.22.0_apple', arenaUniqueId=1234, mapName='sample',
+    def capture(self, path, *, arena=1234, end=b'\x86q\x01.', omit_owner=False, winner=1, reason=None,
+                health=(), version='11.22.0_apple', owner_public_damage=99):
+        meta = dict(version=version, arenaUniqueId=1234, mapName='sample',
                     mapId=3, dbid='75', vehicleCompDescriptor=150)
         owner = b''.join(pb_int(k, v) for k, v in (
             (101, 75), (102, 1), (1, 100), (4, 3), (5, 2), (7, 1), (8, 99), (18, 1)))
@@ -26,8 +27,8 @@ class ScorecardTests(unittest.TestCase):
             record = pb_int(101, tank) + pb_int(102, 1 + i // 7) + pb_int(103, tank * 2)
             if i == 0:
                 record += b''.join(pb_int(125, value) for value in health)
-            if i in (0, 1, 2):
-                record += pb_int(8, 199 if i == 2 else 99)
+            if i < 3:
+                record += pb_int(8, (owner_public_damage, 99, 199)[i])
             payload += pb_blob(301, pb_int(1, i + 1) + pb_blob(2, record))
         raw = b'\x80\x02\x8a\x02' + struct.pack('<h', arena) + b'T' + struct.pack('<I', len(payload)) + payload + end
         with zipfile.ZipFile(path, 'w') as archive:
@@ -60,6 +61,24 @@ class ScorecardTests(unittest.TestCase):
                     self.capture(path, winner=winner, reason=code)
                     self.assertEqual(reference_roster(path)['finish_reason'], reason)
                     self.assertEqual(read_scorecard(path)['draw'], winner == 0)
+
+    def test_unsuffixed_scorecard_requires_its_exact_version_and_valid_recorder(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.wotbreplay'
+            self.capture(path, version='11.22.0', winner=2)
+            result = reference_roster(path, version='11.22.0')
+            self.assertEqual(result['owner_slot'], [1, 0])
+            self.assertFalse(result['owner_stats']['won'])
+            self.assertEqual(result['owner_stats'], read_scorecard(path, version='11.22.0'))
+            for reader in (reference_roster, read_scorecard):
+                with self.subTest(reader=reader), self.assertRaisesRegex(ValueError, 'version'):
+                    reader(path)
+            self.capture(path, version='11.22.0', owner_public_damage=98)
+            with self.assertRaisesRegex(ValueError, 'damage differs'):
+                reference_roster(path, version='11.22.0')
+            self.capture(path, version='11.23.0')
+            with self.assertRaisesRegex(ValueError, 'version'):
+                reference_roster(path, version='11.23.0')
 
     def test_optional_result_health_rejects_missing_ambiguous_or_out_of_range_maxima(self):
         from solbreaker.bot_reference import _validated_roster

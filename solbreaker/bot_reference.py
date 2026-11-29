@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 import zipfile
 
+from .bot_demonstrations import PACKAGED_VERSION, VERSION
 from .replay_inspector import ReplayError, _member
 
 
@@ -69,14 +70,14 @@ def _result_payload(data, arena_id):
     return memoryview(data)[start:start+size]
 
 
-def _decode_result(path, public_max_hp=None):
+def _decode_result(path, public_max_hp=None, *, version=VERSION):
     with zipfile.ZipFile(path) as archive:
         for name in ('meta.json', 'battle_results.dat'):
             if archive.namelist().count(name) != 1:
                 raise ValueError('Expected one metadata and one results member')
         meta = json.loads(archive.read(_member(archive, 'meta.json', 65536)))
-        if meta['version'] != '11.22.0_apple':
-            raise ValueError('Expected an 11.22 native Mac replay')
+        if version not in (VERSION, PACKAGED_VERSION) or meta['version'] != version:
+            raise ValueError('Unsupported or mismatched replay scorecard version')
         raw = archive.read(_member(archive, 'battle_results.dat', 4 << 20))
     header = {}
     vehicles = []
@@ -121,16 +122,16 @@ def _decode_result(path, public_max_hp=None):
     return meta, stats, vehicles, public_damage, _FINISH_REASONS.get(reason, 'unknown')
 
 
-def _read_result(path, public_max_hp=None):
+def _read_result(path, public_max_hp=None, *, version=VERSION):
     try:
-        return _decode_result(path, public_max_hp)
+        return _decode_result(path, public_max_hp, version=version)
     except (KeyError, TypeError, zipfile.BadZipFile, ReplayError) as exc:
         raise ValueError('Incomplete or malformed native battle results') from exc
 
 
-def read_scorecard(path):
-    """Return match counters, never names, account IDs or auxiliary profile data."""
-    return _read_result(path)[1]
+def read_scorecard(path, *, version=VERSION):
+    """Return anonymous match counters for the requested exact replay version."""
+    return _read_result(path, version=version)[1]
 
 
 def damage_context(damage, scores):
@@ -140,8 +141,8 @@ def damage_context(damage, scores):
                 team_damage_share=damage / total if total else None)
 
 
-def _validated_roster(path, *, public_max_hp=None):
-    meta, stats, vehicles, public_damage, finish_reason = _read_result(path, public_max_hp)
+def _validated_roster(path, *, public_max_hp=None, version=VERSION):
+    meta, stats, vehicles, public_damage, finish_reason = _read_result(path, public_max_hp, version=version)
     teams = {1: [], 2: []}
     owner = None
     public = {}
@@ -172,9 +173,9 @@ def replay_vehicles(path):
     return _validated_roster(path)[0]
 
 
-def reference_roster(path):
-    """Replay-comparable team lineups, with a stable slot for the recorder."""
-    return _validated_roster(path)[1]
+def reference_roster(path, *, version=VERSION):
+    """Return the matched team lineups and recorder scorecard for one exact build."""
+    return _validated_roster(path, version=version)[1]
 
 
 def summarize(paths):
