@@ -116,6 +116,17 @@ the M48 Patton in the garage.
 In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
 ran at 60 simulation steps per second.
 
+To check multiplayer on the server, point the command below at prepared
+server state. It uses the configured game resources and creates two
+disposable local accounts in a separate test database. It checks sign-in
+and queue cancellation, then checks admission to a shared training battle
+with AI tanks and verifies the result. The command prints a JSON report
+on success. Your regular accounts stay in their own database.
+
+```sh
+.venv/bin/python -m solbreaker multiplayer-check --state data
+```
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.

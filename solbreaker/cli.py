@@ -29,6 +29,8 @@ def main(argv=None):
     serve.add_argument('--resource-client', type=Path, help='prepared full client to use for server resources')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
+    multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
+    multiplayer.add_argument('--state', type=Path, default=Path('data'), help='prepared server state (default: data)')
     benchmark = commands.add_parser('benchmark', help='Measure local server stability under scripted load')
     benchmark_source = benchmark.add_mutually_exclusive_group(required=True)
     benchmark_source.add_argument('--game', type=Path, help='path to the compatible Blitz files')
@@ -136,6 +138,9 @@ def main(argv=None):
             except ImportError as error:
                 parser.exit(1, f'Install interface dependencies with python tools/install_dependencies.py --profile {args.command}. {error}\n')
             return run(args.config, language=args.language)
+        elif args.command == 'multiplayer-check':
+            from .multiplayer_check import run
+            result = asyncio.run(run(args.state))
         elif args.command == 'benchmark':
             from .server_benchmark import run
             return run(args)
