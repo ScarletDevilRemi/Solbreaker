@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 from . import __version__
+from .bot_match_strategy import MatchStrategy
 from .resource_source import VehicleCatalogError
 from .setup_progress import cli_text, report_catalog_error
 
@@ -57,6 +58,9 @@ def main(argv=None):
         command.add_argument('--target-policy', type=Path, help='local learned opponent-choice model for training bots')
         command.add_argument('--opening-policy', type=Path, help='simulator-selected opening patrol policy')
         command.add_argument('--position-policy', type=Path, help='learned minimap positioning model for training bots')
+    for command in (serve, multiplayer):
+        command.add_argument('--bot-match-strategy', choices=MatchStrategy.VARIANTS,
+                             help='use this Encounter strategy for training bots on both teams')
     evaluate.add_argument('--opponent-position-policy', type=Path,
                           help='use this local positioning model on the opposite team')
     evaluate.add_argument('--maps', nargs='+', metavar='MAP')
@@ -193,7 +197,7 @@ def main(argv=None):
             paths = (args.movement_policy, args.target_policy, args.movement_gate, args.opening_policy, args.position_policy)
             if args.output is not None:
                 _check_outputs([args.output], paths)
-            with serve_policies(*paths):
+            with serve_policies(*paths, match_strategy=args.bot_match_strategy):
                 result = asyncio.run(run(args.state))
             if args.output is not None:
                 from .connection import atomic_write
@@ -291,7 +295,7 @@ def main(argv=None):
                 if path is not None:
                     diagnostics.install(path)
                 with serve_policies(args.movement_policy, args.target_policy, args.movement_gate,
-                                    args.opening_policy, args.position_policy):
+                                    args.opening_policy, args.position_policy, match_strategy=args.bot_match_strategy):
                     asyncio.run(serve_cli(args.state.resolve(), stop_on_stdin=args.stop_on_stdin,
                                           sandbox=args.sandbox, resource_client=args.resource_client))
             finally:

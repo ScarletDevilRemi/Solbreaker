@@ -146,7 +146,31 @@ def _model_snapshots(paths, *, names=_MODEL_NAMES):
 
 
 @contextmanager
-def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None, position_path=None):
+def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None, position_path=None,
+                   *, match_strategy=None):
+    from .bot_match_strategy import MatchStrategy
+
+    key = 'SOLBREAKER_BOT_MATCH_STRATEGY'
+    previous = os.environ.get(key)
+    selected = previous if match_strategy is None else match_strategy
+    if selected and selected not in MatchStrategy.VARIANTS:
+        raise ValueError(f'Unknown bot match strategy {selected!r}. Choose from {", ".join(MatchStrategy.VARIANTS)}')
+    with _serve_models(movement_path, target_path, gate_path, opening_path, position_path):
+        if match_strategy is None:
+            yield
+            return
+        os.environ[key] = match_strategy
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
+@contextmanager
+def _serve_models(movement_path, target_path, gate_path, opening_path, position_path):
     previous = [os.environ.get(key) for key in _MODEL_ENV]
     options = (movement_path, target_path, gate_path, opening_path, position_path)
     paths = tuple(path if path is not None else inherited for path, inherited in zip(options, previous))

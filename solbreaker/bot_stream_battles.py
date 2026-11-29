@@ -187,7 +187,7 @@ def _send_result(connection, run, case):
             connection.send((True, result))
 
 
-def _isolated_map(run, cases, jobs):
+def _isolated_map(run, cases, jobs, *, on_result=None):
     """Keep each native game pair in its own process, with no shared queue or semaphore."""
     ctx = get_context('spawn')
     active = {}
@@ -220,6 +220,8 @@ def _isolated_map(run, cases, jobs):
                 del active[receive]
                 receive.close()
                 process.close()
+                if on_result is not None:
+                    on_result(slot, payload)
     finally:
         # Concurrent peers can still be running after a startup error, worker failure or interrupt.
         for receive, (process, _) in active.items():

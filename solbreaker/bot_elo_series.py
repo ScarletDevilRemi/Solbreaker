@@ -1,0 +1,262 @@
+"""Run four-game native Encounter opening blocks and rate frozen checkpoints."""
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from .bot_elo import GameResult, rate_ladder
+
+ENGINE_SOURCES = ('arena.py', 'bot_ai.py', 'bot_policy_evaluation.py', 'bot_elo_matches.py',
+                  'bot_position_policy.py', 'bot_orders.py', 'bot_navigation.py')
+
+
+def _digest(data):
+    return sha256(data).hexdigest()
+
+
+def _json_bytes(value):
+    return (json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + '\n').encode()
+
+
+def _save(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.pending-', delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(_json_bytes(value))
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _source(names):
+    root = Path(__file__).parent
+    return {name: _digest((root / name).read_bytes()) for name in names}
+
+
+def _checkpoint(name, path, strategy):
+    from .bot_match_strategy import MatchStrategy
+    if not name.strip() or name != name.strip():
+        raise ValueError('Each checkpoint needs a stable nonempty name')
+    if name == 'stock' and (path or strategy):
+        raise ValueError('The stock anchor uses the ordinary simulator bot')
+    sources = ['bot_match_strategy.py', 'bot_elo_supplies.py'] if strategy else []
+    if strategy in MatchStrategy.FOCUS_VARIANTS:
+        sources.append('bot_team_focus.py')
+    if strategy in MatchStrategy.PILOT_VARIANTS:
+        sources.append('bot_ai.py')
+    if strategy == MatchStrategy.ROUTE:
+        sources.append('bot_objective_route.py')
+    source = _source(sources)
+    return dict(name=name, position=_digest(path.read_bytes()) if path else None,
+                strategy=strategy, strategy_sources=source)
+
+
+def plan_openings(maps, seed, blocks):
+    if not maps or any(not m.strip() or m != m.strip() for m in maps) or len(set(maps)) != len(maps):
+        raise ValueError('Supply unique, nonempty map keys')
+    if blocks < len(maps) or blocks < 1:
+        raise ValueError('The number of opening blocks must cover every supplied map')
+    cases = []
+    for index in range(blocks):
+        key = maps[index % len(maps)]
+        digest = sha256(f'solbreaker-elo-v1/{seed}/{index}/{key}'.encode()).digest()
+        room_seed = int.from_bytes(digest[:4], 'big')
+        for lineup in (0, 1):
+            for side in (1, 2):
+                cases.append(dict(block=index, map=key, seed=room_seed, lineup=lineup,
+                                  candidate_side=side))
+    return cases
+
+
+@contextmanager
+def _run_lock(directory):
+    # A crash releases the OS lock; completed atomic game receipts remain reusable.
+    from .map_cache import _try_lock
+    lock = _try_lock(directory / '.elo-series.lock')
+    if lock is None:
+        raise ValueError('Another Elo series is already running in this directory')
+    with lock:
+        yield
+
+
+def _play_one(task):
+    from .bot_elo_matches import PolicySpec, run_game
+    from .bot_position_policy import PositionPolicy
+    game, case, descriptors, blobs = task
+    arms = [PolicySpec(d['name'], PositionPolicy.from_bytes(b) if b else None, d['strategy'])
+            for d, b in zip(descriptors, blobs, strict=True)]
+    sources = set(ENGINE_SOURCES)
+    for descriptor in descriptors:
+        sources.update(descriptor['strategy_sources'])
+    hashes = _source(sorted(sources))
+    result = run_game(Path(game), case['map'], case['seed'], case['lineup'],
+                      case['candidate_side'], *arms)
+    result['worker_sources'] = hashes
+    return result
+
+
+def _validate(case, result):
+    for field in ('map', 'seed', 'lineup', 'candidate_side'):
+        if case[field] != result[field]:
+            raise ValueError(f'Wrong game receipt for {field}')
+    winner = result['winner']
+    score = .5 if winner == 0 else float(winner == case['candidate_side'])
+    native = result['native']
+    if (type(winner) is not int or winner not in (0, 1, 2) or result['candidate_score'] != score
+            or native['winner'] != winner or native['physics'] != 'native' or native['native_ground_steps'] <= 0):
+        raise ValueError('Invalid native outcome or starting configuration')
+    entries = result['entry']
+    seats = {(row['team'], row['slot']) for row in entries}
+    if len(entries) != 14 or seats != {(team, slot) for team in (1, 2) for slot in range(7)}:
+        raise ValueError('Expected fourteen distinct starting vehicles')
+    raw = json.dumps(entries, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    if _digest(raw) != result['entry_sha256']:
+        raise ValueError('Starting configuration fingerprint does not match the game receipt')
+
+
+def _validate_series(report):
+    plan = report['protocol']
+    cases = plan_openings(plan['maps'], plan['seed'], plan['blocks'])
+    if report['format'] != 'solbreaker-elo-series-v1' or plan['cases'] != cases:
+        raise ValueError('Unexpected series format or opening assignments')
+    matches = report['matches']
+    for i, (case, match) in enumerate(zip(cases, matches, strict=True)):
+        _validate(case, match)
+        if [match['candidate'], match['opponent']] != [arm['name'] for arm in plan['checkpoints']]:
+            raise ValueError('Receipt reports different checkpoints')
+        if i % 2 and match['entry_sha256'] != matches[i - 1]['entry_sha256']:
+            raise ValueError('Side swap changed the starting vehicles, loadouts or spawns')
+        if i % 4 == 2:
+            first, second = ([(e['nation'], e['vehicle']) for e in m['entry'] if e['team'] == 1]
+                             for m in (matches[i - 2], match))
+            if sum(x != y for x, y in zip(first, second, strict=True)) != 2:
+                raise ValueError('The two compositions of an opening must differ in two slots')
+    return matches
+
+
+def ladder(reports):
+    games, fingerprints, observed = [], {}, set()
+    for report in reports:
+        matches = _validate_series(report)
+        first, second = report['protocol']['checkpoints']
+        for checkpoint in (first, second):
+            name = checkpoint['name']
+            if fingerprints.setdefault(name, checkpoint) != checkpoint:
+                raise ValueError(f'Checkpoint identity changed for {name}')
+        if first['name'] == second['name']:
+            raise ValueError('Use different checkpoint names')
+        for match in matches:
+            opening = f"{match['map']}/{match['seed']}"
+            teams = (first['name'], second['name'])
+            if match['candidate_side'] == 2:
+                teams = teams[::-1]
+            key = (opening, match['lineup'], teams)
+            if key in observed:
+                raise ValueError('The same match was supplied twice')
+            observed.add(key)
+            games.append(GameResult(opening, first['name'], second['name'], match['candidate_score']))
+    return rate_ladder(games, anchor='stock', anchor_rating=100.)
+
+
+def play(args):
+    from .map_catalog import load_map_spec
+    from .bot_elo_matches import __file__ as runner_path
+    game = args.game.resolve()
+    maps = tuple(args.maps.split(','))
+    cases = plan_openings(maps, args.seed, len(maps) if args.blocks is None else args.blocks)
+    arms = [_checkpoint(getattr(args, role), getattr(args, role + '_position'),
+                        getattr(args, role + '_strategy')) for role in ('candidate', 'opponent')]
+    if arms[0]['name'] == arms[1]['name'] or args.jobs < 1:
+        raise ValueError('Use distinct checkpoints and at least one worker')
+    blobs = [p.read_bytes() if p else None for p in (args.candidate_position, args.opponent_position)]
+    if any(blob is not None and _digest(blob) != arm['position'] for arm, blob in zip(arms, blobs)):
+        raise ValueError('Position model changed while the checkpoint was being loaded')
+    protocol = dict(checkpoints=arms, maps=list(maps), seed=args.seed, blocks=len(cases)//4, cases=cases,
+                    minutes=7, mode='Encounter', team_size=7, rating_scale=400, stock_rating=100,
+                    geometry={key:_digest(load_map_spec(game,key).geometry_path.read_bytes()) for key in maps},
+                    engine=_source(ENGINE_SOURCES),
+                    runner=_digest(Path(runner_path).read_bytes()))
+    directory = args.output
+    directory.mkdir(parents=True, exist_ok=True)
+    with _run_lock(directory):
+        plan = directory / 'openings.json'
+        if plan.exists() and json.loads(plan.read_bytes()) != protocol:
+            raise ValueError('Existing directory belongs to another checkpoint, opening set or engine revision')
+        _save(plan, protocol)
+        binding = _digest(_json_bytes(protocol))
+        recorded = {}
+        pending = []
+        for i, case in enumerate(cases):
+            path = directory / f'game-{i+1:03d}.json'
+            if path.exists():
+                receipt = json.loads(path.read_bytes())
+                if receipt['protocol_sha256'] != binding:
+                    raise ValueError('Cached game belongs to another protocol')
+                _validate(case, receipt['game'])
+                recorded[i] = receipt['game']
+            else:
+                pending.append(i)
+        def record(i, result):
+            _validate(cases[i], result)
+            _save(directory / f'game-{i+1:03d}.json', dict(protocol_sha256=binding, game=result))
+            recorded[i] = result
+            print(f"{len(recorded)}/{len(cases)}: {result['map']} side {result['candidate_side']} "
+                  f"score {result['candidate_score']}", flush=True)
+        def task(i):
+            return game, cases[i], arms, blobs
+        if args.jobs == 1:
+            for i in pending:
+                record(i, _play_one(task(i)))
+        elif pending:
+            from .bot_stream_battles import _isolated_map
+            _isolated_map(_play_one, [task(i) for i in pending], args.jobs,
+                          on_result=lambda index, result: record(pending[index], result))
+        report = dict(format='solbreaker-elo-series-v1', protocol=protocol,
+                      matches=[recorded[i] for i in range(len(cases))])
+        _validate_series(report)
+        if 'stock' in (arms[0]['name'], arms[1]['name']):
+            report['ladder'] = ladder([report])
+        _save(directory / 'series.json', report)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest='command', required=True)
+    series = commands.add_parser('play', help='Run and resume a frozen four-game-per-opening series')
+    series.add_argument('--game', required=True, type=Path)
+    series.add_argument('--candidate', required=True)
+    series.add_argument('--opponent', default='stock')
+    for role in ('candidate', 'opponent'):
+        series.add_argument('--'+role+'-position', type=Path)
+        series.add_argument('--'+role+'-strategy')
+    series.add_argument('--maps', required=True, help='Comma-separated Encounter map keys')
+    series.add_argument('--seed', required=True, type=int)
+    series.add_argument('--blocks', type=int)
+    series.add_argument('--jobs', default=1, type=int)
+    series.add_argument('--output', required=True, type=Path)
+    fit = commands.add_parser('rate', help='Fit connected checkpoint series against stock at 100')
+    fit.add_argument('series', nargs='+', type=Path)
+    fit.add_argument('--output', required=True, type=Path)
+    args=p.parse_args(argv)
+    for env in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','VECLIB_MAXIMUM_THREADS','MKL_NUM_THREADS'):
+        os.environ[env]='1'
+    os.environ['SOLBREAKER_SIM_WORKERS']='0'
+    if args.command=='play':
+        play(args)
+    else:
+        report=ladder([json.loads(path.read_bytes()) for path in args.series])
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        _save(args.output, report)
+
+
+if __name__ == '__main__':
+    main()

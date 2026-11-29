@@ -92,7 +92,8 @@ def _position_activity(director):
 
 
 def run_match(game, resources, seed, minutes, policy=None, learned_team=0, configure=None, *,
-              validate_mirror=True, per_slot=False, learned_slot=None, tempo_seat=None, difficulty='normal'):
+              validate_mirror=True, per_slot=False, learned_slot=None, tempo_seat=None, difficulty='normal',
+              on_start=None):
     """One seeded symmetric encounter. Team zero selects the unmodified reference AI."""
     if learned_team not in (0, 1, 2) or not 1 <= minutes <= 60:
         raise ValueError('Select a valid policy team and a finite room duration')
@@ -174,6 +175,8 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
             for first, second in zip(teams[1], teams[2], strict=True):
                 if (first.descriptor, first.max_health) != (second.descriptor, second.max_health):
                     raise RuntimeError('Opposing stock vehicle configurations do not match')
+        if on_start is not None:
+            on_start(director)
         start = time.perf_counter()
         peaks = [0., 0.]
         occupation_ticks = Counter()

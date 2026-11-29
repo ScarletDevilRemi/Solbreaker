@@ -284,6 +284,39 @@ With `--opponent-position-policy` alone, the `learned` team uses stock positioni
 .venv/bin/python -m solbreaker bot-evaluate --game "$game" --position-policy "$models/position-policy.json" --opponent-position-policy ./second-fit/position-policy.json --maps rudniki --seeds 61001 --output "$models/position-comparison.json"
 ```
 
+### Checkpoint Elo
+
+Rate teams of seven in local native Encounter games. The stock Solbreaker bot
+anchors the ladder at 100. A win earns one point and a draw earns half a point.
+The chess expected score for checkpoint A is `1 / (1 + 10 ** ((R_B - R_A) / 400))`.
+A score of 9/10 against stock gives a performance rating of about 482.
+
+Each map and seed produces two Tier X lineups that differ in two slots. Both
+teams receive the same lineup, and each lineup plays twice with starts swapped.
+Every seat receives top modules, nine compatible devices, three provisions, a
+full mixed ammunition rack and three consumables including Adrenaline. The
+score report binds every receipt to the actual starting equipment and spawn.
+Interrupted series resume in the same directory with the same arguments.
+
+```sh
+.venv/bin/python -m solbreaker.bot_elo_series play --game "$game" --candidate navigation-v1 --candidate-position "$models/position-policy.json" --maps rudniki,fort,desert_train --seed 61001 --jobs 3 --output runtime/elo/navigation
+.venv/bin/python -m solbreaker.bot_elo_series play --game "$game" --candidate challenger --candidate-position "$models/position-policy.json" --candidate-strategy capture-support --opponent navigation-v1 --opponent-position "$models/position-policy.json" --maps rudniki,fort,desert_train --seed 62001 --jobs 3 --output runtime/elo/challenger
+.venv/bin/python -m solbreaker.bot_elo_series rate runtime/elo/navigation/series.json runtime/elo/challenger/series.json --output runtime/elo/ladder.json
+```
+
+Give each frozen checkpoint a unique name. To update the baseline, pass the
+rated checkpoint's name, positioning weights and strategy as the opponent.
+The offline fit combines connected matchups. It gives equal weight to each
+four-game opening and reports conservative 95% limits over independent
+openings. An undefeated checkpoint with a perfect score has an open upper
+bound. The fit uses timed-out draws exactly as recorded by the arena. Use fresh
+opening seeds for confirmation after choosing a checkpoint on development games.
+
+To use a strategy in a local Encounter training room, pass
+`--bot-match-strategy capture-support` to `serve` or `multiplayer-check`.
+This enables it for the room's AI teammates and opponents. The Elo runner
+sets each team independently and records its tournament loadout.
+
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares
 12-second movement forecasts with continuing at the recorder's previous

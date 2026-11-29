@@ -48,6 +48,8 @@ class BotVehicle:
     definition: VehicleDefinition
     vehicle_class: str | None
     sandbox_preset: tuple[int, ...] = ()
+    shells: tuple[int, ...] = ()
+    consumables: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
