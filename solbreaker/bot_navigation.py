@@ -642,9 +642,13 @@ class Navigation:
             state = _CaptureDestination(key, node, preferred if usable else None)
             self._capture_destinations[entity] = state
             # An old task's exhausted search cannot reject a fresh assignment.
-            if failed is not None and failed.done and not failed.path:
+            if not usable and failed is not None and failed.done and not failed.path:
                 state.previous_failure = failed
         if state.goal is not None:
+            # Preserve the ordinary planner's retry behavior for a legal
+            # preferred endpoint. Only replacement cells advance after failure.
+            if state.alternatives is None:
+                return state.goal
             if (failed is None or failed is state.previous_failure or not failed.done or failed.path or failed.goal != state.node
                     or failed.generation != self.generation or failed.blocked != blocked):
                 return state.goal

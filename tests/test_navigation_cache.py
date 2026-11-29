@@ -96,7 +96,7 @@ class EncounterDestinationTests(unittest.TestCase):
         nav.walkable[20, 20] = True
         self.assertEqual(nav.capture_goal(1, self.center, circle, 1.), self.center)
 
-    def test_failed_route_uses_another_cell_without_rejecting_a_new_objective(self):
+    def test_exhausting_a_route_to_a_legal_endpoint_keeps_the_preferred_order(self):
         self.blocked[19:22, 19:22] = True
         self.blocked[20, 20] = False
         nav = self.graph()
@@ -108,16 +108,33 @@ class EncounterDestinationTests(unittest.TestCase):
             nav.step()
         self.assertTrue(failed.done)
         self.assertFalse(failed.path)
-        alternative = nav.capture_goal(1, self.center, self.circle, 2., clear, failed)
-        self.assertNotEqual(alternative, self.center)
-        self.assertEqual(nav.capture_goal(1, self.center, self.circle, 2., clear, failed), alternative)
-        route = nav.request(1, start, alternative)
-        while nav.queue:
-            nav.step()
-        self.assertEqual(nav.point(route.path[-1]), alternative)
+        self.assertEqual(nav.capture_goal(1, self.center, self.circle, 2., clear, failed), self.center)
         new_preference = (20.7, 0., 20.5)
         for _ in range(2):
             self.assertEqual(nav.capture_goal(1, new_preference, self.circle, 2., clear, failed), new_preference)
+
+    def test_unreachable_replacement_advances_to_a_reachable_cell(self):
+        self.blocked[14:27, 14:27] = True
+        self.blocked[12:15, 19:22] = True
+        self.blocked[13, 20] = False  # Isolated first candidate, seven cells from the preferred point.
+        nav = self.graph()
+        start = (8.5, 0., 20.5)
+        clear = frozenset()
+        self.assertIsNone(nav.nearest(self.center))
+        isolated = nav.capture_goal(1, self.center, self.circle, 2., clear)
+        self.assertEqual(isolated, (20.5, 0., 13.5))
+        failed = nav.request(1, start, isolated)
+        while nav.queue:
+            nav.step()
+        self.assertTrue(failed.done)
+        self.assertFalse(failed.path)
+        replacement = nav.capture_goal(1, self.center, self.circle, 2., clear, failed)
+        self.assertNotEqual(replacement, isolated)
+        self.assertEqual(nav.capture_goal(1, self.center, self.circle, 2., clear, failed), replacement)
+        route = nav.request(1, start, replacement)
+        while nav.queue:
+            nav.step()
+        self.assertEqual(nav.point(route.path[-1]), replacement)
 
 
 class NavigationCacheTests(unittest.TestCase):
