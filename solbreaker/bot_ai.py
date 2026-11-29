@@ -424,6 +424,7 @@ class BotDirector:
 
         self.position_orders = None
         self.position_policy_stats = {}
+        self.capture_routes = {}
         self.match_strategy = None
         self.team_focus = {}
         self.opening_choices = None
@@ -439,6 +440,21 @@ class BotDirector:
         strategy = os.getenv('SOLBREAKER_BOT_MATCH_STRATEGY') if load_local else None
         if strategy and arena.battle_mode == 'encounter':
             self.set_match_strategy({1: strategy, 2: strategy})
+        route_path = os.getenv('SOLBREAKER_CAPTURE_ROUTE_POLICY') if load_local else None
+        if route_path and arena.battle_mode == 'encounter':
+            from .bot_capture_memory import CaptureRoutePolicy
+            self.set_capture_route_policy(CaptureRoutePolicy.load(route_path))
+
+    def set_capture_route_policy(self, policy, teams=(1, 2)):
+        """Install the learned route independently for each selected game team."""
+        teams = tuple(teams)
+        if not teams or any(type(team) is not int or team not in (1, 2) for team in teams):
+            raise ValueError('Select one or both game teams for capture routes')
+        if policy is None:
+            for team in teams:
+                self.capture_routes.pop(team, None)
+        else:
+            self.capture_routes.update({team: policy.attach(self, team) for team in teams})
 
     def set_position_policy(self, policy, teams=(1, 2), *, entities=None, opponent_policy=None):
         from .bot_position_policy import PositionOrders
@@ -1303,6 +1319,12 @@ class BotDirector:
     def _decide(self, bot, ai, now):
         self._drive(bot,ai,now)
         self._travel_aim(bot,ai,now)
+        if self.capture_routes:
+            route = self.capture_routes.get(bot.team)
+            if route is not None:
+                flags = route.controls(bot, ai, now)
+                if flags is not None:
+                    bot.flags = flags
 
     def _finisher_target(self, bot, ai, candidates, chosen, now):
         focus = self.finishers.get(bot.team)

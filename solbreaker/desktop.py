@@ -1254,7 +1254,8 @@ class Window(QMainWindow):
         self.bot_model_rows.append(strategy)
         policy_form.addRow(tr('Стратегия ботов'), strategy)
         for key, title in (('movement_policy', 'Модель движения ботов'), ('opening_policy', 'Модель начала боя'),
-                           ('position_policy', 'Модель выбора позиции')):
+                           ('position_policy', 'Модель выбора позиции'),
+                           ('capture_route_policy', 'Модель маршрута к базе')):
             self.path_field(policy_form, key, tr(title), 'file')
             self.fields[key].setPlaceholderText(tr('Пустое поле — стандартное поведение'))
             self.fields[key].setClearButtonEnabled(True)

@@ -344,6 +344,8 @@ solbreaker/bootstrap.py
 solbreaker/bot_ai.py
 solbreaker/bot_contacts.py
 solbreaker/bot_capture_corridor.py
+solbreaker/bot_capture_memory.py
+solbreaker/bot_capture_training.py
 solbreaker/bot_demonstrations.py
 solbreaker/bot_elo.py
 solbreaker/bot_elo_matches.py
@@ -587,6 +589,8 @@ tests/test_ballistics.py
 tests/test_battle_chat.py
 tests/test_battle_provisions.py
 tests/test_bot_elo.py
+tests/test_bot_capture_memory.py
+tests/test_bot_capture_training.py
 tests/test_bot_elo_matches.py
 tests/test_bot_elo_series.py
 tests/test_bot_elo_supplies.py

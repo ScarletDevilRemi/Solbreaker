@@ -91,8 +91,8 @@ def train_from_replays(manifest, game, output, *, save_demonstrations=False, sav
                 opponent_choice=target_report.get('reason'), human_reference=reference)
 
 
-def _load_models(movement_path, target_path, gate_path, opening_path=None, position_path=None):
-    movement = target = gate = opening = position = None
+def _load_models(movement_path, target_path, gate_path, opening_path=None, position_path=None, capture_route_path=None):
+    movement = target = gate = opening = position = capture_route = None
     if movement_path:
         from .learned_bot import MovementPolicy
         movement = MovementPolicy.load(movement_path)
@@ -110,16 +110,20 @@ def _load_models(movement_path, target_path, gate_path, opening_path=None, posit
     if position_path:
         from .bot_position_policy import PositionPolicy
         position = PositionPolicy.load(position_path)
-    return movement, target, gate, opening, position
+    if capture_route_path:
+        from .bot_capture_memory import CaptureRoutePolicy
+        capture_route = CaptureRoutePolicy.load(capture_route_path)
+    return movement, target, gate, opening, position, capture_route
 
 
-_MODEL_NAMES = ('movement', 'opponent_choice', 'gate', 'opening', 'position')
+_MODEL_NAMES = ('movement', 'opponent_choice', 'gate', 'opening', 'position', 'capture_route')
 _MODEL_ENV = ('SOLBREAKER_BOT_POLICY', 'SOLBREAKER_TARGET_POLICY', 'SOLBREAKER_BOT_GATE',
-              'SOLBREAKER_OPENING_POLICY', 'SOLBREAKER_POSITION_POLICY')
+              'SOLBREAKER_OPENING_POLICY', 'SOLBREAKER_POSITION_POLICY', 'SOLBREAKER_CAPTURE_ROUTE_POLICY')
 
 
 @contextmanager
 def _model_snapshots(paths, *, names=_MODEL_NAMES):
+    from .bot_capture_memory import MAX_MODEL_BYTES as CAPTURE_ROUTE_BYTES
     from .bot_training_output import stable_training_sources
     from .learned_bot import MAX_MODEL_BYTES
 
@@ -128,7 +132,7 @@ def _model_snapshots(paths, *, names=_MODEL_NAMES):
     with tempfile.TemporaryDirectory(prefix='solbreaker-bot-models-') as temporary:
         with stable_training_sources(paths) as sources:
             limits = dict(movement=MAX_MODEL_BYTES, opponent_choice=8192, gate=4096,
-                          opening=4096, position=65536, opponent_position=65536)
+                          opening=4096, position=65536, opponent_position=65536, capture_route=CAPTURE_ROUTE_BYTES)
             for name, path in zip(names, sources, strict=True):
                 if not path:
                     snapshots.append(None)
@@ -147,7 +151,7 @@ def _model_snapshots(paths, *, names=_MODEL_NAMES):
 
 @contextmanager
 def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None, position_path=None,
-                   *, match_strategy=None):
+                   capture_route_path=None, *, match_strategy=None):
     from .bot_match_strategy import MatchStrategy
 
     key = 'SOLBREAKER_BOT_MATCH_STRATEGY'
@@ -155,7 +159,7 @@ def serve_policies(movement_path=None, target_path=None, gate_path=None, opening
     selected = previous if match_strategy is None else match_strategy
     if selected and selected not in MatchStrategy.VARIANTS:
         raise ValueError(f'Unknown bot match strategy {selected!r}. Choose from {", ".join(MatchStrategy.VARIANTS)}')
-    with _serve_models(movement_path, target_path, gate_path, opening_path, position_path):
+    with _serve_models(movement_path, target_path, gate_path, opening_path, position_path, capture_route_path):
         if match_strategy is None:
             yield
             return
@@ -170,9 +174,9 @@ def serve_policies(movement_path=None, target_path=None, gate_path=None, opening
 
 
 @contextmanager
-def _serve_models(movement_path, target_path, gate_path, opening_path, position_path):
+def _serve_models(movement_path, target_path, gate_path, opening_path, position_path, capture_route_path):
     previous = [os.environ.get(key) for key in _MODEL_ENV]
-    options = (movement_path, target_path, gate_path, opening_path, position_path)
+    options = (movement_path, target_path, gate_path, opening_path, position_path, capture_route_path)
     paths = tuple(path if path is not None else inherited for path, inherited in zip(options, previous))
     if not any(paths):
         yield
@@ -198,7 +202,7 @@ def _serve_models(movement_path, target_path, gate_path, opening_path, position_
 def _evaluate_map(job):
     from .bot_policy_evaluation import evaluate
     game, key, seeds, minutes, models, reference, difficulty = job
-    movement, target, gate, opening, position, opponent_position = models
+    movement, target, gate, opening, position, capture_route, opponent_position = models
 
     def configure(director, team):
         if target:
@@ -209,6 +213,8 @@ def _evaluate_map(job):
             opening.attach(director, team)
         if position is not None or opponent_position is not None:
             director.set_position_policy(position, (team,), opponent_policy=opponent_position)
+        if capture_route is not None:
+            director.set_capture_route_policy(capture_route, (team,))
 
     def progress(row):
         print(f"Finished {row['map']}, seed {row['seed']}, learned team {row['learned_team']}", file=sys.stderr)
@@ -225,7 +231,7 @@ def evaluate_models(args):
 
     opponent_path = getattr(args, 'opponent_position_policy', None)
     paths = (args.movement_policy, args.target_policy, args.movement_gate,
-             args.opening_policy, args.position_policy, opponent_path)
+             args.opening_policy, args.position_policy, getattr(args, 'capture_route_policy', None), opponent_path)
     _check_outputs([args.output], paths)
     if not any(paths):
         raise ValueError('Select at least one bot policy to evaluate')

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from solbreaker.bot_elo_matches import (_ammunition, _entry, _policies, describe_lineup,
                                          lineup_for, PolicySpec, DEVICES, CONSUMABLES)
@@ -88,6 +88,23 @@ class EloMatchesTests(unittest.TestCase):
         director = Mock()
         _policies(director, 1, PolicySpec('candidate'), opponent)
         director.set_opening_policy.assert_called_once_with({2: 'teammate_lane'}, (2,))
+
+    def test_capture_route_models_follow_their_teams_on_side_swaps(self):
+        first, second = Mock(), Mock()
+        candidate = PolicySpec('candidate', None, 'scoreboard-pilot', None, first)
+        opponent = PolicySpec('opponent', capture_route=second)
+        for side in (1, 2):
+            director = Mock()
+            _policies(director, side, candidate, opponent)
+            self.assertEqual(director.set_capture_route_policy.call_args_list,
+                             [call(first, (side,)), call(second, (3 - side,))])
+            director.set_match_strategy.assert_called_once_with({side: 'scoreboard-pilot'})
+        director = Mock()
+        _policies(director, 2, PolicySpec('stock'), opponent)
+        director.set_capture_route_policy.assert_called_once_with(second, (1,))
+        director.reset_mock()
+        _policies(director, 2, PolicySpec('candidate'), PolicySpec('stock'))
+        director.set_capture_route_policy.assert_not_called()
 
     def test_installed_roster_equipment_when_game_resources_are_available(self):
         manifest=Path(__file__).resolve().parents[1]/'data/manifest.json'

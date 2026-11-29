@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+from .bot_capture_memory import CaptureRoutePolicy
 from .bot_policy_evaluation import EquippedMatch, evaluation_definitions, run_match
 from .bot_opening import OpeningPolicy
 from .bot_position_policy import PositionPolicy
@@ -34,6 +35,7 @@ class PolicySpec:
     position: PositionPolicy | None = None
     tactical: str | None = None
     opening: OpeningPolicy | None = None
+    capture_route: CaptureRoutePolicy | None = None
 
 
 def lineup_for(seed, lineup):
@@ -128,6 +130,9 @@ def _policies(director, side, candidate, opponent):
     tactics = {team: spec.tactical for team, spec in specs if spec.tactical is not None}
     if tactics:
         director.set_match_strategy(tactics)
+    for team, spec in specs:
+        if spec.capture_route is not None:
+            director.set_capture_route_policy(spec.capture_route, (team,))
 
 
 def _entry(director, roster):
@@ -154,7 +159,8 @@ def _entry(director, roster):
     return entries
 
 
-def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent):
+def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent, *,
+             on_minimap_sample=None, on_capture_members=None):
     """Play one of the four seven-minute native matches in a paired map/seed block."""
     if type(candidate_side) is not int or candidate_side not in (1, 2):
         raise ValueError('Choose Elo candidate team 1 or 2')
@@ -176,6 +182,8 @@ def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent):
         live['orders'] = director.position_orders
         live['opening'] = director.opening_choices
         live['tactics'] = getattr(director, 'match_strategy', None)
+        if candidate.capture_route is not None or opponent.capture_route is not None:
+            live['capture_routes'] = director.capture_routes
         live['slots'] = dict(arena.spawn_slots)
         live['tanks'] = arena.vehicles
 
@@ -185,7 +193,8 @@ def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent):
     with evaluation_definitions(game, map_key, definitions, definitions) as resources:
         native = run_match(game, EquippedMatch(resources, by_seat), seed, 7,
                            learned_team=candidate_side, configure=configure, on_start=started,
-                           difficulty='normal', per_slot=True, validate_mirror=True)
+                           difficulty='normal', per_slot=True, validate_mirror=True,
+                           on_minimap_sample=on_minimap_sample, on_capture_members=on_capture_members)
     winner = native['winner']
     if len(entries) != 14 or native['physics'] != 'native' or native['native_ground_steps'] <= 0 or winner not in (0, 1, 2):
         raise RuntimeError('Incomplete native Elo result')
@@ -209,6 +218,9 @@ def run_game(game, map_key, seed, lineup, candidate_side, candidate, opponent):
     if opening is not None:
         activity['opening'] = {team: dict(arm=arm, **opening.team_stats[team])
                                for team, arm in opening.arms.items()}
+    if 'capture_routes' in live:
+        activity['capture_route'] = {str(team): dict(controller.stats)
+                                     for team, controller in live['capture_routes'].items()}
     fingerprint = sha256(json.dumps(entries, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     return dict(map=map_key, seed=seed, lineup=lineup, candidate_side=candidate_side,
                 candidate=candidate.name, opponent=opponent.name, winner=winner,

@@ -122,7 +122,8 @@ class Terminal(App):
                 with VerticalScroll():
                     for key, title in (('game', 'Папка совместимой сборки'), ('state', 'Данные сервера'),
                                        ('client', 'Отдельный клиент'),
-                                       ('backups', 'Резервные копии')):
+                                       ('backups', 'Резервные копии'),
+                                       ('capture_route_policy', 'Модель маршрута к базе')):
                         yield from self.input_field(key, title)
                     if sys.platform.startswith('linux'):
                         yield from self.input_field('proton', 'Исполняемый файл Proton')

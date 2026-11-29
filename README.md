@@ -347,6 +347,29 @@ The output counts all nine win/draw/loss transitions and checks the opponent,
 map, roster, equipment and starting positions. Elo continues to count a draw
 as half a point.
 
+To teach bots a capture route, play a set of local training games and save
+the winning vehicles’ minimap paths. Both teams play each of two fully
+equipped Tier X lineups from both starts. Each map and side contributes its
+fastest completed flag win with a usable route. The trainer follows vehicles
+that stayed inside the circle for the final twelve seconds. It preserves an
+existing model when no one demonstrates a qualifying capture.
+
+```sh
+.venv/bin/python -m solbreaker bot-train-capture-routes --game "$game" --maps rudniki fort desert_train canyon --seed 61001 --position-policy "$models/position-policy.json" --workers 3 --output "$models/capture-routes.json"
+.venv/bin/python -m solbreaker.bot_elo_series play --game "$game" --candidate capture-memory --candidate-position "$models/position-policy.json" --candidate-strategy win-seeking-pilot --candidate-capture-route "$models/capture-routes.json" --maps rudniki,fort,desert_train,canyon --seed 62011 --jobs 3 --output runtime/elo/capture-memory
+```
+
+In **My server**, choose the exported file under **Bot capture route model**.
+The server also accepts `--capture-route-policy`. Up to two bots on each team
+can follow a demonstration that starts within ten metres of their own spawn
+on the matching map and side. Their steering can replace an ordinary yield
+or parking decision. A bot still completes a passing manoeuvre already in
+progress, and the normal vehicle physics and collisions apply.
+A bot resumes its ordinary orders if it strays more than ten metres from the
+path or makes no progress for fourteen seconds. Unmatched starts use their
+regular strategy. To measure the benefit, compare with the same positioning
+model and strategy on the same evaluation starts, then test a fresh seed.
+
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares
 12-second movement forecasts with continuing at the recorder's previous

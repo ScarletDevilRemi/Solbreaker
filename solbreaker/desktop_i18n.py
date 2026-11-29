@@ -218,6 +218,7 @@ ENGLISH = {
     'Модель движения ботов': 'Bot movement model',
     'Модель начала боя': 'Bot opening model',
     'Модель выбора позиции': 'Bot positioning model',
+    'Модель маршрута к базе': 'Bot capture route model',
     'Стратегия ботов': 'Bot strategy',
     'Стандартная': 'Stock',
     'Поддержка захвата': 'Capture support',

@@ -137,6 +137,7 @@ class Settings:
     opening_policy: str = ''
     position_policy: str = ''
     bot_match_strategy: str = ''
+    capture_route_policy: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -254,7 +255,8 @@ def _bot_model_args(settings, *, powershell=False):
         args += ['-BotMatchStrategy' if powershell else '--bot-match-strategy', settings.bot_match_strategy]
     for path, flag, parameter in ((settings.movement_policy, '--movement-policy', '-MovementPolicy'),
                                   (settings.opening_policy, '--opening-policy', '-OpeningPolicy'),
-                                  (settings.position_policy, '--position-policy', '-PositionPolicy')):
+                                  (settings.position_policy, '--position-policy', '-PositionPolicy'),
+                                  (settings.capture_route_policy, '--capture-route-policy', '-CaptureRoutePolicy')):
         if path:
             args += [parameter if powershell else flag, str(Path(path).expanduser().absolute())]
     return args
@@ -500,7 +502,7 @@ class Manager:
         if self.busy and settings != replace(self.settings, gui_theme=settings.gui_theme):
             raise ValueError('Дождись завершения текущей операции')
         server_fields = ('state', 'host', 'http_port', 'login_port', 'distribution', 'sandbox',
-                         'movement_policy', 'opening_policy', 'position_policy')
+                         'movement_policy', 'opening_policy', 'position_policy', 'capture_route_policy')
         if (self.server is not None and self.server.running
                 and any(getattr(settings, key) != getattr(self.settings, key) for key in server_fields)):
             raise ValueError('Останови локальный сервер перед изменением его путей и адресов')

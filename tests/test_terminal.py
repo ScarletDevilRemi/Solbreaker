@@ -28,6 +28,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(list(app.query('#prepare-server')))
                 labels = [str(widget.content) for widget in app.query(Label)]
                 self.assertIn('Compatible game folder', labels)
+                self.assertIn('Bot capture route model', labels)
+                route = str(root/'capture routes.json')
+                app.query_one('#field-capture_route_policy').value = route
+                app.save_settings()
+                self.assertEqual(Settings.load(config).capture_route_policy, route)
                 self.assertFalse(any('а' <= char.lower() <= 'я' for text in labels for char in text))
                 if sys.platform == 'darwin':
                     self.assertEqual(str(app.query_one('#play').label), 'Open garage')

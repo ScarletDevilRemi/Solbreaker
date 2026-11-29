@@ -152,7 +152,11 @@ class ManagementTests(unittest.TestCase):
                 Settings(http_port=value)
         with TemporaryDirectory() as temporary:
             path = Path(temporary)/'settings.json'
-            settings = Settings(http_port='49080')
+            path.write_text(json.dumps({'http_port': '49080'}))
+            legacy = Settings.load(path)
+            self.assertEqual(legacy.capture_route_policy, '')
+            self.assertNotIn('--capture-route-policy', command('server', legacy, windows=False))
+            settings = replace(legacy, capture_route_policy=str(Path(temporary)/'capture routes.json'))
             settings.save(path)
             self.assertEqual(Settings.load(path), settings)
             path.write_text(json.dumps({'unknown': 'value'}))
@@ -173,6 +177,8 @@ class ManagementTests(unittest.TestCase):
         manager.update_settings(replace(manager.settings))
         with self.assertRaises(ValueError):
             manager.update_settings(replace(manager.settings, state='/tmp/other'))
+        with self.assertRaises(ValueError):
+            manager.update_settings(replace(manager.settings, capture_route_policy='other route.json'))
 
     def test_map_preparation_starts_the_owned_server_and_reports_progress(self):
         with TemporaryDirectory() as temporary:
