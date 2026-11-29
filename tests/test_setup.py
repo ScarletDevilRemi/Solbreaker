@@ -1,5 +1,6 @@
 """Installer preflight and resumable setup regressions."""
 import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -50,6 +51,30 @@ class SetupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'resume'):
             install(self.options())
         self.assertEqual(account.read_text(), 'original')
+
+    def test_macos_without_cargo_needs_all_four_libraries_to_reuse_the_build(self):
+        from solbreaker.native_platform import SERVER_CRATES, library_filename
+        args = self.options()
+        args.skip_build = False
+        python = self.root/'.venv/bin/python'
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with (patch('tools.setup.ROOT', self.root), patch('tools.setup.sys.platform', 'darwin'),
+              patch('tools.setup.supported_host', return_value=True),
+              patch('tools.setup.shutil.which', return_value=None), patch('tools.setup.run') as run):
+            paths = [self.root/'solbreaker/native'/crate/library_filename(crate) for crate in SERVER_CRATES]
+            for path in paths:
+                path.parent.mkdir(parents=True)
+            for path in paths[:-1]:
+                path.touch()
+            with self.assertRaisesRegex(ValueError, 'Missing build tools'):
+                install(args)
+            run.assert_not_called()
+            paths[-1].touch()
+            install(args)
+            command, = run.call_args.args
+            self.assertEqual(command[1], self.root/'tools/setup_state.py')
+            self.assertTrue(json.loads(command[-1])['skip_build'])
 
     def test_linux_client_requires_runtime_paths_before_creating_environment(self):
         with patch('tools.setup.sys.platform', 'linux'), \

@@ -9,7 +9,7 @@ import tempfile
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from solbreaker.native_platform import library_filename, supported_host
+from solbreaker.native_platform import SERVER_CRATES, library_filename, supported_host
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
     if not supported_host() or not 1 <= args.jobs <= 8:
         parser.error('Use macOS (Apple Silicon/Intel) or Linux/Windows x86-64 and 1..8 build jobs')
     root = Path(__file__).resolve().parents[1]/'solbreaker/native'
-    crates = ['sim_core', 'impact_core', 'armor_query', 'physics_core']
+    crates = list(SERVER_CRATES)
     if args.with_legacy_fixture:
         crates.append('rapier_dynamic')
     for directory in crates:

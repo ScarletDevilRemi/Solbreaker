@@ -2,6 +2,8 @@
 import platform
 import sys
 
+SERVER_CRATES = ('sim_core', 'impact_core', 'armor_query', 'physics_core')
+
 
 def supported_host():
     machine = platform.machine().lower()

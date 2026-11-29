@@ -17,7 +17,7 @@ SOURCE = ROOT/'tools/macos_launcher.m'
 
 
 def build():
-    if sys.platform != 'darwin' or Path(sys.prefix) != ROOT/'.venv':
+    if sys.platform != 'darwin' or Path(sys.prefix).resolve() != (ROOT/'.venv').resolve():
         raise ValueError('Build the macOS app with the project .venv/bin/python')
     import fcntl
     APP.parent.mkdir(exist_ok=True)
@@ -38,8 +38,10 @@ def build_locked():
     contents = APP/'Contents'
     executable = contents/'MacOS/Solbreaker'
     receipt = ROOT/'runtime/macos-app-build.sha256'
+    architecture = platform.machine()
     digest = hashlib.sha256(info + SOURCE.read_bytes() + Path(__file__).read_bytes()
-                            + icon.read_bytes() + sys.version.encode() + sys.base_prefix.encode()).hexdigest()
+                            + icon.read_bytes() + sys.version.encode() + sys.base_prefix.encode()
+                            + architecture.encode()).hexdigest()
     if (executable.is_file() and (contents/'Info.plist').is_file() and
             (contents/'Resources/Solbreaker.icns').is_file() and receipt.is_file() and receipt.read_text() == digest):
         return
@@ -48,10 +50,12 @@ def build_locked():
     resources.mkdir(exist_ok=True)
     config = Path(sys.base_prefix)/'bin'/f'python{sys.version_info.major}.{sys.version_info.minor}-config'
     flags = shlex.split(subprocess.check_output([config, '--embed', '--ldflags'], text=True))
+    # Relocatable shared CPython distributions can emit -lpython without its -L path.
+    libdir = sysconfig.get_config_var('LIBDIR')
     with tempfile.TemporaryDirectory(dir=ROOT/'runtime') as temporary:
         work = Path(temporary)
-        subprocess.run(['xcrun', 'clang', '-arch', platform.machine(), '-O2', '-fobjc-arc',
-                        '-framework', 'Foundation', '-Xlinker', '-rpath', '-Xlinker', sysconfig.get_config_var('LIBDIR'),
+        subprocess.run(['xcrun', 'clang', '-arch', architecture, '-O2', '-fobjc-arc',
+                        '-framework', 'Foundation', '-L'+libdir, '-Xlinker', '-rpath', '-Xlinker', libdir,
                         '-I'+sysconfig.get_path('include'), str(SOURCE), *flags,
                         '-o', str(work/'Solbreaker')], check=True)
         from PySide6.QtCore import Qt

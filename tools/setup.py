@@ -11,7 +11,7 @@ import venv
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from solbreaker.native_platform import supported_host
+from solbreaker.native_platform import SERVER_CRATES, library_filename, supported_host
 
 
 def parser():
@@ -70,8 +70,14 @@ def install(args):
     if not args.skip_build:
         tools = ('cargo', 'rustc', 'cc') if sys.platform != 'win32' else ('cargo', 'rustc')
         missing = [name for name in tools if shutil.which(name) is None]
-        if missing:
+        if missing and sys.platform == 'darwin' and all(
+                (ROOT/'solbreaker/native'/crate/library_filename(crate)).is_file() for crate in SERVER_CRATES):
+            # setup_state verifies each library with the project interpreter before writing state.
+            args.skip_build = True
+            print('Using existing macOS libraries. Setup will verify their native interfaces.', flush=True)
+        elif missing:
             raise ValueError('Missing build tools: '+', '.join(missing)+'. Install Rust >=1.85 and a C/C++ toolchain')
+    if not args.skip_build:
         version = subprocess.check_output(['rustc', '--version'], text=True)
         match = re.match(r'rustc (\d+)\.(\d+)', version)
         if match is None or tuple(map(int, match.groups())) < (1, 85):
