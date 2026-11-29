@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import zipfile
 
-from solbreaker.bot_demonstrations import VERSION, extract, main
+from solbreaker.bot_demonstrations import PACKAGED_VERSION, VERSION, extract, main
 from solbreaker.replay_inspector import HEADER_STRUCT, MAGIC, POSITION_STRUCT, ReplayError
 
 
@@ -37,9 +37,10 @@ def position(entity, x, z):
     return POSITION_STRUCT.pack(entity, 0, 0, x, 0, z, 0, 0, 0, 0, 0, 0, 1)
 
 
-def capture(path, observations, *, nickname=b'SyntheticRecorder', owner_team=1, arena=123, gameplay=0, countdown=()):
+def capture(path, observations, *, nickname=b'SyntheticRecorder', owner_team=1, arena=123, gameplay=0, countdown=(),
+            version=VERSION, stream_version=None):
     name = b'SyntheticRecorder'
-    meta = dict(version=VERSION, arenaUniqueId=str(arena), arenaBonusType=1, mapId=4, mapName='sample',
+    meta = dict(version=version, arenaUniqueId=str(arena), arenaBonusType=1, mapId=4, mapName='sample',
                 playerName=name.decode(), title='Mock private title', dbid=19789)
     base = blob(name) + struct.pack('<QI', arena, (gameplay << 16) | 4)
     cell = struct.pack('<BI', owner_team, 100)
@@ -51,7 +52,7 @@ def capture(path, observations, *, nickname=b'SyntheticRecorder', owner_team=1, 
     rows += [(8, .5, period(2)), (10, 1, position(100, 0, 0)), *countdown, (8, 3, period(3))]
     rows += observations
     rows += [(8, 10, period(4)), (10, 11, position(100, 2, 0))]
-    stream = struct.pack('<III', MAGIC, 0, 0) + b'\0' + blob(VERSION.encode()) + b'\0'
+    stream = struct.pack('<III', MAGIC, 0, 0) + b'\0' + blob((stream_version or version).encode()) + b'\0'
     with zipfile.ZipFile(path, 'w') as archive:
         archive.writestr('meta.json', json.dumps(meta))
         archive.writestr('data.wotreplay', stream + b''.join(record(*row) for row in rows))
@@ -103,6 +104,23 @@ class DemonstrationTests(unittest.TestCase):
         rows = [(10, 5, position(100, 0, 0)), (10, 4, position(100, 0, 0))]
         with self.assertRaisesRegex(ReplayError, 'time order'):
             extract([capture(self.path, rows)])
+
+    def test_mixed_versions_are_explicit_and_bound_to_the_stream(self):
+        rows = [(10, 4, position(100, 1, 0))]
+        apple = capture(self.path, rows)
+        other = capture(self.root / 'other.wotbreplay', rows, arena=456, version=PACKAGED_VERSION)
+        with self.assertRaises(ReplayError):
+            extract([other])
+        result = extract([apple, other], include_unsuffixed=True)
+        self.assertEqual(len(result['matches']), 2)
+        manifest, output = self.root / 'files.json', self.root / 'out.json'
+        manifest.write_text(json.dumps([apple.name, other.name]))
+        main(['--inputs', str(manifest), '--output', str(output), '--include-unsuffixed'])
+        self.assertEqual(json.loads(output.read_bytes()), result)
+        for archive_version, stream_version in ((PACKAGED_VERSION, VERSION), ('11.23.0', '11.23.0')):
+            with self.subTest(version=archive_version), self.assertRaises(ReplayError):
+                extract([capture(other, rows, version=archive_version, stream_version=stream_version)],
+                        include_unsuffixed=True)
 
     def test_duplicate_pose_teleport_and_unconfirmed_shot(self):
         shot = struct.pack('<II29x', 100, 10101)

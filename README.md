@@ -255,6 +255,17 @@ the map keys to exclude. Maps that share the same geometry stay together.
 The command prints the model fingerprint and the number of training windows
 from each included game.
 
+For a list that mixes Mac `11.22.0_apple` recordings and unsuffixed
+`11.22.0` Encounter recordings, extract a separate trajectory file first.
+The extractor verifies each recorder and matches the build in the archive
+metadata to its stream header. This example fits a deployment model from
+the training games listed in `replays.json`.
+
+```sh
+.venv/bin/python -m solbreaker.bot_demonstrations --inputs replays.json --include-unsuffixed --output "$models/mixed-trajectories.json"
+.venv/bin/python -m solbreaker.train_bot_path --game "$game" --trajectories "$models/mixed-trajectories.json" --all-games --output "$models/mixed-path-policy.json"
+```
+
 For a team comparison against harder opposition, add `--room-difficulty hard`
 to `bot-evaluate`. Both teams receive the same difficulty in both side assignments.
 To compare two local positioning models, pass both paths to the same command.

@@ -307,13 +307,14 @@ def read_capture(path):
     return meta, data
 
 
-def extract(paths):
+def extract(paths, *, include_unsuffixed=False):
     """Extract only explicit input files. Reject duplicate captures of a match."""
     matches, arenas = [], set()
     for index, path in enumerate(paths, 1):
         try:
             meta, data = read_capture(path)
-            arena, result = _parse(meta, data)
+            version = meta.get('version') if include_unsuffixed else VERSION
+            arena, result = _parse(meta, data, version=version)
             _check(arena not in arenas, 'Duplicate match in input list')
             arenas.add(arena)
             matches.append(result)
@@ -329,6 +330,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Extract private driving demonstrations from explicit Blitz replays.')
     parser.add_argument('--inputs', required=True, type=Path, help='JSON array of explicit replay paths')
     parser.add_argument('--output', required=True, type=Path, help='Private trajectory dataset')
+    parser.add_argument('--include-unsuffixed', action='store_true',
+                        help='also accept 11.22.0 Encounter streams with matching metadata and replay headers')
     args = parser.parse_args(argv)
     try:
         paths = json.loads(args.inputs.read_text(encoding='utf-8'))
@@ -337,7 +340,7 @@ def main(argv=None):
         paths = [args.inputs.parent / Path(p).expanduser() for p in paths]
         _check(args.output.resolve() not in {Path(p).resolve() for p in [args.inputs, *paths]},
                'Output must be separate from inputs')
-        result = extract(paths)
+        result = extract(paths, include_unsuffixed=args.include_unsuffixed)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         tmp = tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=args.output.parent, delete=False)
         try:
