@@ -1,5 +1,6 @@
 """The terminal interface uses the same neutral compatibility caption as the GUI."""
 import importlib.util
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -20,6 +21,9 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             app = Terminal(config)
             async with app.run_test(size=(120, 40)):
                 self.assertEqual(app.title, f'Solbreaker {__version__}')
-                self.assertEqual(app.sub_title, COMPATIBILITY)
+                self.assertEqual(app.sub_title, 'macOS 11.22 · Windows 11.21' if sys.platform == 'darwin' else COMPATIBILITY)
+                if sys.platform == 'darwin':
+                    self.assertFalse(list(app.query('#client-tab')))
+                    self.assertTrue(list(app.query('#prepare-server')))
                 labels = [str(widget.content) for widget in app.query(Label)]
                 self.assertIn('Папка совместимой сборки', labels)

@@ -2,7 +2,9 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 if [[ ! -x .venv/bin/python ]]; then
-    python3 -m venv .venv
+    source tools/launcher-python.sh
+    bootstrap=$(solbreaker_python)
+    "$bootstrap" -m venv .venv
 fi
 if ! .venv/bin/python tools/install_dependencies.py --profile tui --check; then
     .venv/bin/python tools/install_dependencies.py --profile tui

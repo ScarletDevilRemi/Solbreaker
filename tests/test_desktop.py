@@ -21,11 +21,11 @@ class DesktopTests(unittest.TestCase):
         from solbreaker.desktop import Window
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.config = self.root/'preferences.json'
         Settings(state=str(self.root/'state'), client=str(self.root/'client'),
                  connection=str(self.root/'state/connection.json'), gui_theme='light').save(self.config)
-        self.window = Window(self.config)
+        self.window = Window(self.config, host_only=False)
         self.window.show()
         self.app.processEvents()
         self.addCleanup(self.window.close)
@@ -64,6 +64,35 @@ class DesktopTests(unittest.TestCase):
                             ('scenarios', 'players'), ('arenas', '3'), ('tanks', '8'),
                             ('seconds', '20'), ('maps', 'rudniki,canal')):
             self.assertEqual(argv[argv.index(f'--{name}')+1], value)
+
+    def test_macos_host_prepares_resources_and_preserves_settings_across_language_switch(self):
+        from unittest.mock import patch
+        from solbreaker.desktop import Window
+        from solbreaker.management import Settings
+
+        host = Window(self.config, host_only=True)
+        self.addCleanup(host.close)
+        host.show()
+        depot = self.root/'Steam depot'
+        depot.mkdir()
+        (depot/'wotblitz.exe').touch()
+        host.fields['game'].setText(str(depot))
+        host.language_picker.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertEqual(host.nav[0].text(), 'Server resources')
+        self.assertEqual(host.fields['game'].text(), str(depot))
+        self.assertFalse(hasattr(host, 'play_button'))
+        self.assertNotIn('map_lighting', host.fields)
+        self.assertNotIn('proton', host.fields)
+        host.nav[1].setChecked(True)  # Cocoa accessibility activates the checkable navigation button.
+        self.assertEqual(host.stack.currentIndex(), 1)
+        self.assertEqual(host.heading.text(), 'My server')
+        self.assertFalse(host.nav[0].isChecked())
+        with patch.object(host.manager, 'run') as run:
+            host.prepare_host_button.click()
+        run.assert_called_once_with('prepare-server')
+        self.assertEqual(host.stack.currentIndex(), 3)
+        self.assertEqual(Settings.load(self.config).game, str(depot))
 
     def test_benchmark_report_opens_once_after_completion(self):
         from types import SimpleNamespace
@@ -365,7 +394,8 @@ class DesktopTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertLess(banner.geometry().bottom(), self.window.server_choice.geometry().top())
                 self.assertTrue(home.rect().contains(self.window.play_button.parentWidget().geometry()))
-                self.assertEqual(banner.version.isVisible(), height == 700)
+                # Platform font metrics affect the actual space left for the banner.
+                self.assertEqual(banner.version.isVisible(), banner.height() >= 92)
 
     def test_small_window_icon_has_a_contrasting_background(self):
         from solbreaker.desktop import application_icon
@@ -464,7 +494,7 @@ class DesktopTests(unittest.TestCase):
             Settings(gui_language='de')
         self.window.language_picker.setCurrentIndex(1)
         self.window.close()
-        reopened = Window(self.config)
+        reopened = Window(self.config, host_only=False)
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.play_button.text(), 'Set up game')
         self.assertEqual(reopened.language_picker.currentData(), 'en')

@@ -8,6 +8,18 @@ import re
 from PySide6.QtWidgets import QApplication
 
 ENGLISH = {
+    'Ресурсы сервера': 'Server resources',
+    'Выделенный сервер для macOS': 'macOS dedicated server',
+    'Сервер читает ресурсы установленной игры World of Tanks Blitz 11.22 для macOS или Steam-сборки 11.21.0.1235_7376187 для Windows.':
+        'The server reads resources from World of Tanks Blitz 11.22 for macOS or Windows Steam build 11.21.0.1235_7376187.',
+    'Ресурсы игры': 'Game resources',
+    'Приложение…': 'Choose app…',
+    'Папка…': 'Choose folder…',
+    'Выбери приложение World of Tanks Blitz': 'Choose the World of Tanks Blitz app',
+    'Приложения macOS (*.app)': 'macOS applications (*.app)',
+    'Готовая копия клиента с ресурсами': 'Prepared client resource folder',
+    'Папка совместимой сборки': 'Compatible game folder',
+    'Подготовить сервер': 'Prepare server',
     'В папке установки есть файл или ссылка, мешающие обновлению. Распакуй новую версию в отдельную папку и укажи прежние пути к клиенту и данным в параметрах.':
         'A file or link in the installation folder blocks the update. Extract the new release to a separate folder and select your existing client and data folders in Settings.',
     'Подготовленный клиент отсутствует или был изменён. Проверь путь к клиенту или подготовь новую копию через лаунчер.':

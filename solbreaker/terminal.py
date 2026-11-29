@@ -67,6 +67,9 @@ class Terminal(App):
 
     def __init__(self, config):
         super().__init__()
+        self.host_only = sys.platform == 'darwin'
+        if self.host_only:
+            self.sub_title = 'macOS 11.22 · Windows 11.21'
         self.config = Path(config)
         self.manager = Manager(Settings.load(config))
 
@@ -86,38 +89,47 @@ class Terminal(App):
                         yield Button('Запустить', id='server', variant='primary')
                         yield Button('Остановить', id='stop')
                         yield Button('Подготовить', id='prepare-server')
+                    if self.host_only:
+                        yield Label('В разделе «Пути» выбери World of Tanks Blitz.app версии 11.22 или папку Windows-сборки 11.21.0.1235_7376187.', classes='help')
+                        yield Button('Подготовить карты', id='prepare-maps')
+                        yield Static('', id='map-preparation', markup=False)
                     yield Label('Обслуживание', classes='section')
                     yield Label('Резервное копирование выполняется с остановленным сервером.', classes='help')
                     with Horizontal(classes='buttons'):
                         yield Button('Резервная копия', id='backup')
                         yield Button('Экспорт подключения', id='export')
-            with TabPane('Клиент', id='client-tab'):
-                yield Label('Отдельный клиент Solbreaker', classes='section')
-                yield Label('Для Linux нужны установленный Steam и Proton.\nРегистрация и настройки боя доступны в игре.', classes='help')
-                with Horizontal(classes='buttons'):
-                    yield Button('Играть', id='play', variant='primary')
-                    yield Button('Подготовить карты', id='prepare-maps')
-                    yield Button('Подготовить клиент', id='prepare-client')
-                yield Static('', id='map-preparation', markup=False)
+            if not self.host_only:
+                with TabPane('Клиент', id='client-tab'):
+                    yield Label('Отдельный клиент Solbreaker', classes='section')
+                    yield Label('Для Linux нужны установленный Steam и Proton.\nРегистрация и настройки боя доступны в игре.', classes='help')
+                    with Horizontal(classes='buttons'):
+                        yield Button('Играть', id='play', variant='primary')
+                        yield Button('Подготовить карты', id='prepare-maps')
+                        yield Button('Подготовить клиент', id='prepare-client')
+                    yield Static('', id='map-preparation', markup=False)
             with TabPane('Пути', id='paths-tab'):
                 with VerticalScroll():
                     for key, title in (('game', 'Папка совместимой сборки'), ('state', 'Данные сервера'),
-                                       ('client', 'Отдельный клиент'), ('backups', 'Резервные копии')):
+                                       ('client', 'Готовая копия клиента с ресурсами' if self.host_only else 'Отдельный клиент'),
+                                       ('backups', 'Резервные копии')):
                         yield from self.input_field(key, title)
-                    if sys.platform != 'win32':
+                    if sys.platform.startswith('linux'):
                         yield from self.input_field('proton', 'Исполняемый файл Proton')
                         yield from self.input_field('steam', 'Папка Steam')
                     yield Checkbox('Использовать готовые Rust-библиотеки', self.manager.settings.reuse_native, id='reuse_native')
                     yield Button('Сохранить', id='save')
             with TabPane('Сеть', id='network-tab'):
                 with VerticalScroll():
-                    yield Label('Адрес имеет приоритет над файлом подключения.', classes='help')
-                    for key, title in (('server_url', 'Адрес сервера для игры'), ('connection', 'JSON-профиль подключения'),
-                                       ('host', 'Локальный IPv4'), ('http_port', 'HTTP-порт'),
+                    if not self.host_only:
+                        yield Label('Адрес имеет приоритет над файлом подключения.', classes='help')
+                        yield from self.input_field('server_url', 'Адрес сервера для игры')
+                        yield from self.input_field('connection', 'JSON-профиль подключения')
+                    for key, title in (('host', 'Локальный IPv4'), ('http_port', 'HTTP-порт'),
                                        ('login_port', 'Login UDP-порт'), ('network', 'Сетевой TOML')):
                         yield from self.input_field(key, title)
                     with Horizontal(classes='buttons'):
-                        yield Button('Подключить клиент', id='connect', variant='primary')
+                        if not self.host_only:
+                            yield Button('Подключить клиент', id='connect', variant='primary')
                         yield Button('Применить TOML', id='network')
             with TabPane('Журнал', id='log-tab'):
                 yield RichLog(id='log', max_lines=2000, markup=False, wrap=True)
@@ -134,7 +146,9 @@ class Terminal(App):
         for field in self.query(Input):
             values[field.id.removeprefix('field-')] = field.value.strip()
         values['reuse_native'] = self.query_one('#reuse_native', Checkbox).value
-        if any(values[key] != getattr(self.manager.settings, key) for key in ('connection', 'server_url')):
+        if self.host_only:
+            values['play_mode'] = 'local'
+        elif any(values[key] != getattr(self.manager.settings, key) for key in ('connection', 'server_url')):
             values['play_mode'] = 'auto'
         settings = Settings(**values)
         self.manager.update_settings(settings)
