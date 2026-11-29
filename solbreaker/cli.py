@@ -31,6 +31,7 @@ def main(argv=None):
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
     multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
     multiplayer.add_argument('--state', type=Path, default=Path('data'), help='prepared server state (default: data)')
+    multiplayer.add_argument('--output', type=Path, help='also save the JSON report to this file')
     benchmark = commands.add_parser('benchmark', help='Measure local server stability under scripted load')
     benchmark_source = benchmark.add_mutually_exclusive_group(required=True)
     benchmark_source.add_argument('--game', type=Path, help='path to the compatible Blitz files')
@@ -141,6 +142,9 @@ def main(argv=None):
         elif args.command == 'multiplayer-check':
             from .multiplayer_check import run
             result = asyncio.run(run(args.state))
+            if args.output is not None:
+                from .connection import atomic_write
+                atomic_write(args.output, (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode())
         elif args.command == 'benchmark':
             from .server_benchmark import run
             return run(args)

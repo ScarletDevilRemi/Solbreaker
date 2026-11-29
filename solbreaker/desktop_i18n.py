@@ -479,6 +479,12 @@ EXIT_MESSAGES = {
 MACOS_GAME_HELP = 'В Blitz 11.22 для Mac доступны ангар и реплеи, а бои в реальном времени пока недоступны.'
 
 ENGLISH.update({
+    'Проверить мультиплеер': 'Test multiplayer',
+    'Проверка входа, очереди и тренировочного боя на сервере использует два временных аккаунта в отдельной базе.':
+        'Test server sign-in, queueing and a training battle with two temporary accounts in a separate database.',
+    'Сначала подготовь локальный сервер.': 'Prepare a local server first.',
+    'Выполняется проверка совместной игры на сервере…': 'Testing multiplayer on the server…',
+    'Проверка пройдена. Отчёт сохранён в runtime/multiplayer-check.json.': 'Multiplayer check passed. Report saved to runtime/multiplayer-check.json.',
     MACOS_GAME_HELP: 'Blitz 11.22 for Mac supports the garage and replays, with live battles currently unavailable.',
     'Открыть ангар': 'Open garage',
     'JSON-профиль подключения': 'Connection profile (JSON)',

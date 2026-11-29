@@ -248,7 +248,7 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
     if windows and Path(python).name.lower() == 'pythonw.exe':
         python = str(Path(python).with_name('python.exe'))
     state = (required(settings.state, 'папку данных сервера')
-             if action in ('prepare-server', 'server', 'network', 'lan', 'server-name', 'export', 'backup') else '')
+             if action in ('prepare-server', 'server', 'network', 'lan', 'server-name', 'export', 'backup', 'multiplayer-check') else '')
     client = required(settings.client, 'папку клиента') if action in ('prepare-client', 'play', 'connect') else ''
     if client:
         if settings.local_connection:
@@ -257,6 +257,10 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         else:
             connection, server_url = settings.connection.strip(), settings.server_url.strip()
     cli = [python, '-u', '-m', 'solbreaker']
+    if action == 'multiplayer-check':
+        if not (Path(state)/'manifest.json').is_file():
+            raise ValueError('Сначала подготовь локальный сервер.')
+        return cli + ['multiplayer-check', '--state', state, '--output', str(PROJECT/'runtime/multiplayer-check.json')]
     if macos and client:
         if not settings.local_connection or not settings.local_profile_path.is_file():
             raise ValueError('Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.')
@@ -569,13 +573,16 @@ class Manager:
         else:
             if self.server is not None and self.server.running and action in ('prepare-server', 'network', 'lan', 'server-name', 'backup'):
                 raise ValueError('Сначала останови локальный сервер')
-            self.job = Job(action, command(action, job_settings, interface=interface, depot=depot,
-                                           benchmark=benchmark), self.output, language=job_settings.gui_language)
+            argv = command(action, job_settings, interface=interface, depot=depot, benchmark=benchmark)
+            if action == 'multiplayer-check':
+                (PROJECT/'runtime').mkdir(mode=0o700, exist_ok=True)
+            self.job = Job(action, argv, self.output, language=job_settings.gui_language)
             if action == 'benchmark':
                 self.benchmark_report = html_output(Path(benchmark[0]).resolve())
         self.notice = {'server': 'Сервер запускается', 'prepare-server': 'Подготовка сервера',
                        'prepare-client': 'Подготовка клиента', 'play': self.notice,
-                       'benchmark': 'Бенчмарк выполняется'}.get(action, 'Операция выполняется')
+                       'benchmark': 'Бенчмарк выполняется',
+                       'multiplayer-check': 'Выполняется проверка совместной игры на сервере…'}.get(action, 'Операция выполняется')
 
     def stop_benchmark(self):
         job = self.job
@@ -632,7 +639,8 @@ class Manager:
                                f'Сервер завершился с ошибкой {self.server.returncode}. Открой журнал')
                 self._server_exit_reported = True
         if self.job is not None and self.job.returncode is not None:
-            success = 'Отчёты HTML и JSON сохранены. Пути указаны в журнале.' if self.job.action == 'benchmark' else 'Готово'
+            success = {'benchmark': 'Отчёты HTML и JSON сохранены. Пути указаны в журнале.',
+                       'multiplayer-check': 'Проверка пройдена. Отчёт сохранён в runtime/multiplayer-check.json.'}.get(self.job.action, 'Готово')
             self.notice = (success if self.job.returncode == 0
                            else self.job.resource_error or self.job.failure_notice or
                            f'Операция завершилась с ошибкой {self.job.returncode}. Подробности в журнале')

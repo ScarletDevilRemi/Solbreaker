@@ -16,6 +16,29 @@ from solbreaker.management_tasks import backup_state
 
 
 class ManagementTests(unittest.TestCase):
+    def test_multiplayer_check_uses_prepared_state_and_private_runtime_report(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root/'server state'
+            state.mkdir()
+            manager = Manager(Settings(state=str(state), client=''))
+            with patch('solbreaker.management.PROJECT', root), patch('solbreaker.management.Job') as job:
+                with self.assertRaisesRegex(ValueError, 'Сначала подготовь'):
+                    manager.run('multiplayer-check')
+                job.assert_not_called()
+                (state/'manifest.json').write_text('{}')
+                manager.run('multiplayer-check')
+                action, argv, _ = job.call_args.args
+                self.assertEqual(action, 'multiplayer-check')
+                self.assertEqual(argv[3:], ['solbreaker', 'multiplayer-check', '--state', str(state),
+                                           '--output', str(root/'runtime/multiplayer-check.json')])
+                self.assertTrue((root/'runtime').is_dir())
+                self.assertEqual(job.call_args.kwargs['language'], 'en')
+                job.return_value.action = action
+                job.return_value.returncode = 0
+                manager.drain()
+                self.assertIn('runtime/multiplayer-check.json', manager.notice)
+
     def test_language_default_overrides_and_saved_preferences(self):
         with TemporaryDirectory() as temporary, patch.dict(os.environ, {'SOLBREAKER_LANGUAGE': ''}):
             config = Path(temporary)/'manager.json'

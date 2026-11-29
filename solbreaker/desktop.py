@@ -714,10 +714,15 @@ def write_replay_preview(path, roots, target):
 
 
 class BenchmarkDialog(QDialog):
+    MULTIPLAYER_CHECK = 2
+
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle(tr('Бенчмарк сервера'))
         form = QFormLayout(self)
+        self.multiplayer_button = button(tr('Проверить мультиплеер'), lambda: self.done(self.MULTIPLAYER_CHECK))
+        self.multiplayer_button.setAutoDefault(False)
+        form.addRow(self.multiplayer_button, label(tr('Проверка входа, очереди и тренировочного боя на сервере использует два временных аккаунта в отдельной базе.'), 'muted'))
         self.maps = QLineEdit('rudniki')
         self.maps.setPlaceholderText('rudniki')
         form.addRow(tr('Ключи карт через запятую'), self.maps)
@@ -742,7 +747,8 @@ class BenchmarkDialog(QDialog):
         actions = QHBoxLayout()
         actions.addStretch()
         actions.addWidget(button(tr('Отмена'), self.reject))
-        actions.addWidget(button(tr('Выбрать файл отчёта'), self.accept, True))
+        self.report_button = button(tr('Выбрать файл отчёта'), self.accept, True)
+        actions.addWidget(self.report_button)
         form.addRow(actions)
 
     def combo(self, form, name, choices):
@@ -1667,7 +1673,14 @@ class Window(QMainWindow):
         if self.benchmark_dialog is None:
             self.benchmark_dialog = BenchmarkDialog(self)
         dialog = self.benchmark_dialog
-        if not dialog.exec():
+        dialog.multiplayer_button.setEnabled((Path(self.manager.settings.state).expanduser()/'manifest.json').is_file())
+        dialog.report_button.setEnabled(self.benchmark_resources_ready)
+        result = dialog.exec()
+        if result == dialog.MULTIPLAYER_CHECK:
+            if self.execute('multiplayer-check'):
+                self.select(3)
+            return
+        if not result:
             return
         name = datetime.now().strftime('solbreaker-benchmark-%Y%m%d-%H%M%S.json')
         documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
@@ -1876,7 +1889,9 @@ class Window(QMainWindow):
         self.server_label.setText(tr(status))
         owned = self.manager.server is not None and self.manager.server.running
         self.sandbox.setEnabled(not owned and not self.manager.busy)
-        self.benchmark_button.setEnabled(not self.manager.busy and resources)
+        self.benchmark_resources_ready = resources
+        prepared_state = (Path(self.fields['state'].text().strip()).expanduser()/'manifest.json').is_file()
+        self.benchmark_button.setEnabled(not self.manager.busy and (resources or prepared_state))
         self.start_button.setEnabled(not owned and not self.manager.busy and status in ('Сервер остановлен', 'Ошибка запуска сервера'))
         self.stop_button.setEnabled(owned)
         self.share_lan_button.setEnabled(not self.manager.busy and

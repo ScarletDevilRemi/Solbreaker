@@ -65,6 +65,34 @@ class DesktopTests(unittest.TestCase):
                             ('seconds', '20'), ('maps', 'rudniki,canal')):
             self.assertEqual(argv[argv.index(f'--{name}')+1], value)
 
+    def test_benchmark_dialog_runs_multiplayer_from_prepared_state_without_a_file_picker(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QTimer
+        from solbreaker.desktop import QFileDialog
+
+        state = self.root/'state'
+        state.mkdir()
+        (state/'manifest.json').write_text('{}')
+        self.window.language_picker.setCurrentIndex(1)
+        self.window.refresh_status()
+        self.assertTrue(self.window.benchmark_button.isEnabled())
+
+        def choose_check():
+            dialog = self.window.benchmark_dialog
+            dialog.multiplayer_button.click()
+            if dialog.isVisible():
+                dialog.reject()
+
+        with (patch.object(self.window.manager, 'run') as run,
+              patch.object(QFileDialog, 'getSaveFileName') as picker):
+            QTimer.singleShot(0, choose_check)
+            self.window.benchmark_button.click()
+        run.assert_called_once_with('multiplayer-check')
+        picker.assert_not_called()
+        self.assertEqual(self.window.benchmark_dialog.multiplayer_button.text(), 'Test multiplayer')
+        self.assertFalse(self.window.benchmark_dialog.report_button.isEnabled())
+        self.assertEqual(self.window.stack.currentIndex(), 3)
+
     def test_macos_host_prepares_resources_and_preserves_settings_across_language_switch(self):
         from unittest.mock import patch
         from solbreaker.desktop import Window

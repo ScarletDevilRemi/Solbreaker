@@ -123,6 +123,9 @@ in and join the queue. One cancels, and the server admits the other.
 The players then enter a shared training room on Mines, fight with an
 AI tank, and each receive a saved battle report. The command prints a
 JSON report on success. Your regular accounts stay in their own database.
+In the desktop launcher, choose **Server benchmark → Test multiplayer**.
+The **Logs** page shows progress and results, and the launcher saves the
+latest successful report to `runtime/multiplayer-check.json`.
 
 ```sh
 .venv/bin/python -m solbreaker multiplayer-check --state data
