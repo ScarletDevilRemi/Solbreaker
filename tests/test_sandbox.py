@@ -32,6 +32,19 @@ def report(token, sequence=1, flags=0, shot=0, direction=(0., 0., 0.)):
 
 
 class SandboxTests(TestCase):
+    def test_owner_can_restore_an_arena_with_the_scenario_editor_disabled(self):
+        participants = [dict(id=1, nickname='Pilot')]
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena(participants, b'', terrain, build_world=False)
+        self.addCleanup(arena.close)
+        accounts = tuple(arena.scenario_editor_accounts)
+        self.assertEqual(accounts, ())
+        restored = Arena(participants, b'', terrain, build_world=False, scenario_editor_accounts=accounts)
+        self.addCleanup(restored.close)
+        self.assertFalse(restored.scenario_editor_allowed(1))
+        with self.assertRaisesRegex(ValueError, 'Invalid scenario editor accounts'):
+            Arena(participants, b'', terrain, build_world=False, sandbox_enabled=True, scenario_editor_accounts=accounts)
+
     def test_tank_stats_sliders_apply_and_restore_the_live_vehicle(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)
         arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)

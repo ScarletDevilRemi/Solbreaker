@@ -169,7 +169,7 @@ class Arena:
             scenario_editor_accounts = account_ids if solo or self.proving_ground else account_ids[:1]
         if (not isinstance(scenario_editor_accounts, (tuple, list, set, frozenset))
                 or any(type(account_id) is not int for account_id in scenario_editor_accounts)
-                or not scenario_editor_accounts
+                or (sandbox_enabled and not scenario_editor_accounts)
                 or not set(scenario_editor_accounts) <= set(account_ids)):
             raise ValueError('Invalid scenario editor accounts')
         self.scenario_editor = sandbox_enabled
