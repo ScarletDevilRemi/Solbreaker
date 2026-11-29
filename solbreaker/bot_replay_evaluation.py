@@ -143,6 +143,9 @@ def _pair(game, model, case, seed, opening=None, loadouts='stock', position=None
         contexts[name] = damage_context(scores[slot], scores)
     return dict(spawn_detail=getattr(resources, 'spawn_evidence', None), partition=partition, map=reference['map'], loadout_detail=details, group=group,
                 team_context=contexts, human=reference['owner_stats'],
+                finish_reasons=dict(human=reference.get('finish_reason') or 'unknown',
+                                    stock=baseline.get('finish_reason') or 'unknown',
+                                    learned=learned.get('finish_reason') or 'unknown'),
                 stock=_slot_stats(baseline, team, slot, selected), learned=_slot_stats(learned, team, slot, selected),
                 policy=learned['policy'], opening=learned.get('opening_policy', {}), position=learned.get('position_policy', {}))
 
@@ -155,6 +158,9 @@ def aggregate(rows):
             continue
         totals = {arm: {key: sum(row[arm][key] for row in included) for key in COUNTERS}
                   for arm in ('human', 'stock', 'learned')}
+        totals['finish_reasons'] = {
+            arm: dict(Counter(row.get('finish_reasons', {}).get(arm, 'unknown') for row in included))
+            for arm in ('human', 'stock', 'learned')}
         for arm in ('stock', 'learned'):
             totals[arm]['damaging_hits'] = sum(row[arm]['damaging_hits'] for row in included)
         policy, openings, positions = Counter(), Counter(), Counter()
@@ -200,7 +206,7 @@ def evaluate(game, model, paths, split, *, partition='test', seed=271828, jobs=1
                 record(future.result())
     report = dict(schema=2, seed=seed, partition=partition, room_minutes=7, loadouts=loadouts, spawns=spawns, summary=aggregate(done),
                 difficulty=difficulty, candidate_difficulty=candidate_difficulty or difficulty,
-                scorecards=[{key: r[key] for key in ('group', 'partition', 'map', 'human', 'stock', 'learned', 'team_context')}
+                scorecards=[{key: r[key] for key in ('group', 'partition', 'map', 'human', 'stock', 'learned', 'team_context', 'finish_reasons')}
                             for r in sorted(done, key=lambda row: row['group'])],
                 hit_counters='hits counts direct contacts (scorecard field 5). damaging_hits counts hits applying HP damage in simulation.',
                 scope='Historical player scorecards and fresh 7v7 Encounter simulations with thirteen normal-difficulty bots. '

@@ -7,6 +7,12 @@ import zipfile
 from .replay_inspector import ReplayError, _member
 
 
+# Native BattleResultsClient finishReason (field 4). The wire code for a
+# departure cannot distinguish a player leaving from a disconnect.
+_FINISH_REASONS = {1: 'elimination', 2: 'capture', 3: 'timeout', 5: 'departure',
+                   6: 'supremacy', 7: 'supremacy_timeout'}
+
+
 def _varint(data, offset):
     value = 0
     for shift in range(0, 70, 7):
@@ -84,7 +90,7 @@ def _decode_result(path):
             if type(amount) is not int:
                 raise ValueError('Invalid participant damage counter')
             public_damage[row[1]] = amount
-        elif key in (1, 3, 8):
+        elif key in (1, 3, 4, 8):
             header[key] = value
     if not isinstance(header[1], int) or header[1] & 65535 != meta['mapId']:
         raise ValueError('Map differs between replay and results')
@@ -97,11 +103,14 @@ def _decode_result(path):
     winner = header.get(3, 0)
     if winner not in (0, 1, 2):
         raise ValueError('Invalid winning team')
+    reason = header.get(4)
+    if reason is not None and type(reason) is not int:
+        raise ValueError('Invalid replay finish reason')
     hp = owner.get(1, 0) & 0xffffffff
     stats = dict(won=winner == owner[102], draw=winner == 0, survived=0 < hp < 2**31,
                  shots=owner.get(4, 0), hits=owner.get(5, 0), penetrations=owner.get(7, 0),
                  damage=owner.get(8, 0), kills=owner.get(18, 0))
-    return meta, stats, vehicles, public_damage
+    return meta, stats, vehicles, public_damage, _FINISH_REASONS.get(reason, 'unknown')
 
 
 def _read_result(path):
@@ -124,7 +133,7 @@ def damage_context(damage, scores):
 
 
 def _validated_roster(path):
-    meta, stats, vehicles, public_damage = _read_result(path)
+    meta, stats, vehicles, public_damage, finish_reason = _read_result(path)
     teams = {1: [], 2: []}
     owner = None
     public = {}
@@ -146,7 +155,7 @@ def _validated_roster(path):
     if owner is None or len(teams[1]) != 7 or len(teams[2]) != 7:
         raise ValueError('Expected a 7v7 roster containing the recorder')
     scores = [public_damage[e] for e, _, team, _ in vehicles if team == owner[0]]
-    return public, dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats,
+    return public, dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats, finish_reason=finish_reason,
                         owner_context=damage_context(stats['damage'], scores))
 
 

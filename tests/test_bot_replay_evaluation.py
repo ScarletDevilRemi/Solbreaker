@@ -26,6 +26,7 @@ class MatchedReplayTests(unittest.TestCase):
     def test_pair_compares_only_original_seat_and_aggregates_without_private_labels(self):
         reference = dict(map='example', teams={1: list(range(7)), 2: list(range(7, 14))},
                          owner_slot=[2, 3], owner_stats=dict.fromkeys(evaluation.COUNTERS, 1),
+                         finish_reason='elimination',
                          owner_context=dict(team_damage=7, damage_rank=1, team_damage_share=1/7))
         targets = {i: SimpleNamespace(nation='game', model=f'v{i}', installed=True) for i in range(14)}
         slots = {'2': [dict(nation='game', vehicle=f'v{i}', survived=True, shots=3, direct_hits=3, hits=2,
@@ -33,7 +34,9 @@ class MatchedReplayTests(unittest.TestCase):
         opening = Mock()
         with (patch.object(evaluation, 'catalog', return_value=targets),
               patch.object(evaluation, 'evaluation_map', return_value=nullcontext('resources')) as map_setup,
-              patch.object(evaluation, 'run_match', return_value=dict(slots=slots, winner=2, policy={})) as run):
+              patch.object(evaluation, 'run_match', side_effect=[
+                  dict(slots=slots, winner=0, finish_reason='timeout', policy={}),
+                  dict(slots=slots, winner=2, finish_reason='capture', policy={})]) as run):
             row = evaluation._pair('resources', 'weights', ('private-hash', 'test', reference), 9, opening)
         self.assertEqual(map_setup.call_args.args[2], [('game', f'v{i}') for i in range(7)])
         self.assertEqual(map_setup.call_args.kwargs['opponents'], [('game', f'v{i}') for i in range(7, 14)])
@@ -51,12 +54,23 @@ class MatchedReplayTests(unittest.TestCase):
         self.assertEqual(row['learned']['damage'], 110)
         self.assertEqual((row['learned']['hits'], row['learned']['damaging_hits']), (3, 2))
         self.assertEqual(row['team_context']['learned']['damage_rank'], 4)
-        summary = evaluation.aggregate([row, dict(row, partition='train')])
+        self.assertEqual(row['finish_reasons'], dict(human='elimination', stock='timeout', learned='capture'))
+        self.assertTrue(row['stock']['draw'])
+        older = dict(row, partition='train')
+        del older['finish_reasons']
+        summary = evaluation.aggregate([row, older])
+        self.assertEqual(summary['train']['finish_reasons']['human'], {'unknown': 1})
+        self.assertEqual(summary['all']['finish_reasons']['stock'], {'timeout': 1, 'unknown': 1})
         self.assertEqual(summary['test']['fresh_simulations'], 2)
         self.assertEqual(summary['all']['matches'], 2)
         self.assertEqual(summary['all']['stock']['damaging_hits'], 4)
         self.assertNotIn('private-hash', str(summary))
         self.assertNotIn('example', str(summary))
+        with (patch.object(evaluation, '_prepare', return_value=[('private-hash', 'test', reference)]),
+              patch.object(evaluation, '_pair', return_value=row)):
+            report = evaluation.evaluate('resources', 'weights', [], {})
+        self.assertEqual(report['scorecards'][0]['finish_reasons'], row['finish_reasons'])
+        self.assertEqual(report['summary']['test']['finish_reasons']['learned'], {'capture': 1})
 
     def test_frozen_model_hash_and_manifest_relative_paths(self):
         with tempfile.TemporaryDirectory() as work:

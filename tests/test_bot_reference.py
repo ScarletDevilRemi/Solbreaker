@@ -6,17 +6,19 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from solbreaker.battle import pb_blob, pb_int
+from solbreaker.battle import FINISH_REASONS, pb_blob, pb_int
 from solbreaker.bot_reference import read_scorecard, reference_roster, replay_vehicles, summarize
 
 
 class ScorecardTests(unittest.TestCase):
-    def capture(self, path, *, arena=1234, end=b'\x86q\x01.', omit_owner=False):
+    def capture(self, path, *, arena=1234, end=b'\x86q\x01.', omit_owner=False, winner=1, reason=None):
         meta = dict(version='11.22.0_apple', arenaUniqueId=1234, mapName='sample',
                     mapId=3, dbid='75', vehicleCompDescriptor=150)
         owner = b''.join(pb_int(k, v) for k, v in (
             (101, 75), (102, 1), (1, 100), (4, 3), (5, 2), (7, 1), (8, 99), (18, 1)))
-        payload = pb_int(1, 3) + pb_int(3, 1)
+        payload = pb_int(1, 3) + pb_int(3, winner)
+        if reason is not None:
+            payload += pb_int(4, reason)
         if not omit_owner:
             payload += pb_blob(8, owner)
         for i in range(14):
@@ -36,21 +38,36 @@ class ScorecardTests(unittest.TestCase):
             self.capture(path)
             info = reference_roster(path)
             self.assertEqual(info['owner_slot'], [1, 0])
+            self.assertEqual(info['finish_reason'], 'unknown')
             self.assertEqual(info['owner_context'], dict(team_damage=397, damage_rank=2, team_damage_share=99/397))
             self.assertEqual(replay_vehicles(path), {i+1: (1+i//7, (75+i)*2) for i in range(14)})
             self.assertEqual(info['teams'][2], list(range(164, 178, 2)))
             self.assertEqual(summarize([path]), dict(matches=1, won=1, draw=0, survived=1,
                 shots=3, hits=2, penetrations=1, damage=99, kills=1))
 
+    def test_finish_reason_is_independent_of_winner_or_draw(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.wotbreplay'
+            cases = [(1, 1, 'elimination'), (0, FINISH_REASONS['timeout'], 'timeout'),
+                     (2, FINISH_REASONS['capture'], 'capture'), (1, FINISH_REASONS['disconnect'], 'departure'),
+                     (1, FINISH_REASONS['supremacy'], 'supremacy'),
+                     (2, FINISH_REASONS['supremacy_timeout'], 'supremacy_timeout'),
+                     (2, 99, 'unknown'), (0, None, 'unknown')]
+            for winner, code, reason in cases:
+                with self.subTest(winner=winner, code=code):
+                    self.capture(path, winner=winner, reason=code)
+                    self.assertEqual(reference_roster(path)['finish_reason'], reason)
+                    self.assertEqual(read_scorecard(path)['draw'], winner == 0)
+
     def test_both_roster_interfaces_reject_invalid_participants(self):
         from solbreaker.bot_reference import _read_result
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'test.wotbreplay'
             self.capture(path)
-            meta, stats, participants, damage = _read_result(path)
+            meta, stats, participants, damage, reason = _read_result(path)
             for update in ((1, 80, 1, 4), (0, 80, 1, 4), (2, 80, 0, 4), (2, 80, 1, 0x10000)):
                 malformed = [participants[0], update, *participants[2:]]
-                with patch('solbreaker.bot_reference._read_result', return_value=(meta, stats, malformed, damage)):
+                with patch('solbreaker.bot_reference._read_result', return_value=(meta, stats, malformed, damage, reason)):
                     for read in (replay_vehicles, reference_roster):
                         with self.subTest(update=update, read=read), self.assertRaises(ValueError):
                             read(path)
