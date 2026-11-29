@@ -10,7 +10,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from solbreaker import dvpl, macos_client
+from solbreaker import dvpl, macos_client, macos_game_login
 from solbreaker.connection import key_id
 
 
@@ -54,6 +54,15 @@ class NativeGameTests(unittest.TestCase):
                                       hashlib.sha256(binary.read_bytes()).hexdigest()))
         self.enterContext(patch.object(macos_client, '_run', side_effect=run))
         self.enterContext(patch.object(macos_client, 'report'))
+        self.resources = self.enterContext(patch.object(macos_client, '_install_resources'))
+
+        def swap(staged, current):
+            old = self.root / 'old.app'
+            current.rename(old)
+            staged.rename(current)
+            old.rename(staged)
+
+        self.enterContext(patch.object(macos_client, '_replace_bundle', side_effect=swap))
 
     def prepare(self):
         macos_client.prepare(self.app, self.lab, self.connection)
@@ -76,8 +85,10 @@ class NativeGameTests(unittest.TestCase):
         self.assertEqual(len(self.calls), count)
         self.connection.write_text(json.dumps({**self.profile, 'server_name': 'Renamed server'}))
         self.assertTrue(macos_client.is_prepared(self.lab, self.connection))
-        self.assertFalse(macos_client.connect(self.lab, profile=self.connection)['restart_required'])
-        self.assertEqual(len(self.calls), count)
+        self.assertTrue(macos_client.connect(self.lab, profile=self.connection)['restart_required'])
+        renamed_info = plistlib.loads((clone / 'Contents/Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleIdentifier'], renamed_info['CFBundleIdentifier'])
+        self.assertEqual(self.resources.call_args.args[2], 'Renamed server')
         self.assertEqual(macos_client.launch(self.lab, profile=self.connection, refresh_lan=True), 0)
         self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone)])
 
@@ -113,3 +124,34 @@ class NativeGameTests(unittest.TestCase):
                 macos_client.connect(self.lab, profile=second)
         self.assertTrue(macos_client.is_prepared(self.lab, self.connection))
         self.assertFalse(list(self.lab.glob('.solbreaker-client-*')))
+
+    def test_upgrade_preexisting_copy_keeps_its_sandbox(self):
+        self.profile['server_name'] = 'Earlier server'
+        self.connection.write_text(json.dumps(self.profile))
+        self.prepare()
+        clone = self.lab / macos_client.APP
+        path = clone / 'Contents/Info.plist'
+        info = plistlib.loads(path.read_bytes())
+        manifest = json.loads((self.lab / 'manifest.json').read_bytes())
+        previous = macos_client._identity(manifest['installation_id'], self.profile)
+        info['CFBundleIdentifier'] = previous
+        del info['SolbreakerIdentityName'], info['SolbreakerContentVersion']
+        path.write_bytes(plistlib.dumps(info))
+        self.assertTrue(macos_client.is_prepared(self.lab))
+        self.assertFalse(macos_client.is_prepared(self.lab, self.connection))
+        self.prepare()
+        self.assertTrue(macos_client.is_prepared(self.lab, self.connection))
+        self.assertEqual(plistlib.loads(path.read_bytes())['CFBundleIdentifier'], previous)
+        self.assertEqual(self.resources.call_count, 2)
+
+    def test_native_login_labels_preserve_unrelated_translations_and_map(self):
+        import yaml
+        labels = macos_game_login.EN
+        original = b'"Keep": "original"\n"#maps:example": "Map name"\n' + b''.join(
+            (json.dumps(key) + ': "donor label"\n').encode() for key in labels)
+        result = macos_game_login._labels(original, labels, 'Custom: "local"')
+        self.assertTrue(result.startswith(b'"Keep": "original"\n"#maps:example": "Map name"\n'))
+        mapping = yaml.safe_load(result)
+        self.assertEqual(mapping['Local PoC'], 'Custom: "local"')
+        self.assertEqual(mapping['Login/LogInScreen/LoginWithWGN'], labels['Login/LogInScreen/LoginWithWGN'])
+        self.assertEqual(mapping['Login/NewGame/GameButton'], 'CREATE LOCAL ACCOUNT')

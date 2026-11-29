@@ -25,6 +25,7 @@ from .setup_progress import report
 
 APP = 'Solbreaker Local Game.app'
 RUNTIME = 'macos-native'
+CONTENT_VERSION = 2
 EXECUTABLE = 'World of Tanks Blitz'
 PROFILE = 'SolbreakerConnection.json'
 CONNECTION_FILES = (*REGIONS, 'server_config_urls.yaml.dvpl', 'loginapp_wot.pubkey.dvpl')
@@ -45,7 +46,11 @@ def _encoded(profile):
     return (json.dumps(profile, sort_keys=True, ensure_ascii=True) + '\n').encode()
 
 
-def _identity(installation, profile):
+def _identity(installation, profile, original_name=None):
+    if original_name is not None:
+        profile = {k: v for k, v in profile.items() if k != 'server_name'}
+        if original_name:
+            profile['server_name'] = original_name
     digest = hashlib.sha256(_encoded(profile)).hexdigest()
     return f'{ID_PREFIX}i{installation}.p{digest[:24]}'
 
@@ -78,11 +83,12 @@ def _read_state(lab):
     profile = read_connection_profile(_private_path(app, 'Contents/Resources/' + PROFILE))
     with _private_path(app, 'Contents/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
-    if (not isinstance(info, dict) or info.get('CFBundleIdentifier') != _identity(installation, profile)
+    if (not isinstance(info, dict) or not isinstance(profile, dict)
+            or info.get('CFBundleIdentifier') != _identity(installation, profile, info.get('SolbreakerIdentityName'))
             or info.get('CFBundleExecutable') != EXECUTABLE
             or not _private_path(app, 'Contents/MacOS/' + EXECUTABLE).is_file()):
         raise ValueError('The native game copy does not match its prepared installation')
-    return manifest, profile
+    return manifest, profile, info
 
 
 def is_prepared(lab, connection=None):
@@ -90,8 +96,9 @@ def is_prepared(lab, connection=None):
     if not lab:
         return False
     try:
-        _, current = _read_state(Path(lab).expanduser().resolve(strict=True))
-        return connection is None or _same_connection(current, read_connection_profile(connection))
+        _, current, info = _read_state(Path(lab).expanduser().resolve(strict=True))
+        return connection is None or (info.get('SolbreakerContentVersion') == CONTENT_VERSION
+                                      and _same_connection(current, read_connection_profile(connection)))
     except (OSError, ValueError, TypeError, KeyError, ExpatError, plistlib.InvalidFileException):
         return False
 
@@ -116,7 +123,13 @@ def _verify_launch(app, identity):
         raise ValueError('The prepared native game connection resources have changed')
 
 
-def _seal(app, installation, profile, data, entitlements_path):
+def _install_resources(resources, donor_resources, server_name):
+    from . import macos_game_login, macos_game_map
+    macos_game_map.install(resources, donor_resources)
+    macos_game_login.install(resources, donor_resources, server_name)
+
+
+def _seal(app, donor_resources, installation, profile, data, original_name, entitlements_path):
     resources = _private_path(app, 'Contents/Resources')
     locales = regions_config(initial_regions(resources, data.advertise_http), data)
     raw = dvpl.encode(yaml.safe_dump(locales, sort_keys=False, allow_unicode=True).encode())
@@ -129,12 +142,15 @@ def _seal(app, installation, profile, data, entitlements_path):
                  dvpl.encode(profile['login_public_key'].encode('ascii')))
     atomic_write(resources / PROFILE, _encoded(profile))
 
+    from .build_info import SERVER_NAME
+    _install_resources(resources, donor_resources, profile.get('server_name', SERVER_NAME))
     path = _private_path(app, 'Contents/Info.plist')
     with path.open('rb') as stream:
         info = plistlib.load(stream)
-    identity = _identity(installation, profile)
+    identity = _identity(installation, profile, original_name)
     info.update(CFBundleIdentifier=identity, CFBundleName='Solbreaker Local Game',
-                CFBundleDisplayName='Solbreaker Local Game', SolbreakerResourceHashes=_resource_hashes(app))
+                CFBundleDisplayName='Solbreaker Local Game', SolbreakerResourceHashes=_resource_hashes(app),
+                SolbreakerContentVersion=CONTENT_VERSION, SolbreakerIdentityName=original_name)
     for key in ('CFBundleURLTypes', 'CFBundleDocumentTypes', 'UTExportedTypeDeclarations'):
         info.pop(key, None)
     atomic_write(path, plistlib.dumps(info))
@@ -151,7 +167,7 @@ def _source(selection):
     return Path(facts['game']).parent.parent
 
 
-def _build(source, destination, installation, profile):
+def _build(source, destination, installation, profile, *, original_name=''):
     network, _, certificate, _ = validate_connection_profile(profile, dict(PIN, http_port=18080, login_port=20016))
     if certificate:
         raise ValueError('The native client requires HTTPS signed by an already trusted CA, or a local HTTP profile')
@@ -166,7 +182,8 @@ def _build(source, destination, installation, profile):
         if hashlib.file_digest(stream, 'sha256').hexdigest() != MACOS_BUILD_SHA256:
             raise ValueError('The original game changed during preparation. Retry with the supported build.')
     report('Configuring and signing the separate Mac game…')
-    _seal(destination, installation, profile, network, destination.parent / 'local-entitlements.plist')
+    _seal(destination, source / 'Contents/Resources', installation, profile, network,
+          original_name, destination.parent / 'local-entitlements.plist')
 
 
 def _replace_bundle(staged, current):
@@ -180,19 +197,19 @@ def _replace_bundle(staged, current):
 
 
 def _configure_locked(lab, profile, *, upgrade=False):
-    manifest, current = _read_state(lab)
+    manifest, current, info = _read_state(lab)
     validate_connection_profile(profile, dict(PIN, http_port=18080, login_port=20016))
-    if _same_connection(profile, current):
-        info = plistlib.loads(_private_path(lab / APP, 'Contents/Info.plist').read_bytes())
-        if not upgrade or 'SolbreakerResourceHashes' in info:
-            return False
+    if current == profile and (not upgrade or info.get('SolbreakerContentVersion') == CONTENT_VERSION):
+        return False
     installation = manifest['installation_id']
-    if _run(['/usr/bin/lsappinfo', 'find', 'bundleid=' + _identity(installation, current)]).strip():
+    original_name = (info.get('SolbreakerIdentityName', current.get('server_name', ''))
+                     if _same_connection(profile, current) else '')
+    if _run(['/usr/bin/lsappinfo', 'find', 'bundleid=' + info['CFBundleIdentifier']]).strip():
         raise ValueError('Quit this native game before changing its connection')
     source = _source(manifest['game'])
     with tempfile.TemporaryDirectory(prefix='.solbreaker-client-', dir=lab) as temporary:
         staged = Path(temporary) / APP
-        _build(source, staged, installation, profile)
+        _build(source, staged, installation, profile, original_name=original_name)
         _replace_bundle(staged, lab / APP)
     return True
 
@@ -254,15 +271,14 @@ def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
         raise ValueError('Select a prepared native macOS game client folder')
     with client_configuration_access(lab):
         selected = _requested_profile(profile, url)
-        if selected is not None:
-            if refresh_lan and replay is None:
-                from .management_tasks import refresh_lan_profile
-                manifest, current = _read_state(lab)
-                network_settings = dict(manifest, server_id=current['server_id'], http_port=18080, login_port=20016)
-                selected = refresh_lan_profile(lab, network_settings, selected, current=current)
-            _configure_locked(lab, selected)
-        manifest, current = _read_state(lab)
-        _verify_launch(lab / APP, _identity(manifest['installation_id'], current))
+        manifest, current, _ = _read_state(lab)
+        if selected is not None and refresh_lan and replay is None:
+            from .management_tasks import refresh_lan_profile
+            network_settings = dict(manifest, server_id=current['server_id'], http_port=18080, login_port=20016)
+            selected = refresh_lan_profile(lab, network_settings, selected, current=current)
+        _configure_locked(lab, current if selected is None else selected, upgrade=True)
+        _, _, info = _read_state(lab)
+        _verify_launch(lab / APP, info['CFBundleIdentifier'])
         args = ['/usr/bin/open', '-W', '-a', str(lab / APP)]
         if replay is not None:
             replay = Path(replay).expanduser().resolve(strict=True)
