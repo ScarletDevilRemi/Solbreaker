@@ -65,6 +65,19 @@ run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
    **My server** provides manual start and stop controls. Closing the
    launcher stops a server it started.
 
+Use **Game → Open replay…** to select a compatible `.wotbreplay` for the
+private Mac game. Finder keeps your existing default replay viewer. If the
+game opens at the login screen, sign in to the local server and the
+selected recording starts. In the native client, a
+14-player Mines recording from build `11.22.0_apple` played and sought
+from 0:02 to 1:25. **View trajectory…** opens the launcher's map view of
+the recording. To open a replay from a terminal, start the local server
+and run this command with your replay path.
+
+```sh
+.venv/bin/python -m solbreaker launch-client --lab lab-client --replay "/path/to/match.wotbreplay"
+```
+
 For terminal setup of a fresh local server and game copy, run these commands
 from the checkout. Omit `--client lab-client` for a dedicated server.
 
@@ -88,11 +101,13 @@ the terminal. To host for Windows or Proton, select the compatible Windows
 Update the macOS port from its Git branch.
 
 On Apple Silicon, a local account signed in through the native game and
-entered the 3D garage. The first standard battle on Mines reached the
-loading screen, then returned to the garage before the player could drive.
-During the transition, the server sends `Avatar` fields from 11.21 that the
-11.22 Mac client cannot read. In a separate server benchmark on Mines, a
-scripted 7×7 battle with 13 bots ran at 60 simulation steps per second.
+entered the 3D garage. **Live battles are unavailable in the 11.22 Mac
+client.** The first standard match on Mines returned to the garage during
+loading because the client could not read the server’s 11.21 `Avatar`
+fields. The server now declines battle starts from the garage and training
+rooms, and attempts to rejoin a live battle, before loading the arena.
+In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
+ran at 60 simulation steps per second.
 
 ### Windows x64
 
