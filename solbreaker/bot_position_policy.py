@@ -117,12 +117,16 @@ class PositionPolicy:
 
 
 class PositionOrders:
-    def __init__(self, director, policy, teams, entities=None):
+    def __init__(self, director, policy, teams, entities=None, *, opponent_policy=None):
         self.director = director
         self.policy = policy
         self.teams = frozenset(teams)
         if not self.teams or not self.teams <= {1, 2}:
             raise ValueError('Choose a game team for the position policy')
+        if opponent_policy is not None and len(self.teams) != 1:
+            raise ValueError('An opposing position policy requires one primary team')
+        self.opponent_policy = opponent_policy
+        self.opponent_stats = Counter() if opponent_policy is not None else None
         self.entities = frozenset(entities) if entities is not None else None
         self.boards = {}
         self.decisions = {}
@@ -132,7 +136,9 @@ class PositionOrders:
     def order(self, bot, ai, now, stock):
         a = self.director.arena
         eid = bot.entity_id
-        if (bot.team not in self.teams or self.entities is not None and eid not in self.entities
+        opponent = bot.team not in self.teams
+        policy = self.opponent_policy if opponent else self.policy
+        if (policy is None or self.entities is not None and eid not in self.entities
                 or a.battle_mode != 'encounter' or a.base_capture is None or not a.started
                 or stock is not None and stock.kind in ('defend', 'investigate')
                 or self.director.navigation is None):
@@ -171,13 +177,14 @@ class PositionOrders:
             if node is not None:
                 valid.append(i); goals.append(nav.point(node))
         features = x[valid]
-        scores = features @ self.policy.weights
+        scores = features @ policy.weights
         index = int(scores.argmax()) if self.training is None else self.training.choose(a, bot, now, features, scores)
         action = kinds[valid[index]]
         goal = Order('position',goals[index],2.) if index else None
         self.decisions[eid] = (now,pos,goal,bot.death_at)
-        self.stats['decisions'] += 1
-        self.stats[ACTIONS[action]] += 1
+        stats = self.opponent_stats if opponent else self.stats
+        stats['decisions'] += 1
+        stats[ACTIONS[action]] += 1
         if last is not None and last[2] != goal:
-            self.stats['goal_changes'] += 1
+            stats['goal_changes'] += 1
         return goal if goal is not None else stock

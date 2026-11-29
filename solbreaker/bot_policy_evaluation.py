@@ -83,6 +83,14 @@ def evaluation_definitions(game, key, first, second, *, spec=None):
         scene.close()
 
 
+def _position_activity(director):
+    activity = {'position_policy': dict(director.position_policy_stats)}
+    opponent = getattr(director.position_orders, 'opponent_stats', None)
+    if opponent is not None:
+        activity['opponent_position_policy'] = dict(opponent)
+    return activity
+
+
 def run_match(game, resources, seed, minutes, policy=None, learned_team=0, configure=None, *,
               validate_mirror=True, per_slot=False, learned_slot=None, tempo_seat=None, difficulty='normal'):
     """One seeded symmetric encounter. Team zero selects the unmodified reference AI."""
@@ -226,7 +234,7 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
                     teams=rows, policy=dict(director.movement.stats) if director.movement else {},
                     target_policy=dict(getattr(director, 'target_policy_stats', {})),
                     opening_policy=dict(director.opening_policy_stats),
-                    position_policy=dict(director.position_policy_stats),
+                    **_position_activity(director),
                     first_shot_seconds={str(t):round(v, 6) for t, v in first_shot.items()},
                     first_damaging_hit_seconds={str(t):round(v, 6) for t, v in first_damage.items()},
                     setup_wall_seconds=round(start - setup_start, 6), step_wall_seconds=round(wall, 6),

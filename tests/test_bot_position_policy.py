@@ -105,6 +105,37 @@ class MinimapPolicyTests(unittest.TestCase):
         self.assertIs(runtime.order(b,N(route_bad_cells={}),12.,stock),stock)
         self.assertEqual(runtime.stats['stock'],1)
 
+    def test_two_models_swap_teams_and_keep_individual_decision_counts(self):
+        bots = [self.bot(200, 1, 0., 0.), self.bot(201, 2, 0., -10.)]
+        arena = N(started=10., battle_mode='encounter', base_capture=N(point=N(contains=lambda p:False)),
+                  terrain=N(height=lambda x,z:0.), vehicles={b.entity_id:b for b in bots})
+        nav = N(nearest=lambda p,**kwargs:p, point=lambda p:p)
+        director = N(arena=arena, navigation=nav)
+        flag = np.zeros(WIDTH)
+        flag[ACTIONS.index('circle')*(1+len(STATE))] = 2.
+        stock = Order('regroup', (40., 0., 40.), 2.)
+        for side in (1, 2):
+            orders = PositionOrders(director, PositionPolicy(flag), (side,), opponent_policy=self.zero)
+            orders.boards.update({1:self.board, 2:self.board})
+            for bot in bots:
+                chosen = orders.order(bot, N(route_bad_cells={}), 12., stock)
+                if bot.team == side:
+                    self.assertEqual(chosen.goal, (0., 0., 30.))
+                else:
+                    self.assertIs(chosen, stock)
+            self.assertEqual(orders.stats, dict(decisions=1, circle=1))
+            self.assertEqual(orders.opponent_stats, dict(decisions=1, stock=1))
+        with self.assertRaisesRegex(ValueError, 'one primary team'):
+            PositionOrders(director, self.zero, (1, 2), opponent_policy=self.zero)
+        for side in (1, 2):
+            orders = PositionOrders(director, None, (side,), opponent_policy=PositionPolicy(flag))
+            orders.boards.update({1:self.board, 2:self.board})
+            for bot in bots:
+                order = orders.order(bot, N(route_bad_cells={}), 12., stock)
+                self.assertEqual(order is stock, bot.team == side)
+            self.assertFalse(orders.stats)
+            self.assertEqual(orders.opponent_stats, dict(decisions=1, circle=1))
+
     def test_cli_reads_the_recovered_snapshot_and_publishes_matching_hashes(self):
         from solbreaker.train_bot_position import main
         with TemporaryDirectory() as root:

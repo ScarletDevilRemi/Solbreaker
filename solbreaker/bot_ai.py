@@ -410,9 +410,10 @@ class BotDirector:
             from .bot_position_policy import PositionPolicy
             self.set_position_policy(PositionPolicy.load(position_path))
 
-    def set_position_policy(self, policy, teams=(1, 2), *, entities=None):
+    def set_position_policy(self, policy, teams=(1, 2), *, entities=None, opponent_policy=None):
         from .bot_position_policy import PositionOrders
-        self.position_orders = PositionOrders(self, policy, teams, entities) if policy is not None else None
+        self.position_orders = (PositionOrders(self, policy, teams, entities, opponent_policy=opponent_policy)
+                                if policy is not None or opponent_policy is not None else None)
         self.position_policy_stats = self.position_orders.stats if self.position_orders is not None else {}
 
     def set_opening_policy(self, arm, teams=(1, 2), *, entities=None):

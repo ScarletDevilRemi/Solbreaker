@@ -19,8 +19,10 @@ def _encode(document):
 
 def _check_outputs(outputs, inputs):
     destinations = [p.resolve() for p in outputs]
-    if len(set(destinations)) != len(destinations) or set(destinations).intersection(
-            Path(p).resolve() for p in inputs if p is not None):
+    sources = {Path(p).expanduser().resolve() for p in inputs if p is not None}
+    if (len(set(destinations)) != len(destinations) or set(destinations) & sources
+            or any(dst.exists() and src.exists() and dst.samefile(src)
+                   for dst in destinations for src in sources)):
         raise ValueError('Model and report destinations must be distinct from the inputs')
     if any(p.is_symlink() or p.exists() and not p.is_file() for p in outputs):
         raise ValueError('Expected regular files for model and report destinations')
@@ -117,7 +119,7 @@ _MODEL_ENV = ('SOLBREAKER_BOT_POLICY', 'SOLBREAKER_TARGET_POLICY', 'SOLBREAKER_B
 
 
 @contextmanager
-def _model_snapshots(paths):
+def _model_snapshots(paths, *, names=_MODEL_NAMES):
     from .bot_training_output import stable_training_sources
     from .learned_bot import MAX_MODEL_BYTES
 
@@ -125,10 +127,13 @@ def _model_snapshots(paths):
     snapshots = []
     with tempfile.TemporaryDirectory(prefix='solbreaker-bot-models-') as temporary:
         with stable_training_sources(paths) as sources:
-            for name, path, limit in zip(_MODEL_NAMES, sources, (MAX_MODEL_BYTES, 8192, 4096, 4096, 65536), strict=True):
+            limits = dict(movement=MAX_MODEL_BYTES, opponent_choice=8192, gate=4096,
+                          opening=4096, position=65536, opponent_position=65536)
+            for name, path in zip(names, sources, strict=True):
                 if not path:
                     snapshots.append(None)
                     continue
+                limit = limits[name]
                 with Path(path).expanduser().open('rb') as source:
                     raw = source.read(limit + 1)
                 if len(raw) > limit:
@@ -169,7 +174,7 @@ def serve_policies(movement_path=None, target_path=None, gate_path=None, opening
 def _evaluate_map(job):
     from .bot_policy_evaluation import evaluate
     game, key, seeds, minutes, models, reference, difficulty = job
-    movement, target, gate, opening, position = models
+    movement, target, gate, opening, position, opponent_position = models
 
     def configure(director, team):
         if target:
@@ -178,8 +183,8 @@ def _evaluate_map(job):
             gate.attach(director, team)
         if opening:
             opening.attach(director, team)
-        if position:
-            position.attach(director, team)
+        if position is not None or opponent_position is not None:
+            director.set_position_policy(position, (team,), opponent_policy=opponent_position)
 
     def progress(row):
         print(f"Finished {row['map']}, seed {row['seed']}, learned team {row['learned_team']}", file=sys.stderr)
@@ -191,9 +196,12 @@ def _evaluate_map(job):
 def evaluate_models(args):
     from concurrent.futures import ProcessPoolExecutor
     from .bot_policy_evaluation import DEFAULT_MAPS, DEFAULT_SEEDS, summarize
+    from .bot_position_policy import PositionPolicy
     from .resource_source import resolve_resource_root
 
-    paths = (args.movement_policy, args.target_policy, args.movement_gate, args.opening_policy, args.position_policy)
+    opponent_path = getattr(args, 'opponent_position_policy', None)
+    paths = (args.movement_policy, args.target_policy, args.movement_gate,
+             args.opening_policy, args.position_policy, opponent_path)
     _check_outputs([args.output], paths)
     if not any(paths):
         raise ValueError('Select at least one bot policy to evaluate')
@@ -202,8 +210,10 @@ def evaluate_models(args):
         raise ValueError('Supply distinct evaluation maps and one to sixteen workers')
     # Pin the exact bytes once so the reported fingerprints match every worker,
     # including when a training job publishes new weights during evaluation.
-    with _model_snapshots(paths) as (snapshots, fingerprints):
-        models = _load_models(*snapshots)
+    with _model_snapshots(paths, names=(*_MODEL_NAMES, 'opponent_position')) as (snapshots, fingerprints):
+        *primary, opponent_snapshot = snapshots
+        opponent = PositionPolicy.load(opponent_snapshot) if opponent_snapshot else None
+        models = (*_load_models(*primary), opponent)
     game = resolve_resource_root(args.game)
     jobs = [(game, key, args.seeds or DEFAULT_SEEDS, args.minutes, models, i == 0, args.room_difficulty)
             for i, key in enumerate(maps)]
@@ -218,6 +228,9 @@ def evaluate_models(args):
     report = dict(protocol=dict(parts[0]['protocol'], maps=maps), models=fingerprints,
                   reference=parts[0]['reference'], matches=matches, summary=summarize(matches),
                   wall_seconds=round(time.perf_counter()-start, 6), concurrent_maps=workers)
+    if opponent_path:
+        report['protocol']['position_model_roles'] = dict(
+            learned='position' if args.position_policy else 'stock', baseline='opponent_position')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(args.output, _encode(report))
     return dict(output=str(args.output), summary=report['summary'])

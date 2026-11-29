@@ -49,7 +49,7 @@ def main(argv=None):
     opening.add_argument('--game', required=True, type=Path)
     opening.add_argument('--workers', type=int, default=1)
     opening.add_argument('--output-dir', required=True, type=Path)
-    evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches against the stock training AI')
+    evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches with side-swapped bot policies')
     evaluate.add_argument('--game', required=True, type=Path, help='installed game resources or Mac app')
     for command in (serve, multiplayer, evaluate):
         command.add_argument('--movement-policy', type=Path, help='local learned movement model for training bots')
@@ -57,6 +57,8 @@ def main(argv=None):
         command.add_argument('--target-policy', type=Path, help='local learned opponent-choice model for training bots')
         command.add_argument('--opening-policy', type=Path, help='simulator-selected opening patrol policy')
         command.add_argument('--position-policy', type=Path, help='learned minimap positioning model for training bots')
+    evaluate.add_argument('--opponent-position-policy', type=Path,
+                          help='use this local positioning model on the opposite team')
     evaluate.add_argument('--maps', nargs='+', metavar='MAP')
     evaluate.add_argument('--seeds', nargs='+', type=int, metavar='SEED')
     evaluate.add_argument('--minutes', type=int, default=7)

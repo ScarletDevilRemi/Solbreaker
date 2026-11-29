@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from solbreaker.bot_ai import BotDirector
 from solbreaker.bot_movement import BotMovement
-from solbreaker.bot_policy_evaluation import summarize
+from solbreaker.bot_policy_evaluation import _position_activity, summarize
 from solbreaker.learned_bot import MovementPrediction
 
 
@@ -95,6 +95,14 @@ class MovementIntegrationTests(unittest.TestCase):
 
 
 class PairedEvaluationTests(unittest.TestCase):
+    def test_custom_position_controller_publishes_its_own_counts(self):
+        director = SimpleNamespace(position_orders=SimpleNamespace(order=Mock()),
+                                   position_policy_stats={'decisions':7})
+        self.assertEqual(_position_activity(director), {'position_policy':{'decisions':7}})
+        director.position_orders.opponent_stats = {}
+        self.assertEqual(_position_activity(director), {'position_policy':{'decisions':7},
+                                                       'opponent_position_policy':{}})
+
     @staticmethod
     def match(side, winner, damage):
         return dict(map='one', seed=20, learned_team=side, winner=winner, seconds=240.,

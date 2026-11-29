@@ -237,6 +237,18 @@ try it in a local training room. The `serve`, `multiplayer-check` and
 `bot-evaluate` commands accept the same file through `--position-policy`.
 For a team comparison against harder opposition, add `--room-difficulty hard`
 to `bot-evaluate`. Both teams receive the same difficulty in both side assignments.
+To compare two local positioning models, pass both paths to the same command.
+Each map and seed runs twice, with the models swapping teams. In the JSON
+report, `learned` uses `--position-policy` and `baseline` uses
+`--opponent-position-policy`. The report records both model fingerprints
+and each model's decision counts per match. Additional movement, opening
+or target policies apply to the `learned` team.
+With `--opponent-position-policy` alone, the `learned` team uses stock positioning.
+
+```sh
+.venv/bin/python -m solbreaker bot-evaluate --game "$game" --position-policy "$models/position-policy.json" --opponent-position-policy ./second-fit/position-policy.json --maps rudniki --seeds 61001 --output "$models/position-comparison.json"
+```
+
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares
 12-second movement forecasts with continuing at the recorder's previous
