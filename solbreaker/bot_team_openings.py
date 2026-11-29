@@ -1,4 +1,5 @@
-"""Anonymous allied opening movement, grouped by the owner's original training replay."""
+"""Anonymous allied movement observed in the owner's original training replay."""
+from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -12,13 +13,14 @@ from .replay_inspector import POSITION_STRUCT, ReplayError
 OPENING_SECONDS = 45.
 
 
-def _opening(meta, data, roster, classes):
+def _opening(meta, data, roster, classes, *, full_match=False):
     match = _Match(meta)
     observed = {}
     tracks = {}
     restart = set()
+    tracers, flashes, ends = {}, defaultdict(list), {}
     for kind, now, body in iter_records(data):
-        if match.start is not None and now > match.start + OPENING_SECONDS:
+        if not full_match and match.start is not None and now > match.start + OPENING_SECONDS:
             break
         was_started = match.start is not None
         match.record(kind, now, body)
@@ -42,6 +44,22 @@ def _opening(meta, data, roster, classes):
                     raise ReplayError('Unknown installed class for a recorded ally')
                 tracks[entity] = dict(team=match.team, map=match.map, vehicle_class=public_class, start=[x, z],
                                       segments=[], context=[], evidence=dict(period_start=now, start_observed_at=seen))
+        if full_match and kind == 8 and match.in_battle and match.owner in match.active:
+            entity, index, size = struct.unpack_from('<III', body)
+            if entity in tracks and entity in match.active and index == 0 and size == 1:
+                flashes[entity].append(now)
+            elif entity == match.avatar and index == 29 and size == 37:
+                actor, shot = struct.unpack_from('<II', body, 12)
+                # Retain other shooters here only to detect ambiguous shot IDs.
+                # They never supply a track or a feature.
+                seen = (actor, now)
+                if shot not in tracers:
+                    tracers[shot] = seen
+                elif tracers[shot] != seen:
+                    tracers[shot] = None
+            elif entity == match.avatar and index == 20 and size == 16:
+                shot, = struct.unpack_from('<I', body, 12)
+                ends.setdefault(shot, now)
         if kind != 10:
             continue
         entity, _, _, x, _, z, *_ = POSITION_STRUCT.unpack(body)
@@ -56,12 +74,30 @@ def _opening(meta, data, roster, classes):
                 restart.discard(entity)
         observed[entity] = (now, x, z)
     # Neither game entity IDs nor nominal/guessed spawn slots leave this reader.
+    if full_match:
+        match.validate_complete()
+        # A multi-projectile burst may emit several tracers for one visible
+        # firing effect. Count the earliest confirmed tracer for that effect.
+        by_effect = defaultdict(dict)
+        for shot, source in tracers.items():
+            if source is None:
+                continue
+            actor, t = source
+            if actor not in tracks or ends.get(shot, -1) < t:
+                continue
+            if not any(seg[0][0] <= t <= seg[-1][0] for seg in tracks[actor]['segments']):
+                continue
+            effect = min(flashes[actor], key=lambda at: abs(t - at), default=None)
+            if effect is not None and abs(t - effect) <= .2:
+                by_effect[actor][effect] = min(t, by_effect[actor].get(effect, t))
+        for actor, track in tracks.items():
+            track['shots'] = sorted(by_effect[actor].values())
     result = [track for track in tracks.values() if track['segments']]
     return sorted(result, key=lambda track: (*track['start'], track['vehicle_class']))
 
 
-def extract_ally_openings(paths, training_groups, game):
-    """Read friendly opening samples from the specified complete training groups only.
+def extract_ally_openings(paths, training_groups, game, *, full_match=False):
+    """Read friendly movement from the original recorder's live observation.
 
     Preserve the outer match ID when splitting or assigning sample weights. Each
     context row is reconstructed from the original observer's friendly stream.
@@ -84,10 +120,11 @@ def extract_ally_openings(paths, training_groups, game):
         if group in matches or arena in arenas:
             raise ValueError('Duplicate training match')
         arenas.add(arena)
-        allies = _opening(meta, data, replay_vehicles(path), classes)
+        allies = _opening(meta, data, replay_vehicles(path), classes, full_match=full_match)
         if not allies:
             raise ReplayError('No verified living allied opening trajectories in a training group')
         matches[group] = {'id': group, 'allies': allies}
     if matches.keys() != wanted:
         raise ValueError('Missing requested training group')
-    return {'schema': 1, 'opening_seconds': OPENING_SECONDS, 'matches': [matches[g] for g in sorted(matches)]}
+    return {'schema': 1, **({'scope': 'recorded-live-allies'} if full_match else {'opening_seconds': OPENING_SECONDS}),
+            'matches': [matches[g] for g in sorted(matches)]}

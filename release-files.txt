@@ -344,6 +344,7 @@ solbreaker/bootstrap.py
 solbreaker/bot_ai.py
 solbreaker/bot_contacts.py
 solbreaker/bot_demonstrations.py
+solbreaker/bot_engagement_tempo.py
 solbreaker/bot_gate.py
 solbreaker/bot_gate_training.py
 solbreaker/bot_macro.py
@@ -353,8 +354,11 @@ solbreaker/bot_opening.py
 solbreaker/bot_opening_training.py
 solbreaker/bot_orders.py
 solbreaker/bot_policy_evaluation.py
+solbreaker/bot_position_policy.py
 solbreaker/bot_reference.py
 solbreaker/bot_replay_evaluation.py
+solbreaker/bot_replay_loadouts.py
+solbreaker/bot_replay_spawns.py
 solbreaker/bot_roster.py
 solbreaker/bot_target_policy.py
 solbreaker/bot_team_openings.py
@@ -545,6 +549,7 @@ solbreaker/track_drive.py
 solbreaker/track_fall_damage.py
 solbreaker/train_bot.py
 solbreaker/train_bot_macro.py
+solbreaker/train_bot_position.py
 solbreaker/train_bot_target.py
 solbreaker/training_config.py
 solbreaker/updates.py
@@ -568,6 +573,8 @@ tests/test_bot_macro.py
 tests/test_bot_opening.py
 tests/test_bot_reference.py
 tests/test_bot_replay_evaluation.py
+tests/test_bot_replay_loadouts.py
+tests/test_bot_replay_spawns.py
 tests/test_bot_target_policy.py
 tests/test_bot_team_openings.py
 tests/test_bot_training_cli.py
@@ -576,7 +583,9 @@ tests/test_camouflage.py
 tests/test_bot_combat.py
 tests/test_bot_contacts.py
 tests/test_bot_demonstrations.py
+tests/test_bot_engagement_tempo.py
 tests/test_bot_policy_evaluation.py
+tests/test_bot_position_policy.py
 tests/test_captures.py
 tests/test_client_repairs.py
 tests/test_client_x11_input.py

@@ -22,6 +22,8 @@ class ScorecardTests(unittest.TestCase):
         for i in range(14):
             tank = 75 + i
             record = pb_int(101, tank) + pb_int(102, 1 + i // 7) + pb_int(103, tank * 2)
+            if i in (0, 1, 2):
+                record += pb_int(8, 199 if i == 2 else 99)
             payload += pb_blob(301, pb_int(1, i + 1) + pb_blob(2, record))
         raw = b'\x80\x02\x8a\x02' + struct.pack('<h', arena) + b'T' + struct.pack('<I', len(payload)) + payload + end
         with zipfile.ZipFile(path, 'w') as archive:
@@ -34,6 +36,7 @@ class ScorecardTests(unittest.TestCase):
             self.capture(path)
             info = reference_roster(path)
             self.assertEqual(info['owner_slot'], [1, 0])
+            self.assertEqual(info['owner_context'], dict(team_damage=397, damage_rank=2, team_damage_share=99/397))
             self.assertEqual(replay_vehicles(path), {i+1: (1+i//7, (75+i)*2) for i in range(14)})
             self.assertEqual(info['teams'][2], list(range(164, 178, 2)))
             self.assertEqual(summarize([path]), dict(matches=1, won=1, draw=0, survived=1,
@@ -44,10 +47,10 @@ class ScorecardTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'test.wotbreplay'
             self.capture(path)
-            meta, stats, participants = _read_result(path)
+            meta, stats, participants, damage = _read_result(path)
             for update in ((1, 80, 1, 4), (0, 80, 1, 4), (2, 80, 0, 4), (2, 80, 1, 0x10000)):
                 malformed = [participants[0], update, *participants[2:]]
-                with patch('solbreaker.bot_reference._read_result', return_value=(meta, stats, malformed)):
+                with patch('solbreaker.bot_reference._read_result', return_value=(meta, stats, malformed, damage)):
                     for read in (replay_vehicles, reference_roster):
                         with self.subTest(update=update, read=read), self.assertRaises(ValueError):
                             read(path)

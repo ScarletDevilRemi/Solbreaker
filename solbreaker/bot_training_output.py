@@ -13,7 +13,8 @@ from .map_cache import _try_lock
 
 TRAINING_OUTPUTS = frozenset(('movement-policy.json', 'target-policy.json', 'human-reference.json',
                               'target-training-report.json', 'training-report.json',
-                              'trajectories.json', 'ally-openings.json'))
+                              'trajectories.json', 'ally-openings.json', 'team-activity.json',
+                              'position-policy.json', 'position-training.json'))
 _LOCK = '.solbreaker-bot-training.lock'
 _JOURNAL = '.solbreaker-bot-training.transaction'
 _STAGE = '.solbreaker-bot-stage-'

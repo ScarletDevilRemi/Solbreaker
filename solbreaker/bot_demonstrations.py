@@ -47,7 +47,7 @@ def _blob(data, offset):
     return data[offset:offset + size], offset + size
 
 
-def _vehicle_info(payload):
+def _vehicle_info(payload, *, full_descriptor=False):
     _check(len(payload) >= 6, 'Truncated entity creation')
     entity, kind = struct.unpack_from('<IH', payload)
     if kind != 2:
@@ -66,7 +66,8 @@ def _vehicle_info(payload):
     _check(offset + 5 <= len(props) and props[offset] in (1, 2), 'Unknown vehicle team')
     _check(props[4] in (0, 1), 'Unknown vehicle activity flag')
     alive = bool(props[4]) and struct.unpack_from('<h', props, 9)[0] > 0
-    return entity, name, props[offset], alive, struct.unpack_from('<H', descriptor)[0]
+    model = descriptor if full_descriptor else struct.unpack_from('<H', descriptor)[0]
+    return entity, name, props[offset], alive, model
 
 
 def _vehicle(payload):
@@ -246,10 +247,13 @@ class _Match:
         if _append_pose(self.segments, self.context, self.allies, now, x, z, self.new_segment):
             self.new_segment = False
 
-    def result(self, digest):
+    def validate_complete(self):
         _check(self.owner_confirmed and self.periods == [1, 2, 3, 4], 'Incomplete Encounter owner or period sequence')
         _check(self.segments and all(list(self.teams.values()).count(team) == 7 for team in (1, 2)),
                'Incomplete Encounter movement or vehicle teams')
+
+    def result(self, digest):
+        self.validate_complete()
         # Allow one effect for a multi-projectile group. A tracer needs both
         # independent observations before it earns an exported shot timestamp.
         shots = sorted(t for shot, t in self.tracers.items() if shot in self.impacts and

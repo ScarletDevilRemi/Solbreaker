@@ -135,6 +135,7 @@ class Settings:
     map_lighting: str = 'original'
     movement_policy: str = ''
     opening_policy: str = ''
+    position_policy: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -245,7 +246,8 @@ def macos_client_status(game, client, connection):
 def _bot_model_args(settings, *, powershell=False):
     args = []
     for path, flag, parameter in ((settings.movement_policy, '--movement-policy', '-MovementPolicy'),
-                                  (settings.opening_policy, '--opening-policy', '-OpeningPolicy')):
+                                  (settings.opening_policy, '--opening-policy', '-OpeningPolicy'),
+                                  (settings.position_policy, '--position-policy', '-PositionPolicy')):
         if path:
             args += [parameter if powershell else flag, str(Path(path).expanduser().absolute())]
     return args
@@ -491,7 +493,7 @@ class Manager:
         if self.busy and settings != replace(self.settings, gui_theme=settings.gui_theme):
             raise ValueError('Дождись завершения текущей операции')
         server_fields = ('state', 'host', 'http_port', 'login_port', 'distribution', 'sandbox',
-                         'movement_policy', 'opening_policy')
+                         'movement_policy', 'opening_policy', 'position_policy')
         if (self.server is not None and self.server.running
                 and any(getattr(settings, key) != getattr(self.settings, key) for key in server_fields)):
             raise ValueError('Останови локальный сервер перед изменением его путей и адресов')

@@ -1,6 +1,7 @@
 """Paired, side-swapped movement-policy matches in the normal headless game arena."""
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 import math
 from pathlib import Path
@@ -50,7 +51,22 @@ def _load_team(game, roster, *, exact_models):
 def evaluation_map(game, key, roster, *, opponents=None, exact_models=False):
     first = _load_team(game, roster, exact_models=exact_models)
     second = _load_team(game, opponents, exact_models=exact_models) if opponents is not None else first
-    spec = load_map_spec(game, key)
+    with evaluation_definitions(game, key, first, second) as resources:
+        yield resources
+
+
+@dataclass(frozen=True)
+class EquippedMatch:
+    resources: tuple
+    # Only independently verified starting racks, keyed by simulator team/slot.
+    ammunition: dict
+    spawn_evidence: dict | None = None
+
+
+@contextmanager
+def evaluation_definitions(game, key, first, second, *, spec=None):
+    if spec is None:
+        spec = load_map_spec(game, key)
     terrain = MapTerrain(game, spec)
     for team, spawns in zip((first, second), spec.team_spawns, strict=True):
         if not 1 <= len(team) <= min(7, len(spawns)):
@@ -67,10 +83,18 @@ def evaluation_map(game, key, roster, *, opponents=None, exact_models=False):
 
 
 def run_match(game, resources, seed, minutes, policy=None, learned_team=0, configure=None, *,
-              validate_mirror=True, per_slot=False, learned_slot=None):
+              validate_mirror=True, per_slot=False, learned_slot=None, tempo_seat=None, difficulty='normal'):
     """One seeded symmetric encounter. Team zero selects the unmodified reference AI."""
     if learned_team not in (0, 1, 2) or not 1 <= minutes <= 60:
         raise ValueError('Select a valid policy team and a finite room duration')
+    if tempo_seat is not None and not per_slot:
+        raise ValueError('Seat timing requires per-slot evaluation')
+    if difficulty not in ('normal', 'hard'):
+        raise ValueError('Unknown room difficulty')
+    racks = {}
+    if isinstance(resources, EquippedMatch):
+        racks = resources.ammunition
+        resources = resources.resources
     spec, terrain, scene, bots = resources
     identity = sha256(f'solbreaker-bot-evaluation/{spec.key}/{seed}'.encode()).hexdigest()[:32]
     setup_start = time.perf_counter()
@@ -80,11 +104,22 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
                   room_mode='encounter', room_settings=RoomBattleSettings(minutes=minutes), incremental=True,
                   use_local_bot_policy=False)
     try:
+        if racks:
+            by_seat = {seat: arena.vehicles[eid] for eid, seat in arena.spawn_slots.items()}
+            for seat, (pairs, selected) in racks.items():
+                tank = by_seat[seat]
+                tank.loadout_shells = pairs
+                arena._configure_ammunition(tank)
+                if tank.shell_id != selected:
+                    raise ValueError('Recorded first shell differs from the configured arena loadout')
         # The room requires a host to start. Enrol its tank in exactly the same
         # director, navigation and combat pipeline as the other map slots.
         host = arena.vehicle_for(1)
         arena.training_bots[host.entity_id] = TrainingBot(host.entity_id, 'normal',
                                                          vehicle_class=vehicle_class(game, host.definition))
+        if difficulty != 'normal':
+            for controller in arena.training_bots.values():
+                controller.set_difficulty(difficulty)
         director = arena.bot_director = BotDirector(arena, use_local_policy=False)
         selected_entities = None
         if learned_slot is not None:
@@ -97,6 +132,13 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
             configure(director, learned_team)
         while not arena.advance_build():
             pass
+        for seat, (pairs, selected) in racks.items():
+            # The incremental world builder initializes every net vehicle a
+            # second time. Verify what the controller enters the live arena with.
+            tank = by_seat[seat]
+            expected = dict(zip(pairs[::2], pairs[1::2], strict=True))
+            if tank.ammo_by_shell != expected or tank.shell_id != selected:
+                raise RuntimeError('Arena initialization changed recorded ammunition')
         arena.ready(1, clock)
         if not arena.started or arena.step_count:
             raise RuntimeError('Headless room failed to start at the first simulation boundary')
@@ -115,11 +157,17 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
         peaks = [0., 0.]
         occupation_ticks = Counter()
         first_shot, first_damage = {}, {}
+        tempo = None
+        if tempo_seat is not None:
+            from .bot_engagement_tempo import SeatTempo
+            tempo = SeatTempo(arena, tempo_seat, clock)
         intervals = round(arena.battle_seconds / arena.STEP)
         for tick in range(1, intervals + 2):
             arena.step(clock + tick * arena.STEP)
             if tick != arena.step_count:
                 raise RuntimeError(f'Fixed game tick {tick} was skipped')
+            if tempo is not None:
+                tempo.tick(clock + tick * arena.STEP)
             capture = arena.base_capture
             for team in set(capture.members.values()):
                 occupation_ticks[team] += 1
@@ -128,6 +176,8 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
             for event in arena.drain_events():
                 if event.kind == 'shot':
                     first_shot.setdefault(arena.vehicles[event.actor].team, event.data['at'] - clock)
+                    if tempo is not None:
+                        tempo.record_shot(event.actor, event.data['at'])
                 elif event.kind in ('impact', 'splash') and event.data['applied_damage'] > 0:
                     first_damage.setdefault(arena.vehicles[event.actor].team, event.data['at'] - clock)
             if arena.finished_at:
@@ -163,11 +213,13 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
                     teams=rows, policy=dict(director.movement.stats) if director.movement else {},
                     target_policy=dict(getattr(director, 'target_policy_stats', {})),
                     opening_policy=dict(director.opening_policy_stats),
+                    position_policy=dict(director.position_policy_stats),
                     first_shot_seconds={str(t):round(v, 6) for t, v in first_shot.items()},
                     first_damaging_hit_seconds={str(t):round(v, 6) for t, v in first_damage.items()},
                     setup_wall_seconds=round(start - setup_start, 6), step_wall_seconds=round(wall, 6),
                     simulation_speed=round(seconds/wall, 3), physics=stats['ground_physics'],
-                    native_ground_steps=stats['native_physics_steps'], **({'slots': slots} if per_slot else {}))
+                    native_ground_steps=stats['native_physics_steps'], **({'slots': slots} if per_slot else {}),
+                    **({'seat_tempo': tempo.result(arena.finished_at)} if tempo is not None else {}))
     finally:
         arena.close()
 
@@ -210,7 +262,7 @@ def summarize(matches):
 
 
 def evaluate(game, policy, *, maps=DEFAULT_MAPS, seeds=DEFAULT_SEEDS, minutes=7,
-             roster=DEFAULT_ROSTER, configure=None, progress=None, check_reference=True):
+             roster=DEFAULT_ROSTER, configure=None, progress=None, check_reference=True, difficulty='normal'):
     """Use identical seeded game conditions for each pair, assigning the model to either side."""
     game = Path(game)
     maps, seeds, roster = tuple(maps), tuple(seeds), tuple(roster)
@@ -226,18 +278,18 @@ def evaluate(game, policy, *, maps=DEFAULT_MAPS, seeds=DEFAULT_SEEDS, minutes=7,
     for key in maps:
         with evaluation_map(game, key, roster) as resources:
             if check_reference and reference is None:
-                controls = [run_match(game, resources, seeds[0], minutes) for _ in range(2)]
+                controls = [run_match(game, resources, seeds[0], minutes, difficulty=difficulty) for _ in range(2)]
                 signals = ('winner', 'finish_reason', 'seconds', 'ticks', 'teams')
                 if any(controls[0][field] != controls[1][field] for field in signals):
                     raise RuntimeError('Seeded baseline control matches yielded different game results')
                 reference = controls[0]
             for seed in seeds:
                 for side in (1, 2):
-                    row = run_match(game, resources, seed, minutes, policy, side, configure)
+                    row = run_match(game, resources, seed, minutes, policy, side, configure, difficulty=difficulty)
                     matches.append(row)
                     if progress is not None:
                         progress(row)
     return dict(protocol=dict(mode='encounter', maps=maps, seeds=seeds, minutes=minutes, roster=roster,
-                              team_size=len(roster), difficulty='normal', fixed_step=Arena.STEP),
+                              team_size=len(roster), difficulty=difficulty, fixed_step=Arena.STEP),
                 reference=reference, matches=matches, summary=summarize(matches),
                 wall_seconds=round(time.perf_counter()-before, 6))

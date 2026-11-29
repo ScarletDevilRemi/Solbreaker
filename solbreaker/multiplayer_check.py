@@ -154,6 +154,8 @@ async def check_room(lobby, players):
         details['opponent_choice'] = dict(director.target_policy_stats)
     if director.opening_choices is not None:
         details['opening_policy'] = dict(director.opening_policy_stats)
+    if director.position_orders is not None:
+        details['position_policy'] = dict(director.position_policy_stats)
     return details
 
 

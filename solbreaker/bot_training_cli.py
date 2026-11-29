@@ -26,7 +26,7 @@ def _check_outputs(outputs, inputs):
         raise ValueError('Expected regular files for model and report destinations')
 
 
-def train_from_replays(manifest, game, output, *, save_demonstrations=False):
+def train_from_replays(manifest, game, output, *, save_demonstrations=False, save_team_activity=False):
     from .bot_demonstrations import extract
     from .bot_reference import summarize
     from .management import default_game
@@ -48,10 +48,12 @@ def train_from_replays(manifest, game, output, *, save_demonstrations=False):
              'target-training-report.json', 'training-report.json')
     if save_demonstrations:
         names += ('trajectories.json', 'ally-openings.json')
+    if save_team_activity:
+        names += ('team-activity.json',)
     _check_outputs([output / name for name in names], [manifest, *paths])
     selection = game or default_game()
     resources = resolve_resource_root(selection) if selection else None
-    if save_demonstrations and resources is None:
+    if (save_demonstrations or save_team_activity) and resources is None:
         raise ValueError('Select installed game resources to resolve recorded teammate vehicle classes')
     try:
         captures = extract(paths)
@@ -64,9 +66,12 @@ def train_from_replays(manifest, game, output, *, save_demonstrations=False):
             total.update(counts)
         target, target_report = experiment(groups, report['split'], dict(total))
         reference = summarize(paths)
-        if save_demonstrations:
+        if save_demonstrations or save_team_activity:
             from .bot_team_openings import extract_ally_openings
+        if save_demonstrations:
             allies = extract_ally_openings(paths, report['split']['train'], resources)
+        if save_team_activity:
+            activity = extract_ally_openings(paths, report['split']['train'], resources, full_match=True)
     except (ReplayError, zipfile.BadZipFile, KeyError, TypeError) as exc:
         raise ValueError(f'Could not validate the selected native replays: {exc}') from exc
 
@@ -76,14 +81,16 @@ def train_from_replays(manifest, game, output, *, save_demonstrations=False):
     payloads = (movement_data, target_data, _encode(reference), _encode(target_report), _encode(report))
     if save_demonstrations:
         payloads += (_encode(captures), _encode(allies))
+    if save_team_activity:
+        payloads += (_encode(activity),)
     from .bot_training_output import publish_training
     publish_training(output, dict(zip(names, payloads, strict=True)))
     return dict(matches=len(matches), output_dir=str(output), test=report['test'],
                 opponent_choice=target_report.get('reason'), human_reference=reference)
 
 
-def _load_models(movement_path, target_path, gate_path, opening_path=None):
-    movement = target = gate = opening = None
+def _load_models(movement_path, target_path, gate_path, opening_path=None, position_path=None):
+    movement = target = gate = opening = position = None
     if movement_path:
         from .learned_bot import MovementPolicy
         movement = MovementPolicy.load(movement_path)
@@ -98,12 +105,15 @@ def _load_models(movement_path, target_path, gate_path, opening_path=None):
     if opening_path:
         from .bot_opening import OpeningPolicy
         opening = OpeningPolicy.load(opening_path)
-    return movement, target, gate, opening
+    if position_path:
+        from .bot_position_policy import PositionPolicy
+        position = PositionPolicy.load(position_path)
+    return movement, target, gate, opening, position
 
 
-_MODEL_NAMES = ('movement', 'opponent_choice', 'gate', 'opening')
+_MODEL_NAMES = ('movement', 'opponent_choice', 'gate', 'opening', 'position')
 _MODEL_ENV = ('SOLBREAKER_BOT_POLICY', 'SOLBREAKER_TARGET_POLICY', 'SOLBREAKER_BOT_GATE',
-              'SOLBREAKER_OPENING_POLICY')
+              'SOLBREAKER_OPENING_POLICY', 'SOLBREAKER_POSITION_POLICY')
 
 
 @contextmanager
@@ -115,7 +125,7 @@ def _model_snapshots(paths):
     snapshots = []
     with tempfile.TemporaryDirectory(prefix='solbreaker-bot-models-') as temporary:
         with stable_training_sources(paths) as sources:
-            for name, path, limit in zip(_MODEL_NAMES, sources, (MAX_MODEL_BYTES, 8192, 4096, 4096), strict=True):
+            for name, path, limit in zip(_MODEL_NAMES, sources, (MAX_MODEL_BYTES, 8192, 4096, 4096, 65536), strict=True):
                 if not path:
                     snapshots.append(None)
                     continue
@@ -131,9 +141,9 @@ def _model_snapshots(paths):
 
 
 @contextmanager
-def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None):
+def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None, position_path=None):
     previous = [os.environ.get(key) for key in _MODEL_ENV]
-    options = (movement_path, target_path, gate_path, opening_path)
+    options = (movement_path, target_path, gate_path, opening_path, position_path)
     paths = tuple(path if path is not None else inherited for path, inherited in zip(options, previous))
     if not any(paths):
         yield
@@ -158,8 +168,8 @@ def serve_policies(movement_path=None, target_path=None, gate_path=None, opening
 
 def _evaluate_map(job):
     from .bot_policy_evaluation import evaluate
-    game, key, seeds, minutes, models, reference = job
-    movement, target, gate, opening = models
+    game, key, seeds, minutes, models, reference, difficulty = job
+    movement, target, gate, opening, position = models
 
     def configure(director, team):
         if target:
@@ -168,12 +178,14 @@ def _evaluate_map(job):
             gate.attach(director, team)
         if opening:
             opening.attach(director, team)
+        if position:
+            position.attach(director, team)
 
     def progress(row):
         print(f"Finished {row['map']}, seed {row['seed']}, learned team {row['learned_team']}", file=sys.stderr)
 
     return evaluate(game, movement, configure=configure, maps=(key,), seeds=seeds, minutes=minutes,
-                    progress=progress, check_reference=reference)
+                    progress=progress, check_reference=reference, difficulty=difficulty)
 
 
 def evaluate_models(args):
@@ -181,10 +193,10 @@ def evaluate_models(args):
     from .bot_policy_evaluation import DEFAULT_MAPS, DEFAULT_SEEDS, summarize
     from .resource_source import resolve_resource_root
 
-    paths = (args.movement_policy, args.target_policy, args.movement_gate, args.opening_policy)
+    paths = (args.movement_policy, args.target_policy, args.movement_gate, args.opening_policy, args.position_policy)
     _check_outputs([args.output], paths)
     if not any(paths):
-        raise ValueError('Select a movement, opponent-choice or opening model to evaluate')
+        raise ValueError('Select at least one bot policy to evaluate')
     maps = tuple(args.maps or DEFAULT_MAPS)
     if len(set(maps)) != len(maps) or not 1 <= args.workers <= 16:
         raise ValueError('Supply distinct evaluation maps and one to sixteen workers')
@@ -193,7 +205,7 @@ def evaluate_models(args):
     with _model_snapshots(paths) as (snapshots, fingerprints):
         models = _load_models(*snapshots)
     game = resolve_resource_root(args.game)
-    jobs = [(game, key, args.seeds or DEFAULT_SEEDS, args.minutes, models, i == 0)
+    jobs = [(game, key, args.seeds or DEFAULT_SEEDS, args.minutes, models, i == 0, args.room_difficulty)
             for i, key in enumerate(maps)]
     start = time.perf_counter()
     workers = min(args.workers, len(maps))

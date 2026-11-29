@@ -397,12 +397,23 @@ class BotDirector:
                           combat_blocked=0,combat_corridor_checks=0,
                           firing_repositions=0,finisher_switches=0)
 
+        self.position_orders = None
+        self.position_policy_stats = {}
         self.opening_choices = None
         self.opening_policy_stats = {}
         opening_path = os.getenv('SOLBREAKER_OPENING_POLICY') if load_local else None
         if opening_path:
             from .bot_opening import OpeningPolicy
             self.set_opening_policy(OpeningPolicy.load(opening_path).arm)
+        position_path = os.getenv('SOLBREAKER_POSITION_POLICY') if load_local else None
+        if position_path:
+            from .bot_position_policy import PositionPolicy
+            self.set_position_policy(PositionPolicy.load(position_path))
+
+    def set_position_policy(self, policy, teams=(1, 2), *, entities=None):
+        from .bot_position_policy import PositionOrders
+        self.position_orders = PositionOrders(self, policy, teams, entities) if policy is not None else None
+        self.position_policy_stats = self.position_orders.stats if self.position_orders is not None else {}
 
     def set_opening_policy(self, arm, teams=(1, 2), *, entities=None):
         from .bot_opening import OpeningChoices
@@ -1357,6 +1368,8 @@ class BotDirector:
                 self.orders.abandon(bot,now)
                 nav.cancel(bot.entity_id)
                 order=self.orders.select(bot,ai,now,chosen)
+        if not seen and self.position_orders is not None:
+            order = self.position_orders.order(bot, ai, now, order)
         kind='combat' if seen else order.kind if order is not None else 'patrol'
         if kind!=ai.order_kind:
             ai.approach_ground=None;ai.next_approach_check=0.

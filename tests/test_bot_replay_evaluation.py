@@ -25,9 +25,10 @@ class MatchedReplayTests(unittest.TestCase):
 
     def test_pair_compares_only_original_seat_and_aggregates_without_private_labels(self):
         reference = dict(map='example', teams={1: list(range(7)), 2: list(range(7, 14))},
-                         owner_slot=[2, 3], owner_stats=dict.fromkeys(evaluation.COUNTERS, 1))
+                         owner_slot=[2, 3], owner_stats=dict.fromkeys(evaluation.COUNTERS, 1),
+                         owner_context=dict(team_damage=7, damage_rank=1, team_damage_share=1/7))
         targets = {i: SimpleNamespace(nation='game', model=f'v{i}', installed=True) for i in range(14)}
-        slots = {'2': [dict(nation='game', vehicle=f'v{i}', survived=True, shots=3, hits=2,
+        slots = {'2': [dict(nation='game', vehicle=f'v{i}', survived=True, shots=3, direct_hits=3, hits=2,
                             piercings=1, damage=100+i, kills=0) for i in range(7, 14)]}
         opening = Mock()
         with (patch.object(evaluation, 'catalog', return_value=targets),
@@ -41,16 +42,19 @@ class MatchedReplayTests(unittest.TestCase):
         self.assertEqual(learned.args[5], 2)
         self.assertEqual(learned.kwargs['learned_slot'], 3)
         self.assertNotIn('learned_slot', stock.kwargs)
-        director = SimpleNamespace(movement=SimpleNamespace(entities=frozenset([42])))
+        director = SimpleNamespace(arena=SimpleNamespace(spawn_slots={42: (2, 3), 17: (1, 3)}))
         learned.kwargs['configure'](director, 2)
         opening.attach.assert_called_once_with(director, 2, entities=frozenset([42]))
-        director.movement.entities = None
+        director.arena.spawn_slots = {}
         with self.assertRaisesRegex(ValueError, 'one recorder seat'):
             learned.kwargs['configure'](director, 2)
         self.assertEqual(row['learned']['damage'], 110)
+        self.assertEqual((row['learned']['hits'], row['learned']['damaging_hits']), (3, 2))
+        self.assertEqual(row['team_context']['learned']['damage_rank'], 4)
         summary = evaluation.aggregate([row, dict(row, partition='train')])
         self.assertEqual(summary['test']['fresh_simulations'], 2)
         self.assertEqual(summary['all']['matches'], 2)
+        self.assertEqual(summary['all']['stock']['damaging_hits'], 4)
         self.assertNotIn('private-hash', str(summary))
         self.assertNotIn('example', str(summary))
 
@@ -76,3 +80,24 @@ class MatchedReplayTests(unittest.TestCase):
     def test_reject_substituted_tank(self):
         with self.assertRaisesRegex(RuntimeError, 'different vehicle'):
             evaluation._slot_stats({'slots': {'1': [dict(nation='game', vehicle='wrong')]}}, 1, 0, ('game', 'wanted'))
+
+    def test_position_provenance_binds_model_and_replay_partition(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            split = {'train': ['example'], 'tune': [], 'test': []}
+            report, model, evidence = (root / k for k in ('split.json', 'position.json', 'fit.json'))
+            report.write_text(json.dumps({'split': split}))
+            model.write_bytes(b'example model')
+            digest = sha256(model.read_bytes()).hexdigest()
+            evidence.write_text(json.dumps(dict(model_sha256=digest, input_sha256={
+                'split_report': sha256(report.read_bytes()).hexdigest()})))
+            with patch('solbreaker.bot_position_policy.PositionPolicy.from_bytes', return_value='frozen'):
+                self.assertEqual(evaluation._position_input(model, evidence, report, split),
+                                 ('frozen', digest, sha256(evidence.read_bytes()).hexdigest()))
+                self.assertEqual(evaluation._position_input(model, None, report, split), ('frozen', digest, None))
+                for source in (model, report):
+                    original = source.read_bytes()
+                    source.write_bytes(original + b' ')
+                    with self.assertRaisesRegex(ValueError, 'provenance'):
+                        evaluation._position_input(model, evidence, report, split)
+                    source.write_bytes(original)

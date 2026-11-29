@@ -74,11 +74,16 @@ def _decode_result(path):
         raw = archive.read(_member(archive, 'battle_results.dat', 4 << 20))
     header = {}
     vehicles = []
+    public_damage = {}
     for key, value in _fields(_result_payload(raw, int(meta['arenaUniqueId']))):
         if key == 301:
             row = dict(_fields(value))
-            participant = {k: v for k, v in _fields(row[2]) if k in (101, 102, 103)}
+            participant = {k: v for k, v in _fields(row[2]) if k in (8, 101, 102, 103)}
             vehicles.append((row[1], participant[101], participant[102], participant[103]))
+            amount = participant.get(8, 0)
+            if type(amount) is not int:
+                raise ValueError('Invalid participant damage counter')
+            public_damage[row[1]] = amount
         elif key in (1, 3, 8):
             header[key] = value
     if not isinstance(header[1], int) or header[1] & 65535 != meta['mapId']:
@@ -96,7 +101,7 @@ def _decode_result(path):
     stats = dict(won=winner == owner[102], draw=winner == 0, survived=0 < hp < 2**31,
                  shots=owner.get(4, 0), hits=owner.get(5, 0), penetrations=owner.get(7, 0),
                  damage=owner.get(8, 0), kills=owner.get(18, 0))
-    return meta, stats, vehicles
+    return meta, stats, vehicles, public_damage
 
 
 def _read_result(path):
@@ -111,8 +116,15 @@ def read_scorecard(path):
     return _read_result(path)[1]
 
 
+def damage_context(damage, scores):
+    """Compare one seat to the six players on its team; ties share a rank."""
+    total = sum(scores)
+    return dict(team_damage=total, damage_rank=1 + sum(v > damage for v in scores),
+                team_damage_share=damage / total if total else None)
+
+
 def _validated_roster(path):
-    meta, stats, vehicles = _read_result(path)
+    meta, stats, vehicles, public_damage = _read_result(path)
     teams = {1: [], 2: []}
     owner = None
     public = {}
@@ -123,15 +135,19 @@ def _validated_roster(path):
         if entity in public:
             raise ValueError('Duplicate replay participant')
         public[entity] = (team, tank)
-    for _, account, team, tank in sorted(vehicles):
+    for entity, account, team, tank in sorted(vehicles):
         if account == int(meta['dbid']):
             if owner is not None or tank != meta['vehicleCompDescriptor']:
                 raise ValueError('Ambiguous recorder in replay roster')
             owner = [team, len(teams[team])]
+            if public_damage[entity] != stats['damage']:
+                raise ValueError('Recorder damage differs between personal and public scorecards')
         teams[team].append(tank)
     if owner is None or len(teams[1]) != 7 or len(teams[2]) != 7:
         raise ValueError('Expected a 7v7 roster containing the recorder')
-    return public, dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats)
+    scores = [public_damage[e] for e, _, team, _ in vehicles if team == owner[0]]
+    return public, dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats,
+                        owner_context=damage_context(stats['damage'], scores))
 
 
 def replay_vehicles(path):

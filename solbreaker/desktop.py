@@ -1240,7 +1240,8 @@ class Window(QMainWindow):
         column.addWidget(self.sandbox)
         policy_form = QFormLayout()
         self.bot_model_rows = []
-        for key, title in (('movement_policy', 'Модель движения ботов'), ('opening_policy', 'Модель начала боя')):
+        for key, title in (('movement_policy', 'Модель движения ботов'), ('opening_policy', 'Модель начала боя'),
+                           ('position_policy', 'Модель выбора позиции')):
             self.path_field(policy_form, key, tr(title), 'file')
             self.fields[key].setPlaceholderText(tr('Пустое поле — стандартное поведение'))
             self.fields[key].setClearButtonEnabled(True)

@@ -196,6 +196,15 @@ serving or evaluating. For a comparison with historical player scores, run
 `.venv/bin/python -m solbreaker.bot_replay_evaluation --help`. This compares
 the recorder’s seat on the same map and vehicle lineups with fresh AI matches.
 Its `--opening-policy` option applies a trained opening to that seat only.
+Use `--loadouts recorded` to equip both teams with the vehicle modules the
+replay identifies and give the recorder its verified starting ammunition.
+The report lists any fallback to stock equipment. It includes per-match
+damage, rank within the team, share of team damage, direct hits and damaging
+hits. Run with `--candidate-difficulty hard` to compare the built-in normal
+and hard presets for that seat. The other thirteen bots keep their normal preset.
+Add `--spawns recorded` to match countdown positions against authored map
+pads. The evaluator changes a team's starts only when every seat has a
+unique match. Its report identifies which teams kept the standard starts.
 
 `bot-train-opening` fits the first patrol destination against full headless
 match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
@@ -206,6 +215,23 @@ For offline 15-second waypoint experiments, add `--save-demonstrations` to
 `bot-train`. It saves anonymous recorder tracks and teammate openings from
 training matches. Run `.venv/bin/python -m solbreaker.train_bot_macro --help`
 for the waypoint training options.
+
+The minimap positioning model learns from recorded movement and the results
+of headless matches. It periodically chooses a destination on the game navigation grid using
+the bot's location, recent motion, nearby teammates, game clock and map.
+To fit it, save the training-team activity along with the recorder tracks.
+
+```sh
+.venv/bin/python -m solbreaker bot-train --inputs replays.json --game "$game" --output-dir "$models" --save-demonstrations --save-team-activity
+.venv/bin/python -m solbreaker.train_bot_position --game "$game" --trajectories "$models/trajectories.json" --team-activity "$models/team-activity.json" --report "$models/training-report.json" --output-dir "$models" --workers 3
+.venv/bin/python -m solbreaker.bot_replay_evaluation --inputs replays.json --report "$models/training-report.json" --game "$game" --position-policy "$models/position-policy.json" --position-report "$models/position-training.json" --loadouts recorded --spawns recorded --partition test --jobs 2 --output "$models/position-seats.json"
+```
+
+Select `position-policy.json` under **My server → Bot positioning model** to
+try it in a local training room. The `serve`, `multiplayer-check` and
+`bot-evaluate` commands accept the same file through `--position-policy`.
+For a team comparison against harder opposition, add `--room-difficulty hard`
+to `bot-evaluate`. Both teams receive the same difficulty in both side assignments.
 
 ### Windows x64
 
