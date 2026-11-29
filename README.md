@@ -119,9 +119,11 @@ ran at 60 simulation steps per second.
 To check multiplayer on the server, point the command below at prepared
 server state. It uses the configured game resources and creates two
 disposable local accounts in a separate test database. Both players sign
-in and join the queue. One cancels, and the server admits the other.
-The players then enter a shared training room on Mines, fight with an
-AI tank, and each receive a saved battle report. The command prints a
+in and join the queue. One cancels, and the server admits the other
+against a bot. Both players then join opposing teams in a training room
+on Mines with one AI tank. The check places the players on nearby
+training spawns and verifies that each damages the other and receives a
+saved battle report. The command prints a
 JSON report on success. Your regular accounts stay in their own database.
 In the desktop launcher, choose **Server benchmark → Test multiplayer**.
 The **Logs** page shows progress and results, and the launcher saves the
