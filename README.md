@@ -200,7 +200,11 @@ Use `--loadouts recorded` to equip both teams with the vehicle modules the
 replay identifies and give the recorder its verified starting ammunition.
 The report lists any fallback to stock equipment. It includes per-match
 damage, rank within the team, share of team damage, direct hits and damaging
-hits. Run with `--candidate-difficulty hard` to compare the built-in normal
+hits. Each recorder score also includes its damage percentile against the other
+thirteen participants in the archived game. Ties count half. The HP-adjusted
+percentile uses the starting maximum HP of each vehicle and is available when
+all compared values are known. Partition summaries weight each match equally.
+The simulated recorder plays a separate battle with the same lineup. Run with `--candidate-difficulty hard` to compare the built-in normal
 and hard presets for that seat. The other thirteen bots keep their normal preset.
 Add `--spawns recorded` to match countdown positions against authored map
 pads. The evaluator changes a team's starts only when every seat has a

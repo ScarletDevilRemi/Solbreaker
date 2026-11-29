@@ -126,10 +126,11 @@ class MatchedReplayTests(unittest.TestCase):
         reference = dict(map='example', teams={1: list(range(7)), 2: list(range(7, 14))},
                          owner_slot=[2, 3], owner_stats=dict.fromkeys(evaluation.COUNTERS, 1),
                          finish_reason='elimination',
+                         participant_scores=dict(owner_hp=10, others=[(60, 100)] * 13),
                          owner_context=dict(team_damage=7, damage_rank=1, team_damage_share=1/7))
         targets = {i: SimpleNamespace(nation='game', model=f'v{i}', installed=True) for i in range(14)}
         slots = {'2': [dict(nation='game', vehicle=f'v{i}', survived=True, shots=3, direct_hits=3, hits=2,
-                            piercings=1, damage=100+i, kills=0) for i in range(7, 14)]}
+                            piercings=1, damage=100+i, kills=0, max_health=200) for i in range(7, 14)]}
         opening = Mock()
         with (patch.object(evaluation, 'catalog', return_value=targets),
               patch.object(evaluation, 'evaluation_map', return_value=nullcontext('resources')) as map_setup,
@@ -170,6 +171,11 @@ class MatchedReplayTests(unittest.TestCase):
             report = evaluation.evaluate('resources', 'weights', [], {})
         self.assertEqual(report['scorecards'][0]['finish_reasons'], row['finish_reasons'])
         self.assertEqual(report['summary']['test']['finish_reasons']['learned'], {'capture': 1})
+        self.assertEqual(report['scorecards'][0]['archived_damage_ranks']['learned'],
+                         dict(damage_percentile=1.0, damage_per_hp_percentile=0.0))
+        self.assertEqual(report['summary']['all']['archived_damage_ranks']['human'],
+                         dict(damage_percentile=0.0, damage_per_hp_percentile=0.0, games=1, games_with_hp=1))
+        self.assertNotIn('participant_scores', str(report))
 
     def test_frozen_model_hash_and_manifest_relative_paths(self):
         with tempfile.TemporaryDirectory() as work:

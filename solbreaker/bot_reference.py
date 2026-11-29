@@ -141,10 +141,13 @@ def damage_context(damage, scores):
                 team_damage_share=damage / total if total else None)
 
 
-def _validated_roster(path, *, public_max_hp=None, version=VERSION):
+def _validated_roster(path, *, public_max_hp=None, version=VERSION, participant_scores=False):
+    if participant_scores and public_max_hp is None:
+        public_max_hp = {}
     meta, stats, vehicles, public_damage, finish_reason = _read_result(path, public_max_hp, version=version)
     teams = {1: [], 2: []}
     owner = None
+    owner_entity = None
     public = {}
     for entity, account, team, tank in vehicles:
         if (type(entity) is not int or not 0 < entity <= 0xffffffff or type(team) is not int or team not in teams
@@ -158,14 +161,36 @@ def _validated_roster(path, *, public_max_hp=None, version=VERSION):
             if owner is not None or tank != meta['vehicleCompDescriptor']:
                 raise ValueError('Ambiguous recorder in replay roster')
             owner = [team, len(teams[team])]
+            owner_entity = entity
             if public_damage[entity] != stats['damage']:
                 raise ValueError('Recorder damage differs between personal and public scorecards')
         teams[team].append(tank)
     if owner is None or len(teams[1]) != 7 or len(teams[2]) != 7:
         raise ValueError('Expected a 7v7 roster containing the recorder')
     scores = [public_damage[e] for e, _, team, _ in vehicles if team == owner[0]]
-    return public, dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats, finish_reason=finish_reason,
-                        owner_context=damage_context(stats['damage'], scores))
+    reference = dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats, finish_reason=finish_reason,
+                     owner_context=damage_context(stats['damage'], scores))
+    if participant_scores:
+        reference['participant_scores'] = dict(
+            owner_hp=public_max_hp.get(owner_entity),
+            others=[(public_damage[entity], public_max_hp.get(entity)) for entity in public if entity != owner_entity])
+    return public, reference
+
+
+def archived_damage_ranks(damage, maximum_hp, other_seats):
+    """Midrank against the other recorded seats, with an optional vehicle-HP adjustment."""
+    if len(other_seats) != 13:
+        raise ValueError('Expected thirteen other recorded seats')
+
+    def compare(values):
+        # Each value is the signed difference from a peer. A tie contributes half.
+        return sum((difference > 0) + 0.5 * (difference == 0) for difference in values) / len(other_seats)
+
+    damage_rank = compare(damage - peer_damage for peer_damage, _ in other_seats)
+    hp_rank = None
+    if maximum_hp and all(peer_hp for _, peer_hp in other_seats):
+        hp_rank = compare(damage * peer_hp - peer_damage * maximum_hp for peer_damage, peer_hp in other_seats)
+    return dict(damage_percentile=damage_rank, damage_per_hp_percentile=hp_rank)
 
 
 def replay_vehicles(path):
@@ -173,9 +198,9 @@ def replay_vehicles(path):
     return _validated_roster(path)[0]
 
 
-def reference_roster(path, *, version=VERSION):
+def reference_roster(path, *, version=VERSION, participant_scores=False):
     """Return the matched team lineups and recorder scorecard for one exact build."""
-    return _validated_roster(path, version=version)[1]
+    return _validated_roster(path, version=version, participant_scores=participant_scores)[1]
 
 
 def summarize(paths):

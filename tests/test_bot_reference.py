@@ -7,7 +7,7 @@ from unittest.mock import patch
 import zipfile
 
 from solbreaker.battle import FINISH_REASONS, pb_blob, pb_int
-from solbreaker.bot_reference import read_scorecard, reference_roster, replay_vehicles, summarize
+from solbreaker.bot_reference import archived_damage_ranks, read_scorecard, reference_roster, replay_vehicles, summarize
 
 
 class ScorecardTests(unittest.TestCase):
@@ -34,6 +34,23 @@ class ScorecardTests(unittest.TestCase):
         with zipfile.ZipFile(path, 'w') as archive:
             archive.writestr('meta.json', json.dumps(meta))
             archive.writestr('battle_results.dat', raw)
+
+    def test_archived_peers_exclude_recorder_and_keep_missing_hp_optional(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'sample.wotbreplay'
+            self.capture(path, health=(200,))
+            peers = reference_roster(path, participant_scores=True)['participant_scores']
+            self.assertEqual(peers['owner_hp'], 200)
+            self.assertCountEqual(peers['others'], [(99, None), (199, None)] + [(0, None)] * 11)
+            self.assertEqual(archived_damage_ranks(99, 200, peers['others']),
+                             dict(damage_percentile=11.5/13, damage_per_hp_percentile=None))
+            self.assertNotIn('participant_scores', reference_roster(path))
+
+    def test_damage_per_hp_handles_ties_and_missing_recorder_hp(self):
+        peers = [(50, 100)] * 5 + [(80, 100)] * 3 + [(160, 400)] * 5
+        self.assertEqual(archived_damage_ranks(100, 200, peers),
+                         dict(damage_percentile=8/13, damage_per_hp_percentile=7.5/13))
+        self.assertIsNone(archived_damage_ranks(100, None, peers)['damage_per_hp_percentile'])
 
     def test_resolves_anonymous_roster_and_sums_scorecards(self):
         with TemporaryDirectory() as tmp:

@@ -8,12 +8,13 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from statistics import fmean
 import tempfile
 import zipfile
 
 from .bot_demonstrations import _Match, iter_records, read_capture
 from .bot_policy_evaluation import EquippedMatch, _load_team, evaluation_definitions, evaluation_map, run_match
-from .bot_reference import _validated_roster, damage_context, reference_roster
+from .bot_reference import _validated_roster, archived_damage_ranks, damage_context, reference_roster
 from .bot_replay_loadouts import recorded_equipment, resolve_slot
 from .bot_replay_spawns import countdown_observations, countdown_positions, match_spawns
 from .map_catalog import load_map_spec
@@ -37,11 +38,11 @@ def _partition_groups(split):
     return by_group
 
 
-def _reference(path, meta, data, loadouts, spawns, starting_hp='modules'):
+def _reference(path, meta, data, loadouts, spawns, starting_hp='modules', *, participant_scores=False):
     if loadouts == 'stock' and spawns == 'standard' and starting_hp == 'modules':
-        return reference_roster(path)
+        return reference_roster(path, participant_scores=participant_scores)
     maxima = {} if starting_hp == 'recorded-friendly' else None
-    public, reference = _validated_roster(path, public_max_hp=maxima)
+    public, reference = _validated_roster(path, public_max_hp=maxima, participant_scores=participant_scores)
     if loadouts == 'recorded':
         reference['equipment'] = recorded_equipment(meta, data, public, reference)
     if maxima is not None:
@@ -54,7 +55,7 @@ def _reference(path, meta, data, loadouts, spawns, starting_hp='modules'):
 
 
 def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_paths=None, starting_hp='modules',
-             partitions=None):
+             partitions=None, participant_scores=False):
     if spawns not in ('standard', 'recorded') or loadouts not in ('stock', 'recorded'):
         raise ValueError('Unknown spawn or loadout source')
     if starting_hp not in ('modules', 'recorded-friendly'):
@@ -64,7 +65,7 @@ def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_p
     arenas = set()
     for path in paths:
         # Keep the source inode fixed when comparing the stream's HP with the result member.
-        source = Path(path).open('rb') if starting_hp == 'recorded-friendly' else nullcontext(path)
+        source = Path(path).open('rb') if starting_hp == 'recorded-friendly' or participant_scores else nullcontext(path)
         with source as archive:
             meta, data = read_capture(archive)
             group = sha256(data).hexdigest()
@@ -73,7 +74,7 @@ def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_p
             seen.add(group)
             if independent_paths is None:
                 if partitions is None or by_group[group] in partitions:
-                    cases.append((group, by_group[group], _reference(archive, meta, data, loadouts, spawns, starting_hp)))
+                    cases.append((group, by_group[group], _reference(archive, meta, data, loadouts, spawns, starting_hp, participant_scores=participant_scores)))
             else:
                 arena = _arena_identity(meta, data)
                 if arena in arenas:
@@ -96,7 +97,7 @@ def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_p
                     raise ValueError('Independent arena overlaps the original dataset or another independent input')
                 seen.add(group)
                 arenas.add(arena)
-                cases.append((group, 'independent', _reference(archive, meta, data, loadouts, spawns, starting_hp)))
+                cases.append((group, 'independent', _reference(archive, meta, data, loadouts, spawns, starting_hp, participant_scores=participant_scores)))
     return sorted(cases)
 
 
@@ -213,7 +214,14 @@ def _pair(game, model, case, seed, opening=None, loadouts='stock', position=None
         if starting_hp == 'recorded-friendly' and (
                 [r['max_health'] for r in result['slots'][str(team)]] != [r['max_hp'] for r in reference['friendly_health']]):
             raise RuntimeError('Native starting HP differs from the recorded friendly lineup')
-    return dict(spawn_detail=getattr(resources, 'spawn_evidence', None), partition=partition, map=reference['map'], loadout_detail=details, group=group,
+    ranks = {}
+    archived = reference.get('participant_scores')
+    if archived is not None:
+        ranks['human'] = archived_damage_ranks(reference['owner_stats']['damage'], archived['owner_hp'], archived['others'])
+        for name, result in (('stock', baseline), ('learned', learned)):
+            seat = result['slots'][str(team)][slot]
+            ranks[name] = archived_damage_ranks(seat['damage'], seat['max_health'], archived['others'])
+    return dict(archived_damage_ranks=ranks, spawn_detail=getattr(resources, 'spawn_evidence', None), partition=partition, map=reference['map'], loadout_detail=details, group=group,
                 starting_hp_detail=reference.get('friendly_health'),
                 team_context=contexts, human=reference['owner_stats'],
                 finish_reasons=dict(human=reference.get('finish_reason') or 'unknown',
@@ -246,6 +254,15 @@ def aggregate(rows):
             totals['opening_activity'] = dict(openings)
         if positions:
             totals['position_activity'] = dict(positions)
+        ranked = [row['archived_damage_ranks'] for row in included if row.get('archived_damage_ranks')]
+        if ranked:
+            ranks = {}
+            for arm in ('human', 'stock', 'learned'):
+                adjusted = [q[arm]['damage_per_hp_percentile'] for q in ranked if q[arm]['damage_per_hp_percentile'] is not None]
+                ranks[arm] = dict(damage_percentile=fmean(q[arm]['damage_percentile'] for q in ranked),
+                                  damage_per_hp_percentile=fmean(adjusted) if adjusted else None,
+                                  games=len(ranked), games_with_hp=len(adjusted))
+            totals['archived_damage_ranks'] = ranks
         summary[label] = totals
     return summary
 
@@ -264,7 +281,7 @@ def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, 
     partitions = {'train', 'tune'} if partition == 'development' else {partition}
     required = partitions if starting_hp == 'recorded-friendly' and partition != 'all' else None
     cases = _prepare(paths, split, loadouts=loadouts, spawns=spawns, independent_paths=independent_paths,
-                     starting_hp=starting_hp, partitions=required)
+                     starting_hp=starting_hp, partitions=required, participant_scores=True)
     if partition != 'all':
         cases = [case for case in cases if case[1] in partitions]
     if not cases:
@@ -286,15 +303,25 @@ def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, 
             futures = [pool.submit(pair, game, model, case, seed) for case in cases]
             for future in as_completed(futures):
                 record(future.result())
+    cards = []
+    for row in sorted(done, key=lambda item: item['group']):
+        card = {key: row[key] for key in ('group', 'partition', 'map', 'human', 'stock', 'learned', 'team_context', 'finish_reasons')}
+        if row.get('archived_damage_ranks'):
+            card['archived_damage_ranks'] = row['archived_damage_ranks']
+        cards.append(card)
     report = dict(schema=2, seed=seed, partition=partition, room_minutes=7, loadouts=loadouts, spawns=spawns, summary=aggregate(done),
                 difficulty=difficulty, candidate_difficulty=candidate_difficulty or difficulty,
-                scorecards=[{key: r[key] for key in ('group', 'partition', 'map', 'human', 'stock', 'learned', 'team_context', 'finish_reasons')}
-                            for r in sorted(done, key=lambda row: row['group'])],
+                scorecards=cards,
                 hit_counters='hits counts direct contacts (scorecard field 5). damaging_hits counts hits applying HP damage in simulation.',
                 scope='Historical player scorecards and fresh 7v7 Encounter simulations with thirteen normal-difficulty bots. '
                       'Same map, sides and vehicle models, with AI opponents. '
                       'Only the recorder slot changes controller between simulations. Stock bots use default armor states '
                       'and do not operate player-triggered armor equipment.')
+    if 'archived_damage_ranks' in report['summary']['all']:
+        report['archived_rank_method'] = (
+            'Damage percentile is a fraction from 0 to 1 against the other 13 archived seats, with half credit '
+            'for ties. Damage per HP uses each native seat’s actual starting maximum and each archived seat’s '
+            'recorded maximum. Missing HP leaves the adjusted rank null. Native scores come from separate battles.')
     if spawns == 'recorded':
         report['spawn_evidence'] = [dict(group=r['group'], map=r['map'], partition=r['partition'], teams=r['spawn_detail'])
                                     for r in sorted(done, key=lambda row: row['group'])]
