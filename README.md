@@ -200,6 +200,8 @@ Its `--opening-policy` option applies a trained opening to that seat only.
 `bot-train-opening` fits the first patrol destination against full headless
 match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
 `opening-policy.json` to `serve` or `bot-evaluate` with `--opening-policy`.
+In **My server**, the **Bot opening model** field can be used alone or together
+with **Bot movement model**.
 For offline 15-second waypoint experiments, add `--save-demonstrations` to
 `bot-train`. It saves anonymous recorder tracks and teammate openings from
 training matches. Run `.venv/bin/python -m solbreaker.train_bot_macro --help`

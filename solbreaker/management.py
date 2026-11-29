@@ -134,6 +134,7 @@ class Settings:
     sandbox: bool = False
     map_lighting: str = 'original'
     movement_policy: str = ''
+    opening_policy: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -241,6 +242,15 @@ def macos_client_status(game, client, connection):
     return can_prepare, prepared
 
 
+def _bot_model_args(settings, *, powershell=False):
+    args = []
+    for path, flag, parameter in ((settings.movement_policy, '--movement-policy', '-MovementPolicy'),
+                                  (settings.opening_policy, '--opening-policy', '-OpeningPolicy')):
+        if path:
+            args += [parameter if powershell else flag, str(Path(path).expanduser().absolute())]
+    return args
+
+
 def command(action, settings, *, windows=None, interface=None, replay=None, depot=None, benchmark=None):
     """Build argv without a shell; both UIs use the exact same operations."""
     macos = windows is None and native_macos_client()
@@ -262,9 +272,7 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         if not (Path(state)/'manifest.json').is_file():
             raise ValueError('Сначала подготовь локальный сервер.')
         args = cli + ['multiplayer-check', '--state', state, '--output', str(PROJECT/'runtime/multiplayer-check.json')]
-        if settings.movement_policy:
-            args += ['--movement-policy', str(Path(settings.movement_policy).expanduser().absolute())]
-        return args
+        return args + _bot_model_args(settings)
     if macos and client:
         if not settings.local_connection or not settings.local_profile_path.is_file():
             raise ValueError('Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.')
@@ -359,13 +367,11 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
                     '-State', state, '-Owned']
             if has_prepared_copy(settings.client):
                 args += ['-ResourceClient', str(Path(settings.client).expanduser().absolute())]
-            if settings.movement_policy:
-                args += ['-MovementPolicy', str(Path(settings.movement_policy).expanduser().absolute())]
+            args += _bot_model_args(settings, powershell=True)
             return args + (['-Sandbox'] if settings.sandbox else [])
         args = ['bash', str(PROJECT/'start-server.sh'), '--state', state,
                 '--log-file', str(Path(state)/'server.log'), '--stop-on-stdin']
-        if settings.movement_policy:
-            args += ['--movement-policy', str(Path(settings.movement_policy).expanduser().absolute())]
+        args += _bot_model_args(settings)
         return args + (['--sandbox'] if settings.sandbox else [])
     if action == 'play':
         args = cli + ['launch-client', '--lab', client]
@@ -484,7 +490,8 @@ class Manager:
             return
         if self.busy and settings != replace(self.settings, gui_theme=settings.gui_theme):
             raise ValueError('Дождись завершения текущей операции')
-        server_fields = ('state', 'host', 'http_port', 'login_port', 'distribution', 'sandbox', 'movement_policy')
+        server_fields = ('state', 'host', 'http_port', 'login_port', 'distribution', 'sandbox',
+                         'movement_policy', 'opening_policy')
         if (self.server is not None and self.server.running
                 and any(getattr(settings, key) != getattr(self.settings, key) for key in server_fields)):
             raise ValueError('Останови локальный сервер перед изменением его путей и адресов')
