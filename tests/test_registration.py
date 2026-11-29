@@ -80,6 +80,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         for relative in (STRINGS_EN, STRINGS_RU):
             labels = _local_labels(relative)
             self.assertFalse(LOGIN_ERROR_LABELS.keys() - labels.keys())
+            self.assertIn('Incorrect email' if relative == STRINGS_EN else 'Неверная почта',
+                          labels['#wgn:APIErrors/invalid_grant'])
 
     async def test_invalid_inputs_do_not_start_password_work_or_resolve_dns(self):
         with patch('socket.getaddrinfo', side_effect=AssertionError('registration must not resolve email DNS')):
@@ -139,7 +141,16 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response[1]['status'], 'ok')
         duplicate = await self.accounts.handle_async('POST', '/registration/api/v3/account/basic/', fields, {})
         self.assertEqual(duplicate[0], 400)
-        self.assertIn('почта', duplicate[1]['error'])
+        self.assertIn('email is already registered', duplicate[1]['error'])
+        for headers, extra, expected in [
+            ({'accept-language': 'ru-RU, en;q=0.5'}, {}, 'почта'),
+            ({'accept-language': 'ru;q=0.4, en;q=0.8'}, {}, 'email'),
+            ({'accept-language': 'ru'}, {'language': ['en']}, 'email'),
+            ({}, {'locale': ['ru_RU']}, 'почта'),
+        ]:
+            duplicate = await self.accounts.handle_async('POST', '/registration/api/v3/account/basic/',
+                                                         {**fields, **extra}, headers)
+            self.assertIn(expected, duplicate[1]['error'])
 
     async def test_chosen_nickname_preserves_case_and_rejects_case_insensitive_duplicate(self):
         account = await self.accounts.register('named@example.test', 'sample-password', 'Steel_Fox')
@@ -158,7 +169,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         fields = {'login': ['second@example.test'], 'password': ['sample-password'], 'name': ['steel_fox']}
         response = await self.accounts.handle_async('POST', '/registration/api/v3/account/basic/', fields, {})
         self.assertEqual(response[0], 400)
-        self.assertIn('занято', response[1]['error'])
+        self.assertIn('already taken', response[1]['error'])
         fields['name'] = []
         response = await self.accounts.handle_async('POST', '/registration/api/v3/account/basic/', fields, {})
         self.assertEqual(response[0], 400)

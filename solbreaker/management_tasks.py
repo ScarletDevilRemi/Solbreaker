@@ -135,6 +135,9 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             from .control_preferences import restore_mouse_sensitivity
             if documents := manifest.get('documents'):
                 restore_mouse_sensitivity(documents)
+        if documents := manifest.get('documents'):
+            from .game_language import seed_game_language
+            seed_game_language(documents)
         if auto_login is not None:
             from .login_preferences import configure_automatic_login
             configure_automatic_login(manifest['documents'], auto_login)

@@ -41,7 +41,7 @@ def _server_labels(russian):
         **({BATTLE_REFUSAL_LABEL: MACOS_BATTLE_NOTICE[index]}
            if graphical_battle_blocked({'version': MACOS_VERSION}) else {}),
         **{key: values[index] for key, values in LABELS.items() if key.startswith('Local/')},
-        **login_error_labels(index),
+        **login_error_labels(locale),
     }
 
 

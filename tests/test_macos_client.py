@@ -98,11 +98,13 @@ class NativeGameTests(unittest.TestCase):
         self.assertEqual(info['CFBundleIdentifier'], renamed_info['CFBundleIdentifier'])
         self.assertEqual(self.resources.call_args.args[2], 'Renamed server')
         self.assertEqual(macos_client.launch(self.lab, profile=self.connection, refresh_lan=True), 0)
-        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone)])
+        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone),
+                                          '--args', '-AppleLanguages', '(en)'])
         replay = self.root / 'Imported replay.wotbreplay'
         replay.touch()
         self.assertEqual(macos_client.launch(self.lab, replay=replay), 0)
-        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone), str(replay)])
+        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone), str(replay),
+                                          '--args', '-AppleLanguages', '(en)'])
 
     def test_rejects_donor_destination_and_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, 'outside the original'):

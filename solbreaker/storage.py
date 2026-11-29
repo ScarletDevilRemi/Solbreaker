@@ -45,9 +45,24 @@ class Account:
 
 
 class RegistrationError(ValueError):
-    def __init__(self, field, code, message):
-        super().__init__(message)
-        self.field, self.code = field, code
+    MESSAGES = {
+        'email_exists': ('Эта почта уже зарегистрирована', 'This email is already registered.'),
+        'nickname_exists': ('Игровое имя «{nickname}» уже занято. Выбери другое имя',
+                            'The nickname “{nickname}” is already taken. Choose another nickname.'),
+        'invalid_nickname': ('Ник должен содержать от 3 до 24 латинских букв, цифр или подчёркиваний',
+                             'Use 3 to 24 letters (A–Z), digits, or underscores for your nickname.'),
+        'invalid_email': ('Укажи корректную почту', 'Enter a valid email address.'),
+        'invalid_password': ('Укажи пароль длиной от 1 до 256 символов',
+                             'Enter a password between 1 and 256 characters long.'),
+    }
+
+    def __init__(self, field, code, *, nickname=''):
+        self.field, self.code, self.nickname = field, code, nickname
+        super().__init__(self.localized('en'))
+
+    def localized(self, locale):
+        from .localization import language_index
+        return self.MESSAGES[self.code][language_index(locale)].format(nickname=self.nickname)
 
 
 class AccountStore:
@@ -236,33 +251,31 @@ class AccountStore:
                               (username, nickname.casefold(), username)).fetchone()
         if row is not None:
             if row['username'] == username:
-                raise RegistrationError('email', 'email_exists', 'Эта почта уже зарегистрирована')
-            raise RegistrationError('nickname', 'nickname_exists',
-                                    f'Игровое имя «{nickname}» уже занято. Выбери другое имя')
+                raise RegistrationError('email', 'email_exists')
+            raise RegistrationError('nickname', 'nickname_exists', nickname=nickname)
 
     @staticmethod
     def registration_nickname(nickname):
         if not isinstance(nickname, str) or re.fullmatch(r'[A-Za-z0-9_]{3,24}', nickname) is None:
-            raise RegistrationError('nickname', 'invalid_nickname',
-                                    'Ник должен содержать от 3 до 24 латинских букв, цифр или подчёркиваний')
+            raise RegistrationError('nickname', 'invalid_nickname')
         return nickname
 
     def prepare_registration(self, email, password, nickname):
         if not isinstance(email, str):
-            raise RegistrationError('email', 'invalid_email', 'Укажи корректную почту')
+            raise RegistrationError('email', 'invalid_email')
         username = email.strip().casefold()
         if (not 3 <= len(username) <= 80 or username.count('@') != 1
                 or re.fullmatch(r'[a-z0-9][a-z0-9_.+\-]*@[a-z0-9.-]+', username) is None):
-            raise RegistrationError('email', 'invalid_email', 'Укажи корректную почту')
+            raise RegistrationError('email', 'invalid_email')
         local, domain = username.split('@')
         labels = domain.split('.')
         if ('..' in local or local.endswith('.') or len(labels) < 2
                 or not labels[-1].isalpha() or len(labels[-1]) < 2
                 or any(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) is None
                        for label in labels)):
-            raise RegistrationError('email', 'invalid_email', 'Укажи корректную почту')
+            raise RegistrationError('email', 'invalid_email')
         if not isinstance(password, str) or not 1 <= len(password) <= 256:
-            raise RegistrationError('password', 'invalid_password', 'Укажи пароль длиной от 1 до 256 символов')
+            raise RegistrationError('password', 'invalid_password')
         nickname = self.registration_nickname(nickname)
         self._registration_available(username, nickname)
         return username, nickname, secrets.token_bytes(16)

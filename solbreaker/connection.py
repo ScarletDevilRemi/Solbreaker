@@ -63,6 +63,9 @@ def regions_config(regions,network):
     # The native client uses the XMPP nickname resolver with this version.
     local['wgextsVersion'] = XMPP_EXTENSION_VERSION
     regions['Common']['wgextsVersion'] = XMPP_EXTENSION_VERSION
+    regions['Common']['defaultLanguage'] = 'en'
+    if 'defaultLanguage' in local:
+        local['defaultLanguage'] = 'en'
     # The pinned client's community dispatcher has a fixed set of link IDs.
     # The Viber slot is unused in the isolated Solbreaker region.
     local.setdefault('communityUrls', {}).setdefault('http', {})['viber'] = (

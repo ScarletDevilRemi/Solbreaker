@@ -305,6 +305,9 @@ def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
             if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
                 raise ValueError('Select a .wotbreplay file')
             args.append(str(replay))
+        # Foundation supplies the device locale on first run. The native game's
+        # own Language setting takes precedence once the player chooses it.
+        args.extend(['--args', '-AppleLanguages', '(en)'])
         _run(args)
         return 0
 

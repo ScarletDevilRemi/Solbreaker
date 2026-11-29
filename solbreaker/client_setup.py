@@ -76,6 +76,8 @@ def prepare(game, destination, profile, *, windows=False, proton=None, steam=Non
             shutil.copyfile(game/'Data'/name, client/'Data'/name)
         (stage/'private').mkdir(mode=0o700)
         (stage/'documents').mkdir()
+        from .game_language import seed_game_language
+        seed_game_language(stage/'documents')
         report('Настраиваем клиент, интерфейс и подключение…')
         patched = client_patch.install_picker(game/'wotblitz.exe', client/'wotblitz.exe')
         from . import dvpl

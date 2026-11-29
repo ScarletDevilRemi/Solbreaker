@@ -6,6 +6,8 @@ from pathlib import Path
 import secrets
 import time
 
+from .localization import language_index, request_locale
+
 
 class PasswordQueueFull(ValueError):
     pass
@@ -123,9 +125,11 @@ class LocalAccounts:
                 account = await self.register(registration_value('login'),
                                               registration_value('password'), registration_value('name'))
             except RegistrationError as error:
-                return 400, {'error': str(error)}, {}
+                return 400, {'error': error.localized(request_locale(fields, headers))}, {}
             except PasswordQueueFull:
-                return 429, {'error': 'Сервер занят. Попробуй ещё раз через несколько секунд.'}, {'Retry-After': '1'}
+                messages = ('Сервер занят. Попробуй ещё раз через несколько секунд.',
+                            'The server is busy. Try again in a few seconds.')
+                return 429, {'error': messages[language_index(request_locale(fields, headers))]}, {'Retry-After': '1'}
             return 200, {'status': 'ok', 'spa_id': account.id}, {}
         if (method != 'POST' or path != '/id/api/v2/account/credentials/create/oauth/token/'
                 or fields.get('grant_type') == ['urn:wargaming:params:oauth:grant-type:token1']):
@@ -197,7 +201,7 @@ class LocalAccounts:
             try:
                 self.store.registration_nickname(nickname)
             except RegistrationError as error:
-                return 400, {'error': str(error)}, {}
+                return 400, {'error': error.localized(request_locale(fields, headers))}, {}
             # The native precheck discards server error text. Check syntax here,
             # then report uniqueness with its full message on account creation.
             return 200, {'status': 'ok'}, {}

@@ -6,10 +6,16 @@ KeyedArchive type IDs follow DAVA VariantType. The pinned scenes use versions
 from dataclasses import dataclass
 from pathlib import Path
 import struct
+import zlib
 
 import numpy as np
 
 from .dvpl import read
+
+
+def archive_name_id(text):
+    crc = zlib.crc32(text.encode('utf-8', 'surrogateescape'))
+    return (crc & 0xfffe0000) | ((crc & 0x7fff) << 2)
 
 
 class Archive:

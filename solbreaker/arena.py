@@ -466,7 +466,7 @@ class Arena:
                     x,z = training_spawn(map_spec,team,slot)
                     yaw = training_yaw(map_spec,team,slot) if bot_enabled else 0.
                     pose = Pose((x,terrain.height(x,z),z),yaw)
-                    name = bot_names[index] if bot_enabled else 'Учебная мишень'
+                    name = bot_names[index] if bot_enabled else 'Training target'
                     if not bot_enabled and len(slots) > 1:
                         name += f' {slot+1}'
                     definition = self.bot_roster[index].definition if self.bot_roster else own.definition

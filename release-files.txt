@@ -405,6 +405,7 @@ solbreaker/landing_skid.py
 solbreaker/loadout_effects.py
 solbreaker/loadouts.py
 solbreaker/localization.py
+solbreaker/game_language.py
 solbreaker/login_preferences.py
 solbreaker/macos_client.py
 solbreaker/macos_game_keyboard.py

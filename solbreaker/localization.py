@@ -31,8 +31,34 @@ LOGIN_ERROR_LABELS = {
 }
 
 
-def login_error_labels(language):
-    return {key: texts[language] for key, texts in LOGIN_ERROR_LABELS.items()}
+def language_index(locale):
+    return 0 if locale.lower().replace('_', '-').split('-')[0] == 'ru' else 1
+
+
+def request_locale(fields, headers):
+    """Choose a supported registration message language, defaulting to English."""
+    for key in ('language', 'locale', 'lang'):
+        values = fields.get(key, [])
+        if len(values) == 1 and isinstance(values[0], str) and values[0]:
+            return values[0]
+    choices = []
+    for entry in headers.get('accept-language', '').split(','):
+        tag, _, weight = entry.strip().lower().partition(';')
+        language = tag.split('-')[0]
+        if language not in ('en', 'ru', '*'):
+            continue
+        try:
+            quality = float(weight.strip().removeprefix('q=')) if weight else 1
+        except ValueError:
+            continue
+        if 0 < quality <= 1:
+            choices.append((quality, 'en' if language == '*' else language))
+    return max(choices, key=lambda choice: choice[0])[1] if choices else 'en'
+
+
+def login_error_labels(locale='en'):
+    index = language_index(locale)
+    return {key: texts[index] for key, texts in LOGIN_ERROR_LABELS.items()}
 
 
 LABELS={
@@ -53,10 +79,10 @@ LABELS={
 }
 
 
-def additional_labels(locale, server_name='Solbreaker', *, battle_blocked=False):
-    language=0 if locale.split('_')[0].split('-')[0].lower()=='ru' else 1
+def additional_labels(locale='en', server_name='Solbreaker', *, battle_blocked=False):
+    language = language_index(locale)
     labels = {k:v[language] for k,v in LABELS.items()}
-    labels.update(login_error_labels(language))
+    labels.update(login_error_labels(locale))
     if battle_blocked:
         labels[BATTLE_REFUSAL_LABEL] = MACOS_BATTLE_NOTICE[language]
     labels.update({'Local PoC': server_name, 'Solbreaker': server_name})

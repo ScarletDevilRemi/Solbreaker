@@ -12,7 +12,7 @@ import zlib
 
 import numpy as np
 
-from .dava_scene import Archive
+from .dava_scene import Archive, archive_name_id
 from .proving_ground_landscape_detail import (
     QUARRY_YARD, SETTLEMENT_HOUSES, SETTLEMENT_WINDMILL, ground_cover, vegetation,
 )
@@ -58,18 +58,13 @@ def _q(value):
     return 10, struct.pack('<Q', value)
 
 
-def _name_id(text):
-    crc = zlib.crc32(text.encode('utf-8', 'surrogateescape'))
-    return (crc & 0xfffe0000) | ((crc & 0x7fff) << 2)
-
-
 class _Table:
     def __init__(self):
         self.ids = {}
 
     def name(self, text):
         if text not in self.ids:
-            self.ids[text] = _u32(_name_id(text))
+            self.ids[text] = _u32(archive_name_id(text))
         return self.ids[text]
 
     def items(self, fields):
