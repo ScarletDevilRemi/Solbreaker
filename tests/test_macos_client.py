@@ -28,7 +28,9 @@ class NativeGameTests(unittest.TestCase):
         binary.write_bytes(b'unmodified game code')
         (contents / 'Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': 'net.wargaming.wotblitz.macos',
-            'CFBundleExecutable': macos_client.EXECUTABLE, 'CFBundleURLTypes': ['example']}))
+            'CFBundleExecutable': macos_client.EXECUTABLE, 'CFBundleURLTypes': ['example'],
+            'UTExportedTypeDeclarations': [{'UTTypeIdentifier': macos_client.REPLAY_TYPE,
+                'UTTypeTagSpecification': {'public.filename-extension': 'wotbreplay'}}]}))
         for name in macos_client.CONNECTION_FILES:
             (data / name).write_bytes(dvpl.encode(b'Common: {}\nRegions: {Europe: {}}'))
         (contents / '_MASReceipt').mkdir()
@@ -78,6 +80,12 @@ class NativeGameTests(unittest.TestCase):
         self.assertEqual(donor_info['CFBundleIdentifier'], 'net.wargaming.wotblitz.macos')
         self.assertNotEqual(donor_info['CFBundleIdentifier'], info['CFBundleIdentifier'])
         self.assertNotIn('CFBundleURLTypes', info)
+        self.assertNotIn('UTExportedTypeDeclarations', info)
+        self.assertEqual(info['UTImportedTypeDeclarations'], donor_info['UTExportedTypeDeclarations'])
+        self.assertEqual(info['CFBundleDocumentTypes'], [{'CFBundleTypeName': 'WoT Blitz Replay',
+            'CFBundleTypeRole': 'Viewer', 'LSHandlerRank': 'Alternate',
+            'LSItemContentTypes': [macos_client.REPLAY_TYPE]}])
+        self.assertTrue(macos_client.ENTITLEMENTS['com.apple.security.files.user-selected.read-only'])
         self.assertEqual(dvpl.read(clone / 'Contents/Resources/Data/loginapp_wot.pubkey.dvpl'),
                          self.profile['login_public_key'].encode())
         count = len(self.calls)
@@ -91,6 +99,10 @@ class NativeGameTests(unittest.TestCase):
         self.assertEqual(self.resources.call_args.args[2], 'Renamed server')
         self.assertEqual(macos_client.launch(self.lab, profile=self.connection, refresh_lan=True), 0)
         self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone)])
+        replay = self.root / 'Imported replay.wotbreplay'
+        replay.touch()
+        self.assertEqual(macos_client.launch(self.lab, replay=replay), 0)
+        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone), str(replay)])
 
     def test_rejects_donor_destination_and_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, 'outside the original'):

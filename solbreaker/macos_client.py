@@ -25,12 +25,13 @@ from .setup_progress import report
 
 APP = 'Solbreaker Local Game.app'
 RUNTIME = 'macos-native'
-CONTENT_VERSION = 4
+CONTENT_VERSION = 5
 EXECUTABLE = 'World of Tanks Blitz'
 PROFILE = 'SolbreakerConnection.json'
+REPLAY_TYPE = 'com.wotblitz.wotbreplay'
 CONNECTION_FILES = (*REGIONS, 'server_config_urls.yaml.dvpl', 'loginapp_wot.pubkey.dvpl')
 ENTITLEMENTS = {'com.apple.security.' + key: True
-                for key in ('app-sandbox', 'network.client', 'network.server')}
+                for key in ('app-sandbox', 'network.client', 'network.server', 'files.user-selected.read-only')}
 PIN = dict(version=MACOS_VERSION, exe_sha256=MACOS_BUILD_SHA256)
 ID_PREFIX = 'org.solbreaker.localgame.'
 
@@ -154,8 +155,14 @@ def _seal(app, donor_resources, installation, profile, data, original_name, enti
     info.update(CFBundleIdentifier=identity, CFBundleName='Solbreaker Local Game',
                 CFBundleDisplayName='Solbreaker Local Game', SolbreakerResourceHashes=_resource_hashes(app),
                 SolbreakerContentVersion=CONTENT_VERSION, SolbreakerIdentityName=original_name)
-    for key in ('CFBundleURLTypes', 'CFBundleDocumentTypes', 'UTExportedTypeDeclarations'):
-        info.pop(key, None)
+    info.pop('CFBundleURLTypes', None)
+    # LaunchServices delivers the selected replay to the private game's openFiles:
+    # delegate. The installed publisher app remains the owner of the file type.
+    info['UTImportedTypeDeclarations'] = [declaration
+        for declaration in info.pop('UTExportedTypeDeclarations', [])
+        if declaration.get('UTTypeIdentifier') == REPLAY_TYPE]
+    info['CFBundleDocumentTypes'] = [dict(CFBundleTypeName='WoT Blitz Replay', CFBundleTypeRole='Viewer',
+        LSHandlerRank='Alternate', LSItemContentTypes=[REPLAY_TYPE])]
     atomic_write(path, plistlib.dumps(info))
     entitlements_path.write_bytes(plistlib.dumps(ENTITLEMENTS))
     _run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', identity,
