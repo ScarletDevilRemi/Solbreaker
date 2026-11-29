@@ -1,4 +1,5 @@
 from copy import deepcopy
+from hashlib import sha256
 import unittest
 
 from solbreaker.bot_replay_summary import summarize
@@ -20,6 +21,29 @@ def example(seed, learned_damage):
 
 
 class RepeatedScorecardTests(unittest.TestCase):
+    def test_independent_seeds_pool_only_with_matching_original_provenance(self):
+        reports = [example(5, 100), example(9, 400)]
+        groups = sorted(row['group'] for row in reports[0]['scorecards'])
+        for run in reports:
+            run['partition'] = 'independent'
+            for row in run['scorecards'] + run['loadout_evidence']:
+                row['partition'] = 'independent'
+            run['independent_evidence'] = dict(original_matches=10, independent_matches=2,
+                    original_split_sha256='frozen-split', training_report_sha256='frozen-report',
+                    independent_groups_sha256=sha256('\n'.join(groups).encode()).hexdigest())
+        pooled = summarize(reports)
+        self.assertEqual(pooled['partition'], 'independent')
+        self.assertEqual((pooled['original_games'], pooled['room_pairs']), (2, 4))
+        self.assertEqual(pooled['mean_per_original_game']['learned']['damage'], 250)
+        self.assertEqual(pooled, summarize(reports, 'independent'))
+        for key in ('original_split_sha256', 'training_report_sha256', 'independent_groups_sha256'):
+            different = deepcopy(reports[1])
+            different['independent_evidence'][key] = 'another'
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                summarize([reports[0], different])
+        with self.assertRaises(ValueError):
+            summarize([reports[0], example(9,400)], 'all')
+
     def test_each_original_counts_once_and_train_is_excluded(self):
         run = summarize([example(5, 100), example(3, 400)])
         self.assertEqual(run['simulator_seeds'], [3, 5])

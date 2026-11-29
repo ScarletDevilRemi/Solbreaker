@@ -1,16 +1,115 @@
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from hashlib import sha256
+import io
 import json
 from pathlib import Path
 import tempfile
+import struct
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import zipfile
 
 from solbreaker import bot_replay_evaluation as evaluation
+from solbreaker.battle import pb_blob, pb_int
+from solbreaker.bot_demonstrations import VERSION
+from solbreaker.bot_position_policy import PositionPolicy, WIDTH
+from solbreaker.replay_inspector import MAGIC, ReplayError
+from tests.test_bot_demonstrations import blob, record
+
+
+def synthetic_archive(path, arena, player=b'TestPlayer', *, declared_arena=None, gameplay=0):
+    base = blob(player) + struct.pack('<QI', arena, 3 | gameplay << 16)
+    data = struct.pack('<III', MAGIC, 0, 0) + b'\0' + blob(VERSION.encode()) + b'\0'
+    data += record(0, 0, struct.pack('<IHI', 50, 1, len(base))+base)
+    meta = dict(version=VERSION, arenaUniqueId=str(declared_arena or arena), arenaBonusType=1, playerName=player.decode(),
+                mapId=3, mapName='sample', dbid='75', vehicleCompDescriptor=150)
+    owner = pb_int(101, 75) + pb_int(102, 1)
+    result = pb_int(1, 3) + pb_blob(8, owner)
+    for i in range(14):
+        vehicle = pb_int(101, 75+i) + pb_int(102, 1+i//7) + pb_int(103, 150+i)
+        result += pb_blob(301, pb_int(1, i+1)+pb_blob(2, vehicle))
+    encoded = arena.to_bytes(8, 'little', signed=True)
+    raw = b'\x80\x02\x8a\x08' + encoded + b'T' + struct.pack('<I', len(result)) + result + b'\x86q\x01.'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('meta.json', json.dumps(meta))
+        archive.writestr('data.wotreplay', data)
+        archive.writestr('battle_results.dat', raw)
+    return sha256(data).hexdigest()
 
 
 class MatchedReplayTests(unittest.TestCase):
+    def test_independence_requires_all_originals_and_distinct_verified_arenas(self):
+        with tempfile.TemporaryDirectory() as work:
+            a,b,c,d = (Path(work)/name for name in 'abcd')
+            split = dict(train=[synthetic_archive(a, 101)], tune=[], test=[synthetic_archive(b, 102)])
+            synthetic_archive(c, 103)
+            def prepare(originals, independent):
+                return evaluation._prepare(originals, split, independent_paths=independent)
+            cases = prepare([a,b], [c])
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(cases[0][1], 'independent')
+            with self.assertRaisesRegex(ValueError, 'every replay'):
+                prepare([a],[d])  # original membership checked before opening new inputs
+            for paths in ([a], [c,c]):
+                with self.assertRaisesRegex(ValueError, 'stream overlaps'):
+                    prepare([a,b], paths)
+            for arena, paths in ((101, [d]), (103, [c,d])):
+                synthetic_archive(d, arena, b'AnotherRecorder')
+                with self.assertRaisesRegex(ValueError, 'arena overlaps'):
+                    prepare([a,b], paths)
+            synthetic_archive(d, 101, b'AnotherRecorder', declared_arena=104)
+            with self.assertRaisesRegex(ReplayError, 'metadata mismatch'):
+                prepare([a,b],[d])
+            synthetic_archive(d, 104, gameplay=1)
+            with self.assertRaisesRegex(ReplayError, 'gameplay code'):
+                prepare([a,b],[d])
+
+    def test_independent_cli_provenance_output_aliases_and_privacy(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            (base/'wotblitz.exe').touch()
+            old, new = base/'original.wotbreplay', base/'new.wotbreplay'
+            old_group, new_group = synthetic_archive(old, 70816451), synthetic_archive(new, 70816452)
+            src, other, report, output = (base/s for s in ('inputs.json','other.json','training.json','out.json'))
+            src.write_text(json.dumps([old.name]))
+            other.write_text(json.dumps([new.name]))
+            report.write_text(json.dumps({'split': dict(train=[old_group], tune=[], test=[])}))
+            model, receipt = base/'position.json', base/'fit.json'
+            model.write_bytes(PositionPolicy([0.] * WIDTH).to_bytes())
+            receipt.write_text(json.dumps(dict(schema='solbreaker-seat-position-v1',
+                    model_sha256=sha256(model.read_bytes()).hexdigest(),
+                    input_sha256={'split_report': sha256(report.read_bytes()).hexdigest()})))
+            args = ['--inputs', str(src), '--independent-inputs', str(other), '--report', str(report),
+                    '--game', str(base), '--position-policy', str(model), '--position-report', str(receipt), '--output']
+            def synthetic_pair(game, model, case, seed, **kwargs):
+                group, partition, ref = case
+                seat = dict(ref['owner_stats'], damaging_hits=0)
+                return dict(group=group, partition=partition, map=ref['map'], human=ref['owner_stats'],
+                            stock=seat, learned=seat, policy={}, finish_reasons={},
+                            team_context=dict.fromkeys(('human','stock','learned'),ref['owner_context']))
+            with (patch.object(evaluation, '_pair', side_effect=synthetic_pair) as pair,
+                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO())):
+                alias = base/'same-new-replay'
+                alias.hardlink_to(new)
+                for target in (src, other, report, old, new, alias, model, receipt):
+                    with self.subTest(target=target.name), self.assertRaises(SystemExit):
+                        evaluation.main([*args,str(target)])
+                pair.assert_not_called()
+                self.assertEqual(evaluation.main([*args,str(output)]), 0)
+                pair.assert_called_once()
+            raw = output.read_text()
+            result = json.loads(raw)
+            self.assertEqual(result['partition'],'independent')
+            self.assertEqual(result['summary']['independent']['matches'],1)
+            proof = result['independent_evidence']
+            self.assertEqual(proof['training_report_sha256'], sha256(report.read_bytes()).hexdigest())
+            self.assertEqual(result['position_training_report_sha256'], sha256(receipt.read_bytes()).hexdigest())
+            self.assertEqual(proof['independent_groups_sha256'], sha256(new_group.encode()).hexdigest())
+            self.assertEqual((proof['original_matches'],proof['independent_matches']),(1,1))
+            for private in (old.name,new.name,str(base),'TestPlayer','70816451','70816452',old_group):
+                self.assertNotIn(private,raw)
+
     def test_frozen_split_rejects_duplicate_or_unmatched_captures(self):
         roster = {'map': 'stock'}
         groups = {key: sha256(key.encode()).hexdigest() for key in ('first', 'second')}
@@ -106,8 +205,13 @@ class MatchedReplayTests(unittest.TestCase):
             evidence.write_text(json.dumps(dict(model_sha256=digest, input_sha256={
                 'split_report': sha256(report.read_bytes()).hexdigest()})))
             with patch('solbreaker.bot_position_policy.PositionPolicy.from_bytes', return_value='frozen'):
-                self.assertEqual(evaluation._position_input(model, evidence, report, split),
-                                 ('frozen', digest, sha256(evidence.read_bytes()).hexdigest()))
+                for schema in ('solbreaker-game-position-training-v1', 'solbreaker-seat-position-v1'):
+                    receipt = json.loads(evidence.read_bytes())
+                    evidence.write_text(json.dumps(dict(receipt, schema=schema)))
+                    self.assertEqual(evaluation._position_input(model, evidence, report, split),
+                                     ('frozen', digest, sha256(evidence.read_bytes()).hexdigest()))
+                with self.assertRaisesRegex(ValueError, 'provenance'):
+                    evaluation._position_input(model, evidence, report, split, expected_report_digest='different')
                 self.assertEqual(evaluation._position_input(model, None, report, split), ('frozen', digest, None))
                 for source in (model, report):
                     original = source.read_bytes()

@@ -266,6 +266,20 @@ When repeating the recorder-seat evaluation with other `--seed` values, use
 It averages seeds within each held-out game, counts each human game once and
 checks that all runs used the same lineups, available replay evidence and models.
 
+To evaluate a frozen model on new human games, put their replay paths in a
+second JSON array. Keep the original training manifest in `--inputs`.
+
+```sh
+.venv/bin/python -m solbreaker.bot_replay_evaluation --game "$game" --inputs replays.json --independent-inputs new-replays.json --report "$models/training-report.json" --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --loadouts recorded --spawns recorded --difficulty hard --output "$seat/independent.json"
+```
+
+The evaluator verifies every original stream against the frozen split. It checks
+each game's arena identity in the native recording and rejects another player's
+view of a game already present in either manifest. Output uses the
+`independent` partition. The repeated-seed summary recognizes it automatically.
+If a model was initialized with another dataset, checking that dataset for
+overlap requires its own records.
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.

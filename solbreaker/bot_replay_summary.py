@@ -14,11 +14,24 @@ ARMS = ('human', 'stock', 'learned')
 def _settings(report):
     if report['schema'] != 2:
         raise ValueError('The comparison requires version 2 direct-hit scorecards')
-    return {
+    settings = {
         **{key: report[key] for key in ('room_minutes', 'loadouts', 'difficulty', 'candidate_difficulty')},
         'spawns': report.get('spawns', 'standard'),
         **{key: report.get(key) for key in ('model_sha256', 'opening_sha256', 'position_sha256')},
     }
+    if report.get('partition') == 'independent':
+        proof = report['independent_evidence']
+        cards = report['scorecards']
+        digest = sha256('\n'.join(sorted(row['group'] for row in cards)).encode()).hexdigest()
+        if (any(row['partition'] != 'independent' for row in cards) or proof['independent_matches'] != len(cards)
+                or proof['independent_groups_sha256'] != digest or proof['original_matches'] < 1
+                or not proof['original_split_sha256']):
+            raise ValueError('Independent scorecards differ from their verified replay set')
+        settings['independent_evidence'] = proof
+        settings['position_training_report_sha256'] = report.get('position_training_report_sha256')
+    elif any(row['partition'] == 'independent' for row in report['scorecards']):
+        raise ValueError('Independent scorecards require independent evaluation provenance')
+    return settings
 
 
 def _values(row, arm):
@@ -51,8 +64,10 @@ def _indexed(report, section, partition):
     return rows
 
 
-def summarize(reports, partition='test'):
-    if not reports or partition not in ('train', 'tune', 'test', 'all'):
+def summarize(reports, partition=None):
+    if reports and partition is None:
+        partition = 'independent' if reports[0].get('partition') == 'independent' else 'test'
+    if not reports or partition not in ('train', 'tune', 'test', 'all', 'independent'):
         raise ValueError('Choose a partition and supply at least one matched evaluation')
     settings = _settings(reports[0])
     evidence_keys = []
@@ -106,7 +121,8 @@ def summarize(reports, partition='test'):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('evaluations', nargs='+', type=Path)
-    parser.add_argument('--partition', choices=('train', 'tune', 'test', 'all'), default='test')
+    parser.add_argument('--partition', choices=('train', 'tune', 'test', 'all', 'independent'),
+                        help='Defaults to independent for independent evaluations and test otherwise')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.resolve() in {p.resolve() for p in args.evaluations}:

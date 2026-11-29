@@ -9,51 +9,94 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import zipfile
 
-from .bot_demonstrations import read_capture
+from .bot_demonstrations import _Match, iter_records, read_capture
 from .bot_policy_evaluation import EquippedMatch, _load_team, evaluation_definitions, evaluation_map, run_match
-from .bot_reference import damage_context, reference_roster, replay_vehicles
+from .bot_reference import _validated_roster, damage_context, reference_roster
 from .bot_replay_loadouts import recorded_equipment, resolve_slot
 from .bot_replay_spawns import countdown_positions, match_spawns
 from .map_catalog import load_map_spec
 from .bot_training_output import stable_training_sources
 from .learned_bot import MAX_MODEL_BYTES, MovementPolicy
 from .practice_catalog import catalog
+from .replay_inspector import ReplayError
 from .resource_source import resolve_resource_root
 
 
 COUNTERS = ('won', 'draw', 'survived', 'shots', 'hits', 'penetrations', 'damage', 'kills')
 
 
-def _prepare(paths, split, loadouts='stock', spawns='standard'):
-    if spawns not in ('standard', 'recorded'):
-        raise ValueError('Unknown spawn source')
-    if loadouts not in ('stock', 'recorded'):
-        raise ValueError('Unknown loadout source')
+def _partition_groups(split):
     by_group = {}
     for label in ('train', 'tune', 'test'):
         for group in split[label]:
             if group in by_group:
                 raise ValueError('Training groups overlap')
             by_group[group] = label
+    return by_group
+
+
+def _reference(path, meta, data, loadouts, spawns):
+    if loadouts == 'stock' and spawns == 'standard':
+        return reference_roster(path)
+    public, reference = _validated_roster(path)
+    if loadouts == 'recorded':
+        reference['equipment'] = recorded_equipment(meta, data, public, reference)
+    if spawns == 'recorded':
+        reference['countdown'] = countdown_positions(meta, data, public, reference)
+    return reference
+
+
+def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_paths=None):
+    if spawns not in ('standard', 'recorded') or loadouts not in ('stock', 'recorded'):
+        raise ValueError('Unknown spawn or loadout source')
+    by_group = _partition_groups(split)
     cases, seen = [], set()
+    arenas = set()
     for path in paths:
         meta, data = read_capture(path)
         group = sha256(data).hexdigest()
         if group in seen or group not in by_group:
             raise ValueError('Duplicate replay or mismatch with the frozen training split')
         seen.add(group)
-        reference = reference_roster(path)
-        if loadouts == 'recorded' or spawns == 'recorded':
-            public = replay_vehicles(path)
-            if loadouts == 'recorded':
-                reference['equipment'] = recorded_equipment(meta, data, public, reference)
-            if spawns == 'recorded':
-                reference['countdown'] = countdown_positions(meta, data, public, reference)
-        cases.append((group, by_group[group], reference))
+        if independent_paths is None:
+            cases.append((group, by_group[group], _reference(path, meta, data, loadouts, spawns)))
+        else:
+            arena = _arena_identity(meta, data)
+            if arena in arenas:
+                raise ValueError('Original training split contains multiple recordings of the same arena')
+            arenas.add(arena)
     if set(by_group) != seen:
         raise ValueError('Supply every replay used in the frozen training split')
+    if independent_paths is not None:
+        if not seen:
+            raise ValueError('Independent evaluation requires a nonempty original replay split')
+        for path in independent_paths:
+            # Pin the archive while decoding its stream and corresponding scorecard.
+            with Path(path).open('rb') as archive:
+                meta, data = read_capture(archive)
+                group = sha256(data).hexdigest()
+                if group in seen:
+                    raise ValueError('Independent replay stream overlaps the original dataset or another independent input')
+                arena = _arena_identity(meta, data)
+                if arena in arenas:
+                    raise ValueError('Independent arena overlaps the original dataset or another independent input')
+                seen.add(group)
+                arenas.add(arena)
+                cases.append((group, 'independent', _reference(archive, meta, data, loadouts, spawns)))
     return sorted(cases)
+
+
+def _arena_identity(meta, data):
+    # The pinned Avatar base independently names its arena, map and Encounter mode.
+    match = _Match(meta)
+    for kind, when, payload in iter_records(data):
+        if kind == 0:
+            match.record(kind, when, payload)
+    if not match.avatar or match.arena <= 0:
+        raise ValueError('Replay lacks a verified Avatar arena identity')
+    return match.arena
 
 
 def _slot_stats(result, team, slot, vehicle):
@@ -152,7 +195,7 @@ def _pair(game, model, case, seed, opening=None, loadouts='stock', position=None
 
 def aggregate(rows):
     summary = {}
-    for label in ('test', 'tune', 'train', 'all'):
+    for label in ('test', 'tune', 'train', 'independent', 'all'):
         included = [row for row in rows if label == 'all' or row['partition'] == label]
         if not included:
             continue
@@ -177,13 +220,18 @@ def aggregate(rows):
     return summary
 
 
-def evaluate(game, model, paths, split, *, partition='test', seed=271828, jobs=1, progress=None, opening=None,
-             loadouts='stock', position=None, difficulty='normal', candidate_difficulty=None, spawns='standard'):
-    if partition not in ('train', 'test', 'tune', 'development', 'all') or jobs < 1:
+def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, progress=None, opening=None,
+             loadouts='stock', position=None, difficulty='normal', candidate_difficulty=None, spawns='standard',
+             independent_paths=None):
+    if partition is None:
+        partition = 'independent' if independent_paths is not None else 'test'
+    if (independent_paths is not None) != (partition == 'independent'):
+        raise ValueError('The independent partition requires independent inputs and evaluates only those games')
+    if partition not in ('train', 'test', 'tune', 'development', 'all', 'independent') or jobs < 1:
         raise ValueError('Invalid partition or job count')
     if difficulty not in ('normal', 'hard') or candidate_difficulty not in (None, 'normal', 'hard'):
         raise ValueError('Unknown recorder difficulty')
-    cases = [case for case in _prepare(paths, split, loadouts=loadouts, spawns=spawns)
+    cases = [case for case in _prepare(paths, split, loadouts=loadouts, spawns=spawns, independent_paths=independent_paths)
              if partition == 'all' or case[1] == partition or (partition == 'development' and case[1] != 'test')]
     if not cases:
         raise ValueError('Empty evaluation partition')
@@ -227,33 +275,45 @@ def evaluate(game, model, paths, split, *, partition='test', seed=271828, jobs=1
                             'Other ammunition, later player shell switches, equipment and consumables are unmatched.')
     else:
         report['scope'] += ' Every vehicle uses its stock modules and default ammunition.'
+    if partition == 'independent':
+        groups = {k: sorted(split[k]) for k in ('train', 'tune', 'test')}
+        report['independent_evidence'] = dict(
+            original_matches=sum(map(len, groups.values())), independent_matches=len(cases),
+            original_split_sha256=sha256(json.dumps(groups, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+            independent_groups_sha256=sha256('\n'.join(group for group, _, _ in cases).encode()).hexdigest())
+        report['scope'] += (' Each independent stream and Avatar-confirmed arena is distinct from every supplied '
+                            'original training, tuning and test match and every other independent match.')
     return report
 
 
-def _frozen_inputs(manifest, report_path, model_path=None):
+def _manifest_paths(manifest):
     entries = json.loads(manifest.read_text(encoding='utf-8'))
     if not isinstance(entries, list) or not entries or not all(isinstance(p, str) and p for p in entries):
         raise ValueError('Supply a JSON array of replay file paths')
-    paths = [manifest.parent / Path(p).expanduser() for p in entries]
+    return [manifest.parent / Path(p).expanduser() for p in entries]
+
+
+def _frozen_inputs(manifest, report_path, model_path=None, *, include_report_digest=False):
+    paths = _manifest_paths(manifest)
     with stable_training_sources((report_path, model_path)) as (report_file, model_file):
         report_data = report_file.read_bytes()
         if model_file is not None:
             with model_file.open('rb') as f:
                 data = f.read(MAX_MODEL_BYTES + 1)
     report = json.loads(report_data)
-    if model_path is None:
-        return paths, report['split'], None, None
-    if len(data) > MAX_MODEL_BYTES:
-        raise ValueError('Movement model is too large')
-    digest = sha256(data).hexdigest()
-    if report.get('model_sha256') != digest:
-        raise ValueError('Movement model does not match the frozen training report')
-    # Every worker receives the already-validated model, even if an input file
-    # is subsequently replaced while the simulations are running.
-    return paths, report['split'], MovementPolicy.from_dict(json.loads(data)), digest
+    policy = digest = None
+    if model_path is not None:
+        if len(data) > MAX_MODEL_BYTES:
+            raise ValueError('Movement model is too large')
+        digest = sha256(data).hexdigest()
+        if report.get('model_sha256') != digest:
+            raise ValueError('Movement model does not match the frozen training report')
+        policy = MovementPolicy.from_dict(json.loads(data))
+    result = paths, report['split'], policy, digest
+    return (*result, sha256(report_data).hexdigest()) if include_report_digest else result
 
 
-def _position_input(path, provenance_path, split_report, split):
+def _position_input(path, provenance_path, split_report, split, *, expected_report_digest=None):
     from .bot_position_policy import PositionPolicy
     with stable_training_sources((path, provenance_path, split_report)) as (source, evidence, original_report):
         with source.open('rb') as f:
@@ -265,9 +325,11 @@ def _position_input(path, provenance_path, split_report, split):
         training = evidence.read_bytes()
         report = original_report.read_bytes()
     manifest = json.loads(training)
+    report_digest = sha256(report).hexdigest()
     if (not isinstance(manifest, dict) or manifest.get('model_sha256') != digest
             or not isinstance(manifest.get('input_sha256'), dict)
-            or manifest['input_sha256'].get('split_report') != sha256(report).hexdigest()
+            or manifest['input_sha256'].get('split_report') != report_digest
+            or (expected_report_digest is not None and expected_report_digest != report_digest)
             or json.loads(report).get('split') != split):
         raise ValueError('Position training provenance differs from the supplied model or replay split')
     return policy, digest, sha256(training).hexdigest()
@@ -275,7 +337,8 @@ def _position_input(path, provenance_path, split_report, split):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--inputs', required=True, type=Path, help='Private JSON array of explicit replays')
+    parser.add_argument('--inputs', required=True, type=Path, help='Private JSON array of the original replays in the frozen split')
+    parser.add_argument('--independent-inputs', type=Path, help='Private JSON array of new replays to evaluate')
     parser.add_argument('--report', required=True, type=Path, help='Training report with frozen match split')
     parser.add_argument('--model', type=Path, help='Frozen fitted movement model')
     parser.add_argument('--position-policy', type=Path, help='Apply frozen minimap positioning to the recorder seat')
@@ -285,7 +348,8 @@ def main(argv=None):
     parser.add_argument('--opening-policy', type=Path, help='also apply a frozen opening to the same recorder seat')
     parser.add_argument('--game', required=True, type=Path, help='Pinned game resources')
     parser.add_argument('--output', required=True, type=Path, help='Aggregate private JSON result')
-    parser.add_argument('--partition', choices=('test', 'tune', 'train', 'development', 'all'), default='test')
+    parser.add_argument('--partition', choices=('test', 'tune', 'train', 'development', 'all', 'independent'),
+                        help='Defaults to test, or independent with --independent-inputs')
     parser.add_argument('--spawns', choices=('standard', 'recorded'), default='standard',
                         help='Use standard starts or unique game pads verified in the countdown')
     parser.add_argument('--loadouts', choices=('stock', 'recorded'), default='stock',
@@ -295,16 +359,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.position_report and not args.position_policy:
         parser.error('--position-report requires --position-policy')
+    if args.independent_inputs and args.position_policy and not args.position_report:
+        parser.error('Supply --position-report to verify this independent comparison against the original training report')
     if not (args.model or args.position_policy or args.opening_policy or
             (args.candidate_difficulty and args.candidate_difficulty != args.difficulty)):
         parser.error('Supply a candidate model or a different candidate difficulty')
     try:
-        paths, split, model, digest = _frozen_inputs(args.inputs, args.report, args.model)
-    except (ValueError, KeyError) as exc:
+        paths, split, model, digest, report_digest = _frozen_inputs(
+            args.inputs, args.report, args.model, include_report_digest=True)
+        independent = _manifest_paths(args.independent_inputs) if args.independent_inputs else None
+    except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
     game = resolve_resource_root(args.game)
-    inputs = [args.inputs, args.report, args.model, args.opening_policy, args.position_policy, args.position_report, *paths]
-    if args.output.resolve() in {Path(p).resolve() for p in inputs if p}:
+    inputs = [args.inputs, args.independent_inputs, args.report, args.model, args.opening_policy, args.position_policy,
+              args.position_report, *paths, *(independent or [])]
+    sources = {Path(p).resolve() for p in inputs if p}
+    if args.output.resolve() in sources or (args.output.exists() and any(
+            source.exists() and args.output.samefile(source) for source in sources)):
         parser.error('Output must be separate from inputs')
     opening = None
     if args.opening_policy:
@@ -317,13 +388,18 @@ def main(argv=None):
     if args.position_policy:
         try:
             position, position_digest, provenance = _position_input(
-                args.position_policy, args.position_report, args.report, split)
+                args.position_policy, args.position_report, args.report, split, expected_report_digest=report_digest)
         except (ValueError, KeyError) as exc:
             parser.error(str(exc))
-    result = evaluate(game, model, paths, split, partition=args.partition, seed=args.seed, jobs=args.jobs,
-                      opening=opening, loadouts=args.loadouts, spawns=args.spawns, position=position, difficulty=args.difficulty,
-                      candidate_difficulty=args.candidate_difficulty,
-                      progress=lambda current, total: print(f'Completed {current}/{total} matched pairs.', flush=True))
+    try:
+        result = evaluate(game, model, paths, split, partition=args.partition, seed=args.seed, jobs=args.jobs,
+                          opening=opening, loadouts=args.loadouts, spawns=args.spawns, position=position, difficulty=args.difficulty,
+                          candidate_difficulty=args.candidate_difficulty, independent_paths=independent,
+                          progress=lambda current, total: print(f'Completed {current}/{total} matched pairs.', flush=True))
+    except (OSError, KeyError, ValueError, ReplayError, zipfile.BadZipFile) as exc:
+        parser.error(str(exc))
+    if independent is not None:
+        result['independent_evidence']['training_report_sha256'] = report_digest
     if digest:
         result['model_sha256'] = digest
     if opening:
