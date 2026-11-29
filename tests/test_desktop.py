@@ -24,7 +24,7 @@ class DesktopTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.config = self.root/'preferences.json'
         Settings(state=str(self.root/'state'), client=str(self.root/'client'),
-                 connection=str(self.root/'state/connection.json'), gui_theme='light').save(self.config)
+                 connection=str(self.root/'state/connection.json'), gui_theme='light', gui_language='ru').save(self.config)
         self.window = Window(self.config, macos=False)
         self.window.show()
         self.app.processEvents()
@@ -98,6 +98,8 @@ class DesktopTests(unittest.TestCase):
                   patch.object(host.manager, 'run') as run):
                 host.refresh_status()
                 self.assertTrue(host.play_button.isEnabled())
+                self.assertEqual(host.play_button.text(), 'Open garage' if ready else 'Prepare game copy')
+                self.assertIn('live battles currently unavailable', host.mac_client_status.text())
                 host.play_button.click()
                 run.assert_called_once_with(action)
         replay = self.root / 'local.wotbreplay'
@@ -500,10 +502,10 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.test_home_fits_without_scrolling_and_uses_one_primary_action()
 
-    def test_english_selection_survives_reopening_and_old_config_defaults_to_russian(self):
+    def test_english_selection_survives_reopening_and_new_settings_default_to_english(self):
         from solbreaker.desktop import Window
         from solbreaker.management import Settings
-        self.assertEqual(Settings().gui_language, 'ru')
+        self.assertEqual(Settings().gui_language, 'en')
         with self.assertRaises(ValueError):
             Settings(gui_language='de')
         self.window.language_picker.setCurrentIndex(1)
@@ -519,7 +521,7 @@ class DesktopTests(unittest.TestCase):
         from solbreaker.desktop_i18n import ENGLISH, tr
         from solbreaker import desktop
         source = Path(desktop.__file__).parent
-        for filename in ('desktop.py', 'desktop_depot.py'):
+        for filename in ('desktop.py', 'desktop_depot.py', 'terminal.py'):
             tree = ast.parse((source/filename).read_text(encoding='utf-8'))
             strings = {node.value for node in ast.walk(tree)
                        if isinstance(node, ast.Constant) and isinstance(node.value, str)

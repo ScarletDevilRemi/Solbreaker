@@ -128,7 +128,7 @@ class Settings:
     reuse_native: bool = False
     play_mode: str = 'auto'
     gui_theme: str = 'dark'
-    gui_language: str = 'ru'
+    gui_language: str = 'en'
     remember_login: bool = True
     server_name: str = 'Solbreaker'
     sandbox: bool = False
@@ -176,8 +176,9 @@ class Settings:
                 and Path(self.connection).expanduser().resolve() == self.local_profile_path.resolve())
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, language=None):
         path = Path(path)
+        values = {}
         if path.exists():
             if path.stat().st_size > 65536:
                 raise ValueError('Файл настроек слишком большой')
@@ -199,6 +200,10 @@ class Settings:
             result.network = str(Path(result.state)/'network.toml')
         if not result.game:
             result.game = default_game()
+        if language is not None:
+            return replace(result, gui_language=language)
+        if 'gui_language' not in values and os.environ.get('SOLBREAKER_LANGUAGE') in ('en', 'ru'):
+            result.gui_language = os.environ['SOLBREAKER_LANGUAGE']
         return result
 
     def save(self, path):
@@ -381,7 +386,7 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
 
 
 class Job:
-    def __init__(self, action, argv, output):
+    def __init__(self, action, argv, output, *, language='en'):
         self.action = action
         self.started = False
         self.returncode = None
@@ -391,7 +396,7 @@ class Job:
         self.progress = {}
         self.process = subprocess.Popen(argv, cwd=PROJECT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
-            env=dict(os.environ, PYTHONUNBUFFERED='1', PYTHONUTF8='1'), bufsize=1,
+            env=dict(os.environ, PYTHONUNBUFFERED='1', PYTHONUTF8='1', SOLBREAKER_LANGUAGE=language), bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
         self.thread = threading.Thread(target=self._read, args=(output,), daemon=True)
         self.thread.start()
@@ -524,7 +529,7 @@ class Manager:
         if action == 'server':
             if self.server is not None and self.server.running:
                 raise ValueError('Сервер уже запущен из этого окна')
-            self.server = Job(action, command(action, self.settings), self.output)
+            self.server = Job(action, command(action, self.settings), self.output, language=self.settings.gui_language)
             self._server_exit_reported = False
             self._map_preparation = None
             self._last_prepared_map = None
@@ -557,14 +562,15 @@ class Manager:
             self._client_log = (private/'launcher-client.log', os.lseek(descriptor, 0, os.SEEK_END))
             with os.fdopen(descriptor, 'a') as log:
                 self.client = subprocess.Popen(argv, cwd=PROJECT,
-                    env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1'), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1', SOLBREAKER_LANGUAGE=self.settings.gui_language),
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
             self.notice = 'Клиент запускается. Журнал в private/launcher-client.log'
         else:
             if self.server is not None and self.server.running and action in ('prepare-server', 'network', 'lan', 'server-name', 'backup'):
                 raise ValueError('Сначала останови локальный сервер')
             self.job = Job(action, command(action, job_settings, interface=interface, depot=depot,
-                                           benchmark=benchmark), self.output)
+                                           benchmark=benchmark), self.output, language=job_settings.gui_language)
             if action == 'benchmark':
                 self.benchmark_report = html_output(Path(benchmark[0]).resolve())
         self.notice = {'server': 'Сервер запускается', 'prepare-server': 'Подготовка сервера',

@@ -21,7 +21,7 @@ from .build_info import COMPATIBILITY
 from .connection import atomic_write
 from .replay_inspector import ReplayError, load_replay
 from .replay_viewer import ViewerError, build_viewer_html, resolve_map
-from .desktop_i18n import tr
+from .desktop_i18n import MACOS_GAME_HELP, tr
 
 ASSETS = Path(__file__).with_name('assets')
 
@@ -783,11 +783,11 @@ class BenchmarkDialog(QDialog):
 class Window(QMainWindow):
     update_progress = Signal(str, object, object, object)
 
-    def __init__(self, config, *, macos=None):
+    def __init__(self, config, *, macos=None, language=None):
         super().__init__()
         self.macos = sys.platform == 'darwin' if macos is None else macos
         self.config = Path(config)
-        self.manager = Manager(Settings.load(config))
+        self.manager = Manager(Settings.load(config, language=language))
         self.update_kind = updates.package_kind(PROJECT)
         self.update_task = None
         self.benchmark_dialog = None
@@ -1849,7 +1849,7 @@ class Window(QMainWindow):
             self.host_status.setText(tr(status))
             can_prepare, prepared = self.macos_game_status()
             running = self.manager.client is not None and self.manager.client.poll() is None
-            self.play_button.setText(tr('Играть') if prepared else tr('Подготовить копию игры'))
+            self.play_button.setText(tr('Открыть ангар') if prepared else tr('Подготовить копию игры'))
             self.play_button.setEnabled(not self.manager.busy and not running and (prepared or can_prepare))
             if prepared:
                 detail = 'Игра откроется в отдельном контейнере. Используй только локальный аккаунт Solbreaker.'
@@ -1857,7 +1857,7 @@ class Window(QMainWindow):
                 detail = 'Лаунчер создаст отдельную копию приложения для локального сервера.'
             else:
                 detail = 'Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.'
-            self.mac_client_status.setText(tr(detail))
+            self.mac_client_status.setText(tr(detail) + '\n' + tr(MACOS_GAME_HELP))
             self.prepare_host_button.setEnabled(not self.manager.busy and status in (
                 'Сервер не подготовлен', 'Сервер остановлен', 'Ошибка запуска сервера'))
             self.language_picker.setEnabled(not self.manager.busy)
@@ -1902,13 +1902,13 @@ class Window(QMainWindow):
             event.accept()
 
 
-def run(config):
+def run(config, *, language=None):
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName('Solbreaker')
     if sys.platform != 'darwin':
         app.setStyle('Fusion')
         app.setFont(QFont('Segoe UI' if sys.platform == 'win32' else 'DejaVu Sans', 10))
     app.setStyleSheet(STYLE)
-    window = Window(config)
+    window = Window(config, language=language)
     window.show()
     return app.exec()

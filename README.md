@@ -30,6 +30,11 @@ build-pinned executable and UI adapters. [Client patches](docs/CLIENT_PATCHES.md
 
 ## Start playing
 
+The desktop and terminal launchers default to English. The language selector
+at the top of the desktop window saves your preference. To open the terminal launcher
+in Russian, run `./launch-tui.sh --language ru` on macOS or Linux, or
+`launch-tui.cmd --language ru` on Windows.
+
 ### macOS
 
 Use the fork's **feat/macos-port** branch for the native Finder launcher,
@@ -56,7 +61,7 @@ run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
    connection. It has its own macOS sandbox and login storage. Keep the
    source app available to the server. Repeating preparation with the same
    profile reuses the signed copy.
-4. Click **Play**. The launcher starts a stopped local server, waits for
+4. Click **Open garage**. The launcher starts a stopped local server, waits for
    readiness and opens the separate game. First launch may show the game's
    language and license screens. Use only a local Solbreaker account. Setup
    writes the initial credentials to `data/private/initial-login.txt`.
@@ -95,7 +100,7 @@ command in a separate terminal to open the game.
 .venv/bin/python -m solbreaker launch-client --lab lab-client --connection data/connection.json
 ```
 
-`./launch-tui.sh` provides the same local preparation and Play actions in
+`./launch-tui.sh` provides the same local preparation and **Open garage** actions in
 the terminal. To host for Windows or Proton, select the compatible Windows
 11.21 Steam depot in **Game resources** and prepare a server with that build.
 Update the macOS port from its Git branch.
@@ -106,6 +111,8 @@ client.** The first standard match on Mines returned to the garage during
 loading because the client could not read the server’s 11.21 `Avatar`
 fields. The server now declines battle starts from the garage and training
 rooms, and attempts to rejoin a live battle, before loading the arena.
+In the native game, the player dismissed the battle notice and selected
+the M48 Patton in the garage.
 In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
 ran at 60 simulation steps per second.
 

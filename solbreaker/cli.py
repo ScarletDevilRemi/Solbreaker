@@ -92,6 +92,7 @@ def main(argv=None):
     for mode in ('gui', 'tui'):
         interface = commands.add_parser(mode, help='Open the Solbreaker management interface')
         interface.add_argument('--config', type=Path, default=Path('runtime/manager.json'))
+        interface.add_argument('--language', choices=('en', 'ru'), help='Launcher language (default: saved preference or English)')
     launch = commands.add_parser('launch-client', help='Launch an idle prepared client with its private profile')
     launch.add_argument('--lab', type=Path, required=True)
     launch_origin = launch.add_mutually_exclusive_group()
@@ -134,7 +135,7 @@ def main(argv=None):
                     from .terminal import run
             except ImportError as error:
                 parser.exit(1, f'Install interface dependencies with python tools/install_dependencies.py --profile {args.command}. {error}\n')
-            return run(args.config)
+            return run(args.config, language=args.language)
         elif args.command == 'benchmark':
             from .server_benchmark import run
             return run(args)

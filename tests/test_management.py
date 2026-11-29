@@ -16,6 +16,20 @@ from solbreaker.management_tasks import backup_state
 
 
 class ManagementTests(unittest.TestCase):
+    def test_language_default_overrides_and_saved_preferences(self):
+        with TemporaryDirectory() as temporary, patch.dict(os.environ, {'SOLBREAKER_LANGUAGE': ''}):
+            config = Path(temporary)/'manager.json'
+            self.assertEqual(Settings.load(config).gui_language, 'en')
+            config.write_text('{"host": "127.0.0.1"}')
+            self.assertEqual(Settings.load(config).gui_language, 'en')
+            with patch.dict(os.environ, {'SOLBREAKER_LANGUAGE': 'ru'}):
+                self.assertEqual(Settings.load(config).gui_language, 'ru')
+                Settings(gui_language='en').save(config)
+                self.assertEqual(Settings.load(config).gui_language, 'en')
+            Settings(gui_language='ru').save(config)
+            self.assertEqual(Settings.load(config).gui_language, 'ru')
+            self.assertEqual(Settings.load(config, language='en').gui_language, 'en')
+
     def test_failed_job_surfaces_diagnosis_and_keeps_technical_details(self):
         manager = Manager(Settings())
         error = 'OSError: [WinError 112] There is not enough space on the disk'
@@ -68,12 +82,12 @@ class ManagementTests(unittest.TestCase):
             (client/'client').mkdir(parents=True)
             (client/'manifest.json').touch()
             (client/'client/wotblitz.exe').touch()
-            manager = Manager(Settings(client=str(client), play_mode='local'))
+            manager = Manager(Settings(client=str(client), play_mode='local', gui_language='ru'))
             replay = str(Path(temporary)/'Пример & бой.wotbreplay')
             server = Mock(running=True, started=False)
             with (patch('solbreaker.management.sys.platform', 'linux'),
                   patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
-                  patch('solbreaker.management.Job', return_value=server),
+                  patch('solbreaker.management.Job', return_value=server) as server_job,
                   patch('solbreaker.management.subprocess.Popen') as play):
                 manager.run('play', replay=replay)
                 play.assert_not_called()
@@ -82,6 +96,8 @@ class ManagementTests(unittest.TestCase):
                 manager.drain()
             argv = play.call_args.args[0]
             self.assertEqual(argv[argv.index('--replay')+1], replay)
+            self.assertEqual(server_job.call_args.kwargs['language'], 'ru')
+            self.assertEqual(play.call_args.kwargs['env']['SOLBREAKER_LANGUAGE'], 'ru')
             self.assertIsNone(manager._pending_play)
 
     def test_windows_server_uses_selected_state_and_owned_stdin(self):

@@ -27,4 +27,14 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(app.query_one('#play').disabled)
                     self.assertTrue(list(app.query('#prepare-server')))
                 labels = [str(widget.content) for widget in app.query(Label)]
+                self.assertIn('Compatible game folder', labels)
+                self.assertFalse(any('а' <= char.lower() <= 'я' for text in labels for char in text))
+                if sys.platform == 'darwin':
+                    self.assertEqual(str(app.query_one('#play').label), 'Open garage')
+                    self.assertTrue(any('live battles currently unavailable' in text for text in labels))
+            app = Terminal(config, language='ru')
+            async with app.run_test(size=(120, 40)):
+                labels = [str(widget.content) for widget in app.query(Label)]
                 self.assertIn('Папка совместимой сборки', labels)
+                if sys.platform == 'darwin':
+                    self.assertEqual(str(app.query_one('#play').label), 'Открыть ангар')
