@@ -404,6 +404,7 @@ solbreaker/loadout_effects.py
 solbreaker/loadouts.py
 solbreaker/localization.py
 solbreaker/login_preferences.py
+solbreaker/macos_metrics.py
 solbreaker/mad_games.py
 solbreaker/management.py
 solbreaker/management_tasks.py
@@ -584,6 +585,7 @@ tests/test_windows_bundle.py
 tests/test_windows_python.py
 tools/audit_repository.py
 tools/build_contact_queries.py
+tools/build_macos_app.py
 tools/build_native.py
 tools/build_proving_ground.py
 tools/build_release.py
@@ -592,6 +594,7 @@ tools/create-shortcut.vbs
 tools/install_dependencies.py
 tools/launch_gui.pyw
 tools/launcher-python.sh
+tools/macos_launcher.m
 tools/package_source.py
 tools/rapier_fixture.py
 tools/refresh_wsl_network.py

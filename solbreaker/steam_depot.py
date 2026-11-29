@@ -47,6 +47,8 @@ def steam_roots(hint=''):
                 pass
         if os.environ.get('PROGRAMFILES(X86)'):
             roots.append(Path(os.environ['PROGRAMFILES(X86)'])/'Steam')
+    elif sys.platform == 'darwin':
+        roots.append(Path.home()/'Library/Application Support/Steam')
     else:
         roots += [Path.home()/'.steam/root', Path.home()/'.local/share/Steam',
                   Path.home()/'.var/app/com.valvesoftware.Steam/.local/share/Steam']

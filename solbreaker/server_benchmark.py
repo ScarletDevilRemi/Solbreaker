@@ -66,6 +66,14 @@ def host_info():
         installed = ctypes.c_ulonglong()
         if query(ctypes.byref(installed)):
             ram = installed.value * 1024
+    elif sys.platform == 'darwin':
+        import subprocess
+        try:
+            values = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'machdep.cpu.brand_string',
+                                              'hw.memsize'], text=True, timeout=2).splitlines()
+            cpu, ram = values[0].strip(), int(values[1])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pass
     elif sys.platform == 'linux':
         try:
             cpu = next(value.strip() for row in Path('/proc/cpuinfo').read_text().splitlines()
@@ -103,6 +111,9 @@ def windows_process(pid):
 
 def process_memory(pid=None):
     """Current/peak resident bytes for one process."""
+    if sys.platform == 'darwin':
+        from .macos_metrics import process_memory as darwin_memory
+        return darwin_memory(pid)
     if sys.platform == 'win32':
         import ctypes as c
         from ctypes import wintypes as w
@@ -151,6 +162,9 @@ def udp_receive_drops(transports):
 
 
 def owner_cpu_times(pids):
+    if sys.platform == 'darwin':
+        from .macos_metrics import process_usage
+        return {pid: usage[1] for pid in pids if (usage := process_usage(pid)) is not None}
     if sys.platform == 'win32':
         import ctypes as c
         from ctypes import wintypes as w
