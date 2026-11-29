@@ -33,7 +33,9 @@ build-pinned executable and UI adapters. [Client patches](docs/CLIENT_PATCHES.md
 The desktop and terminal launchers default to English. The language selector
 at the top of the desktop window saves your preference. To open the terminal launcher
 in Russian, run `./launch-tui.sh --language ru` on macOS or Linux, or
-`launch-tui.cmd --language ru` on Windows.
+`launch-tui.cmd --language ru` on Windows. The private game also starts in
+English. To change the game language, open **Settings → Other → Language**
+in the garage. The game remembers your selection.
 
 ### macOS
 
@@ -63,7 +65,7 @@ run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
    profile reuses the signed copy.
 4. Click **Open garage**. The launcher starts a stopped local server, waits for
    readiness and opens the separate game. First launch may show the game's
-   language and license screens. Use only a local Solbreaker account. Setup
+   license screen. Use only a local Solbreaker account. Setup
    writes the initial credentials to `data/private/initial-login.txt`.
    Choose **Window → Exit Full Screen** or press **Control–Command–F**
    to use the game in a normal window.
