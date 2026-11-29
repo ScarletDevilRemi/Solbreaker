@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
 
-from .build_info import BUILD_SHA256, VERSION
+from .build_info import BUILD_SHA256, MACOS_BUILD_SHA256, MACOS_VERSION, VERSION
 from .connection import CONNECTION_PROFILE_MAX_BYTES, validate_connection_profile
 from .network import PRIVATE, VPN_NETWORKS, ipv4, vpn_network
 
@@ -28,6 +28,7 @@ PORT = 39068
 MAGIC = b'Solbreaker-LAN\x01'
 NONCE_SIZE = 16
 MAX_SERVERS = 16
+BUILD_PINS = {VERSION: BUILD_SHA256, MACOS_VERSION: MACOS_BUILD_SHA256}
 TAILNET = ipaddress.IPv4Network('100.64.0.0/10')
 
 
@@ -105,8 +106,11 @@ def fetch_server(address, port, *, source=None):
         document = json.loads(profile)
         if not isinstance(document, dict) or document.get('version') != 1:
             return None
+        version = document.get('game_version')
+        if not isinstance(version, str) or version not in BUILD_PINS:
+            return None
         network, _, _, name = validate_connection_profile(
-            document, dict(version=VERSION, exe_sha256=BUILD_SHA256, http_port=18080, login_port=20016))
+            document, dict(version=version, exe_sha256=BUILD_PINS[version], http_port=18080, login_port=20016))
         endpoint = urlsplit(network.advertise_http)
         if (endpoint.scheme != 'http' or (endpoint.hostname, endpoint.port) != (address, port)
                 or network.advertise_login.host != address or network.advertise_base.host != address):

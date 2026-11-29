@@ -50,6 +50,14 @@ def _identity(installation, profile):
     return f'{ID_PREFIX}i{installation}.p{digest[:24]}'
 
 
+def _same_connection(first, second):
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return False
+    # A server rename does not change routing, trust or the native region.
+    return {k: v for k, v in first.items() if k != 'server_name'} == {
+        k: v for k, v in second.items() if k != 'server_name'}
+
+
 def _private_path(root, relative):
     path = root / relative
     if path.resolve(strict=True) != path:
@@ -83,7 +91,7 @@ def is_prepared(lab, connection=None):
         return False
     try:
         _, current = _read_state(Path(lab).expanduser().resolve(strict=True))
-        return connection is None or current == read_connection_profile(connection)
+        return connection is None or _same_connection(current, read_connection_profile(connection))
     except (OSError, ValueError, TypeError, KeyError, ExpatError, plistlib.InvalidFileException):
         return False
 
@@ -173,7 +181,8 @@ def _replace_bundle(staged, current):
 
 def _configure_locked(lab, profile, *, upgrade=False):
     manifest, current = _read_state(lab)
-    if profile == current:
+    validate_connection_profile(profile, dict(PIN, http_port=18080, login_port=20016))
+    if _same_connection(profile, current):
         info = plistlib.loads(_private_path(lab / APP, 'Contents/Info.plist').read_bytes())
         if not upgrade or 'SolbreakerResourceHashes' in info:
             return False
@@ -239,13 +248,18 @@ def connect(lab, *, profile=None, url=None):
     return dict(server_id=selected['server_id'], restart_required=changed)
 
 
-def launch(lab, *, profile=None, url=None, replay=None):
+def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
     lab = Path(lab).expanduser().resolve(strict=True)
     if not is_prepared(lab):
         raise ValueError('Select a prepared native macOS game client folder')
     with client_configuration_access(lab):
         selected = _requested_profile(profile, url)
         if selected is not None:
+            if refresh_lan and replay is None:
+                from .management_tasks import refresh_lan_profile
+                manifest, current = _read_state(lab)
+                network_settings = dict(manifest, server_id=current['server_id'], http_port=18080, login_port=20016)
+                selected = refresh_lan_profile(lab, network_settings, selected, current=current)
             _configure_locked(lab, selected)
         manifest, current = _read_state(lab)
         _verify_launch(lab / APP, _identity(manifest['installation_id'], current))

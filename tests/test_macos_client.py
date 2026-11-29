@@ -74,7 +74,11 @@ class NativeGameTests(unittest.TestCase):
         count = len(self.calls)
         self.prepare()
         self.assertEqual(len(self.calls), count)
-        self.assertEqual(macos_client.launch(self.lab, profile=self.connection), 0)
+        self.connection.write_text(json.dumps({**self.profile, 'server_name': 'Renamed server'}))
+        self.assertTrue(macos_client.is_prepared(self.lab, self.connection))
+        self.assertFalse(macos_client.connect(self.lab, profile=self.connection)['restart_required'])
+        self.assertEqual(len(self.calls), count)
+        self.assertEqual(macos_client.launch(self.lab, profile=self.connection, refresh_lan=True), 0)
         self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone)])
 
     def test_rejects_donor_destination_and_invalid_profile(self):

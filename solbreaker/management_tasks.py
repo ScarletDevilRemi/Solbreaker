@@ -91,9 +91,9 @@ def refresh_client_resources(lab, manifest, lighting):
 def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None, refresh_lan=False):
     if native_macos_client():
         from .macos_client import launch
-        if auto_login is not None or lighting is not None or refresh_lan:
+        if auto_login is not None or lighting is not None:
             raise ValueError('These Proton/Windows game settings do not apply to the native Mac game')
-        return launch(lab, profile=profile, url=url, replay=replay)
+        return launch(lab, profile=profile, url=url, replay=replay, refresh_lan=refresh_lan)
     if replay is not None:
         replay = Path(replay).expanduser().resolve()
         if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
@@ -209,7 +209,7 @@ def fetch_profile(url):
     return data
 
 
-def refresh_lan_profile(lab, manifest, selected):
+def refresh_lan_profile(lab, manifest, selected, *, current=None):
     from . import discovery
 
     def endpoint(profile):
@@ -226,7 +226,7 @@ def refresh_lan_profile(lab, manifest, selected):
     identity = selected['server_id']
     candidates = {selected_endpoint: selected}
     if manifest.get('server_id') == identity:
-        active = connection_profile(lab)
+        active = current if current is not None else connection_profile(lab)
         if (active_endpoint := endpoint(active)) is not None:
             candidates[active_endpoint] = active
     offline = None
