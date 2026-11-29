@@ -123,8 +123,7 @@ def main(argv=None):
     if args.command == 'camouflage' and args.vehicles and (args.set is not None or args.clear):
         camouflage.error('--vehicles cannot be combined with --set or --clear')
     try:
-        if args.command in ('prepare-client', 'prepare-client-registration', 'launch-client',
-                            'connect-client', 'import-connection', 'restore-t49-textures'):
+        if args.command in ('prepare-client-registration', 'restore-t49-textures'):
             from .platform_runtime import require_game_client
             require_game_client()
         if args.command in ('gui', 'tui'):
@@ -180,15 +179,8 @@ def main(argv=None):
             from .connection import export_connection
             result = export_connection(args.state, args.output)
         elif args.command == 'connect-client':
-            from .client_lock import client_configuration_access
-            from .platform_runtime import require_executable_idle
-            from .connection import connect_client
-            from .client_tls import configure_environment
-            with client_configuration_access(args.lab):
-                require_executable_idle(args.lab.resolve()/'client/wotblitz.exe')
-                result = connect_client(args.lab, args.connection)
-                manifest = json.loads((args.lab/'manifest.json').read_text())
-                configure_environment({}, args.lab, manifest)
+            from .management_tasks import import_connection
+            result = import_connection(args.lab, profile=args.connection)
         elif args.command == 'restore-t49-textures':
             from .client_t49_textures import restore
             result = restore(args.lab, args.source)

@@ -22,8 +22,12 @@ def _platform():
     return sys.platform
 
 
+def native_macos_client():
+    return _platform() == 'darwin'
+
+
 def require_game_client():
-    """Reject unsupported native Mac client operations before changing a lab."""
+    """Guard PE-specific upgrades on macOS before changing a lab."""
     if _platform() == 'darwin':
         raise ValueError(MACOS_CLIENT_MESSAGE)
 

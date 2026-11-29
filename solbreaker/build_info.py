@@ -9,8 +9,8 @@ STEAM_APP = 444200
 STEAM_DEPOT = 444202
 STEAM_MANIFEST = 7369903689024228557
 MACOS_CLIENT_MESSAGE = (
-    'The native macOS game client requires a separate compatibility adapter. '
-    'The macOS server can use resources from World of Tanks Blitz 11.22.189 or the supported Windows depot.'
+    'This Windows game modification is unavailable for the native macOS game client. '
+    'Use prepare-client with the World of Tanks Blitz 11.22.189 Mac app.'
 )
 SERVER_NAME = 'Solbreaker'
 LEGACY_SERVER_NAME = 'Local PoC'

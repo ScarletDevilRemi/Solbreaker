@@ -17,7 +17,7 @@ import zipfile
 from .connection import (CONNECTION_PROFILE_MAX_BYTES, apply_client_profile, atomic_write, connect_client,
                          connection_profile, ensure_lab, read_connection_profile, validate_connection_profile)
 from .client_lock import client_configuration_access
-from .platform_runtime import require_executable_idle, require_game_client
+from .platform_runtime import native_macos_client, require_executable_idle
 from .storage import account_access
 
 
@@ -89,7 +89,11 @@ def refresh_client_resources(lab, manifest, lighting):
 
 
 def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None, refresh_lan=False):
-    require_game_client()
+    if native_macos_client():
+        from .macos_client import launch
+        if auto_login is not None or lighting is not None or refresh_lan:
+            raise ValueError('These Proton/Windows game settings do not apply to the native Mac game')
+        return launch(lab, profile=profile, url=url, replay=replay)
     if replay is not None:
         replay = Path(replay).expanduser().resolve()
         if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
@@ -251,7 +255,9 @@ def _apply_connection(lab, profile, url):
 
 
 def import_connection(lab, *, profile=None, url=None):
-    require_game_client()
+    if native_macos_client():
+        from .macos_client import connect
+        return connect(lab, profile=profile, url=url)
     with client_configuration_access(lab):
         lab, _ = ensure_lab(lab)
         require_executable_idle(lab/'client/wotblitz.exe')

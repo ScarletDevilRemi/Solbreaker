@@ -1,0 +1,259 @@
+"""Build a separately signed, sandboxed local game from its owner's Mac app."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import tempfile
+import uuid
+from xml.parsers.expat import ExpatError
+
+import yaml
+
+from . import dvpl
+from .bootstrap import initial_regions
+from .build_info import MACOS_BUILD_SHA256, MACOS_VERSION
+from .client_lock import client_configuration_access
+from .connection import (REGIONS, atomic_write, read_connection_profile, regions_config,
+                         validate_connection_profile)
+from .resource_copy import activate_no_replace
+from .resource_source import inspect_server_game
+from .setup_progress import report
+
+APP = 'Solbreaker Local Game.app'
+RUNTIME = 'macos-native'
+EXECUTABLE = 'World of Tanks Blitz'
+PROFILE = 'SolbreakerConnection.json'
+CONNECTION_FILES = (*REGIONS, 'server_config_urls.yaml.dvpl', 'loginapp_wot.pubkey.dvpl')
+ENTITLEMENTS = {'com.apple.security.' + key: True
+                for key in ('app-sandbox', 'network.client', 'network.server')}
+PIN = dict(version=MACOS_VERSION, exe_sha256=MACOS_BUILD_SHA256)
+ID_PREFIX = 'org.solbreaker.localgame.'
+
+
+def _run(args):
+    process = subprocess.run(args, capture_output=True, text=True)
+    if process.returncode:
+        raise ValueError(f'{Path(args[0]).name}: {process.stderr.strip() or process.returncode}')
+    return process.stdout
+
+
+def _encoded(profile):
+    return (json.dumps(profile, sort_keys=True, ensure_ascii=True) + '\n').encode()
+
+
+def _identity(installation, profile):
+    digest = hashlib.sha256(_encoded(profile)).hexdigest()
+    return f'{ID_PREFIX}i{installation}.p{digest[:24]}'
+
+
+def _private_path(root, relative):
+    path = root / relative
+    if path.resolve(strict=True) != path:
+        raise ValueError(f'Expected a private game path: {relative}')
+    return path
+
+
+def _read_state(lab):
+    manifest = json.loads(_private_path(lab, 'manifest.json').read_bytes())
+    if not isinstance(manifest, dict):
+        raise ValueError('Invalid native game manifest')
+    installation = manifest.get('installation_id')
+    if (manifest.get('runtime') != RUNTIME or not isinstance(installation, str)
+            or not re.fullmatch('[0-9a-f]{32}', installation)
+            or any(manifest.get(key) != value for key, value in PIN.items())):
+        raise ValueError('Select a prepared native macOS game client folder')
+    app = _private_path(lab, APP)
+    profile = read_connection_profile(_private_path(app, 'Contents/Resources/' + PROFILE))
+    with _private_path(app, 'Contents/Info.plist').open('rb') as stream:
+        info = plistlib.load(stream)
+    if (not isinstance(info, dict) or info.get('CFBundleIdentifier') != _identity(installation, profile)
+            or info.get('CFBundleExecutable') != EXECUTABLE
+            or not _private_path(app, 'Contents/MacOS/' + EXECUTABLE).is_file()):
+        raise ValueError('The native game copy does not match its prepared installation')
+    return manifest, profile
+
+
+def is_prepared(lab, connection=None):
+    """Cheap status for the launcher. Expensive seal checks run during preparation."""
+    if not lab:
+        return False
+    try:
+        _, current = _read_state(Path(lab).expanduser().resolve(strict=True))
+        return connection is None or current == read_connection_profile(connection)
+    except (OSError, ValueError, TypeError, KeyError, ExpatError, plistlib.InvalidFileException):
+        return False
+
+
+def _resource_hashes(app):
+    data = _private_path(app, 'Contents/Resources/Data')
+    return {name: hashlib.sha256(_private_path(data, name).read_bytes()).hexdigest()
+            for name in CONNECTION_FILES}
+
+
+def _verify_launch(app, identity):
+    # Apple verifies the signed Info.plist and code quickly. The protected hashes
+    # cover each resource which selects the authentication server or its key.
+    _run(['/usr/bin/codesign', '--verify', '--ignore-resources', '--all-architectures',
+          f'-R=identifier "{identity}"', app])
+    with _private_path(app, 'Contents/Info.plist').open('rb') as stream:
+        info = plistlib.load(stream)
+    if 'SolbreakerResourceHashes' not in info:
+        # First locally prepared copies predate the short connection-only check.
+        _run(['/usr/bin/codesign', '--verify', '--strict', '--all-architectures', app])
+    elif info['SolbreakerResourceHashes'] != _resource_hashes(app):
+        raise ValueError('The prepared native game connection resources have changed')
+
+
+def _seal(app, installation, profile, data, entitlements_path):
+    resources = _private_path(app, 'Contents/Resources')
+    locales = regions_config(initial_regions(resources, data.advertise_http), data)
+    raw = dvpl.encode(yaml.safe_dump(locales, sort_keys=False, allow_unicode=True).encode())
+    for name in REGIONS:
+        atomic_write(_private_path(resources, 'Data/' + name), raw)
+    urls = dict(Location1=data.advertise_http + '/conf', Location2=data.advertise_http + '/conf')
+    atomic_write(_private_path(resources, 'Data/server_config_urls.yaml.dvpl'),
+                 dvpl.encode(yaml.safe_dump(urls).encode()))
+    atomic_write(_private_path(resources, 'Data/loginapp_wot.pubkey.dvpl'),
+                 dvpl.encode(profile['login_public_key'].encode('ascii')))
+    atomic_write(resources / PROFILE, _encoded(profile))
+
+    path = _private_path(app, 'Contents/Info.plist')
+    with path.open('rb') as stream:
+        info = plistlib.load(stream)
+    identity = _identity(installation, profile)
+    info.update(CFBundleIdentifier=identity, CFBundleName='Solbreaker Local Game',
+                CFBundleDisplayName='Solbreaker Local Game', SolbreakerResourceHashes=_resource_hashes(app))
+    for key in ('CFBundleURLTypes', 'CFBundleDocumentTypes', 'UTExportedTypeDeclarations'):
+        info.pop(key, None)
+    atomic_write(path, plistlib.dumps(info))
+    entitlements_path.write_bytes(plistlib.dumps(ENTITLEMENTS))
+    _run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', identity,
+          '--entitlements', entitlements_path, app])
+    _run(['/usr/bin/codesign', '--verify', '--strict', '--all-architectures', app])
+
+
+def _source(selection):
+    facts = inspect_server_game(selection)
+    if facts['version'] != MACOS_VERSION:
+        raise ValueError('Select the World of Tanks Blitz 11.22.189 native macOS app')
+    return Path(facts['game']).parent.parent
+
+
+def _build(source, destination, installation, profile):
+    network, _, certificate, _ = validate_connection_profile(profile, dict(PIN, http_port=18080, login_port=20016))
+    if certificate:
+        raise ValueError('The native client requires HTTPS signed by an already trusted CA, or a local HTTP profile')
+    report('Copying the game with copy-on-write where supported…')
+    _run(['/bin/cp', '-cR', source, destination])
+    # Validate the snapshot which will actually be used, including Apple's
+    # original resource seal, in case a store update raced the copy.
+    report('Verifying the original Mac game…')
+    _run(['/usr/bin/codesign', '--verify', '--strict', '--all-architectures',
+          '-R=anchor apple generic and identifier "net.wargaming.wotblitz.macos"', destination])
+    with _private_path(destination, 'Contents/MacOS/' + EXECUTABLE).open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != MACOS_BUILD_SHA256:
+            raise ValueError('The original game changed during preparation. Retry with the supported build.')
+    report('Configuring and signing the separate Mac game…')
+    _seal(destination, installation, profile, network, destination.parent / 'local-entitlements.plist')
+
+
+def _replace_bundle(staged, current):
+    """Swap the complete, verified bundle in one filesystem operation."""
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(staged), os.fsencode(current), 2):  # RENAME_SWAP
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(current))
+
+
+def _configure_locked(lab, profile, *, upgrade=False):
+    manifest, current = _read_state(lab)
+    if profile == current:
+        info = plistlib.loads(_private_path(lab / APP, 'Contents/Info.plist').read_bytes())
+        if not upgrade or 'SolbreakerResourceHashes' in info:
+            return False
+    installation = manifest['installation_id']
+    if _run(['/usr/bin/lsappinfo', 'find', 'bundleid=' + _identity(installation, current)]).strip():
+        raise ValueError('Quit this native game before changing its connection')
+    source = _source(manifest['game'])
+    with tempfile.TemporaryDirectory(prefix='.solbreaker-client-', dir=lab) as temporary:
+        staged = Path(temporary) / APP
+        _build(source, staged, installation, profile)
+        _replace_bundle(staged, lab / APP)
+    return True
+
+
+def prepare(game, destination, profile_path):
+    profile = read_connection_profile(profile_path)
+    source = _source(game)
+    destination = Path(destination).expanduser()
+    if destination.is_symlink():
+        raise ValueError('Choose a private client directory')
+    lab = destination.resolve()
+    if source == lab or source in lab.parents or lab in source.parents:
+        raise ValueError('The native game copy must be outside the original app')
+    if lab.exists():
+        if not is_prepared(lab):
+            raise ValueError('Choose an absent client folder or an existing prepared native client')
+        with client_configuration_access(lab):
+            _configure_locked(lab, profile, upgrade=True)
+    else:
+        lab.parent.mkdir(parents=True, exist_ok=True)
+        installation = uuid.uuid4().hex
+        with tempfile.TemporaryDirectory(prefix='.solbreaker-client-', dir=lab.parent) as temporary:
+            stage = Path(temporary) / 'installation'
+            stage.mkdir(mode=0o700)
+            (stage / 'private').mkdir(mode=0o700)
+            _build(source, stage / APP, installation, profile)
+            (stage / 'local-entitlements.plist').unlink()
+            manifest = dict(PIN, runtime=RUNTIME, client_only=True, installation_id=installation,
+                            game=str(source / 'Contents/Resources'), client=str(lab / APP))
+            atomic_write(stage / 'manifest.json', _encoded(manifest))
+            activate_no_replace(stage, lab)
+    return dict(client=str(lab), application=str(lab / APP), runtime=RUNTIME)
+
+
+def _requested_profile(path, url):
+    if path is not None:
+        return read_connection_profile(path)
+    if url:
+        from .management_tasks import fetch_profile
+        return json.loads(fetch_profile(url))
+    return None
+
+
+def connect(lab, *, profile=None, url=None):
+    lab = Path(lab).expanduser().resolve(strict=True)
+    if not is_prepared(lab):
+        raise ValueError('Select a prepared native macOS game client folder')
+    selected = _requested_profile(profile, url)
+    if selected is None:
+        raise ValueError('Select a connection profile')
+    with client_configuration_access(lab):
+        changed = _configure_locked(lab, selected)
+    return dict(server_id=selected['server_id'], restart_required=changed)
+
+
+def launch(lab, *, profile=None, url=None, replay=None):
+    lab = Path(lab).expanduser().resolve(strict=True)
+    if not is_prepared(lab):
+        raise ValueError('Select a prepared native macOS game client folder')
+    with client_configuration_access(lab):
+        selected = _requested_profile(profile, url)
+        if selected is not None:
+            _configure_locked(lab, selected)
+        manifest, current = _read_state(lab)
+        _verify_launch(lab / APP, _identity(manifest['installation_id'], current))
+        args = ['/usr/bin/open', '-W', '-a', str(lab / APP)]
+        if replay is not None:
+            replay = Path(replay).expanduser().resolve(strict=True)
+            if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
+                raise ValueError('Select a .wotbreplay file')
+            args.append(str(replay))
+        _run(args)
+        return 0

@@ -8,14 +8,18 @@ import tempfile
 
 from .connection import REGIONS, atomic_write, connect_client
 from .managed_depot import MARKER, is_managed_source
-from .platform_runtime import require_game_client
+from .platform_runtime import native_macos_client
 from .resource_copy import activate_no_replace, copy_resource_tree, resource_tree_facts
 from .resource_source import inspect_game
 from .setup_progress import report, report_copy
 
 
 def prepare(game, destination, profile, *, windows=False, proton=None, steam=None):
-    require_game_client()
+    if native_macos_client():
+        from .macos_client import prepare as prepare_macos
+        if windows or proton is not None or steam is not None:
+            raise ValueError('The native macOS game client uses the installed Mac app')
+        return prepare_macos(game, destination, profile)
     report('Проверяем версию и файлы игры…')
     facts = inspect_game(game)
     game = Path(facts['game'])

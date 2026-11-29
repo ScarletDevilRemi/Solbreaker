@@ -2,6 +2,8 @@
 /data/
 /lab/
 /lab-*/
+.solbreaker-client-*/
+.solbreaker-client-*/
 /private_evidence/
 /runtime/
 /build/
