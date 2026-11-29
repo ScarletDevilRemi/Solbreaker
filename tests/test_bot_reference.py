@@ -11,7 +11,7 @@ from solbreaker.bot_reference import read_scorecard, reference_roster, replay_ve
 
 
 class ScorecardTests(unittest.TestCase):
-    def capture(self, path, *, arena=1234, end=b'\x86q\x01.', omit_owner=False, winner=1, reason=None):
+    def capture(self, path, *, arena=1234, end=b'\x86q\x01.', omit_owner=False, winner=1, reason=None, health=()):
         meta = dict(version='11.22.0_apple', arenaUniqueId=1234, mapName='sample',
                     mapId=3, dbid='75', vehicleCompDescriptor=150)
         owner = b''.join(pb_int(k, v) for k, v in (
@@ -24,6 +24,8 @@ class ScorecardTests(unittest.TestCase):
         for i in range(14):
             tank = 75 + i
             record = pb_int(101, tank) + pb_int(102, 1 + i // 7) + pb_int(103, tank * 2)
+            if i == 0:
+                record += b''.join(pb_int(125, value) for value in health)
             if i in (0, 1, 2):
                 record += pb_int(8, 199 if i == 2 else 99)
             payload += pb_blob(301, pb_int(1, i + 1) + pb_blob(2, record))
@@ -58,6 +60,16 @@ class ScorecardTests(unittest.TestCase):
                     self.capture(path, winner=winner, reason=code)
                     self.assertEqual(reference_roster(path)['finish_reason'], reason)
                     self.assertEqual(read_scorecard(path)['draw'], winner == 0)
+
+    def test_optional_result_health_rejects_missing_ambiguous_or_out_of_range_maxima(self):
+        from solbreaker.bot_reference import _validated_roster
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.wotbreplay'
+            for fields, expected in [((),None), ((875,),875), ((875,875),None), ((0,),None), ((32768,),None)]:
+                self.capture(path, health=fields)
+                maxima = {}
+                _validated_roster(path, public_max_hp=maxima)
+                self.assertEqual(maxima.get(1), expected)
 
     def test_both_roster_interfaces_reject_invalid_participants(self):
         from solbreaker.bot_reference import _read_result
