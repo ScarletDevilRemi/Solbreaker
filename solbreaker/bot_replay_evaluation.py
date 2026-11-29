@@ -11,6 +11,7 @@ import tempfile
 from .bot_demonstrations import read_capture
 from .bot_policy_evaluation import evaluation_map, run_match
 from .bot_reference import reference_roster
+from .bot_training_output import stable_training_sources
 from .learned_bot import MAX_MODEL_BYTES, MovementPolicy
 from .practice_catalog import catalog
 from .resource_source import resolve_resource_root
@@ -124,9 +125,11 @@ def _frozen_inputs(manifest, report_path, model_path):
     if not isinstance(entries, list) or not entries or not all(isinstance(p, str) and p for p in entries):
         raise ValueError('Supply a JSON array of replay file paths')
     paths = [manifest.parent / Path(p).expanduser() for p in entries]
-    report = json.loads(report_path.read_text(encoding='utf-8'))
-    with model_path.open('rb') as f:
-        data = f.read(MAX_MODEL_BYTES + 1)
+    with stable_training_sources((report_path, model_path)) as (report_file, model_file):
+        report_data = report_file.read_bytes()
+        with model_file.open('rb') as f:
+            data = f.read(MAX_MODEL_BYTES + 1)
+    report = json.loads(report_data)
     if len(data) > MAX_MODEL_BYTES:
         raise ValueError('Movement model is too large')
     digest = sha256(data).hexdigest()
