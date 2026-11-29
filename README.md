@@ -88,9 +88,11 @@ the terminal. To host for Windows or Proton, select the compatible Windows
 Update the macOS port from its Git branch.
 
 On Apple Silicon, a local account signed in through the native game and
-entered the 3D garage. On Mines, the server ran a scripted 7×7 battle with
-13 bots at 60 simulation steps per second. A completed battle driven from
-the native graphical client is still unverified.
+entered the 3D garage. The first standard battle on Mines reached the
+loading screen, then returned to the garage before the player could drive.
+During the transition, the server sends `Avatar` fields from 11.21 that the
+11.22 Mac client cannot read. In a separate server benchmark on Mines, a
+scripted 7×7 battle with 13 bots ran at 60 simulation steps per second.
 
 ### Windows x64
 
