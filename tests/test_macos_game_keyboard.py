@@ -23,7 +23,12 @@ class LoginKeyboardTests(TestCase):
                     'children': [{'name': 'OptionButton', 'components': {'UIDataParamsComponent': {
                         'eventActions': [['ON_CLICK_BUTTON', 'LOGIN_PRESSED', '']]}}}]},
                 keyboard.ENTRY: {'name': 'EntryScreen', 'components': {
-                    'UIShortcutEventComponent': {'shortcuts': 'ENTER_SHORTCUT,Enter'}}, 'children': children},
+                    'UIShortcutEventComponent': {'shortcuts': 'ENTER_SHORTCUT,Enter'}}, 'children': [
+                        {'name': 'Forms', 'children': [
+                            {'name': 'SocialButtonsContainer'},
+                            {'name': 'WGHeader', 'bindings': [['visible', 'preLoginData.socialNetworks.Empty()']]},
+                            {'name': 'OptionalButtons', 'children': [
+                                {'name': 'ResetPassword'}, {'name': 'NewAccount'}]}, *children]}]},
                 keyboard.FIELD: {'name': 'TextField', 'children': [{'name': 'UITextField',
                     'class': 'UITextField', 'returnPressedEvent': 'KEYBOARD_RETURN',
                     'components': {'Focus': {'focusWithAnimation': True}}}]},
@@ -45,7 +50,12 @@ class LoginKeyboardTests(TestCase):
             self.assertEqual(prototype(keyboard.FIELD), documents[keyboard.FIELD])
             entry = prototype(keyboard.ENTRY)
             self.assertEqual(entry['components'], documents[keyboard.ENTRY]['components'])
-            for node, old in zip(entry['children'], children):
+            forms = keyboard._named(entry, 'Forms')
+            self.assertNotIn('SocialButtonsContainer', [control['name'] for control in forms['children']])
+            self.assertEqual(keyboard._named(entry, 'OptionalButtons')['children'], [{'name': 'NewAccount'}])
+            self.assertEqual(keyboard._named(entry, 'WGHeader'), {'name': 'WGHeader', 'visible': True, 'bindings': []})
+            for old in children:
+                node = keyboard._named(entry, old['name'])
                 child = node['components']['UIChildComponent0']
                 self.assertEqual(child['eventActions'], old['components']['UIChildComponent0']['eventActions'])
                 field = prototype(child['prototypePath'].removeprefix('~res:/'))['children'][0]

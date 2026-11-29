@@ -42,6 +42,14 @@ def install(app_resources: Path, donor_resources: Path):
         raise ValueError('Missing native welcome login action')
     screen['components']['UIShortcutEventComponent'] = {'shortcuts': 'LOGIN_PRESSED,Enter'}
     entry_screen, = entry['Prototypes']
+    # The private server authenticates local accounts. The stock social sign-in
+    # and password reset controls open services that cannot manage these accounts.
+    for parent, child in (('Forms', 'SocialButtonsContainer'), ('OptionalButtons', 'ResetPassword')):
+        group = _named(entry_screen, parent)
+        group['children'].remove(_named(group, child))
+    header = _named(entry_screen, 'WGHeader')
+    header['bindings'] = [binding for binding in header['bindings'] if binding[0] != 'visible']
+    header['visible'] = True
     patches = {WELCOME: welcome, ENTRY: entry}
     for name in ('Email', 'Password'):
         child = _named(entry_screen, name)['components']['UIChildComponent0']

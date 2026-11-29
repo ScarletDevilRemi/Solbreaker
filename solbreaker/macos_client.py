@@ -25,7 +25,7 @@ from .setup_progress import report
 
 APP = 'Solbreaker Local Game.app'
 RUNTIME = 'macos-native'
-CONTENT_VERSION = 5
+CONTENT_VERSION = 6
 EXECUTABLE = 'World of Tanks Blitz'
 PROFILE = 'SolbreakerConnection.json'
 REPLAY_TYPE = 'com.wotblitz.wotbreplay'
