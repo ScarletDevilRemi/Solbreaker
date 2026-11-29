@@ -315,6 +315,8 @@ solbreaker/assets/build-11.21.0.1235_7376187-files.json.gz
 solbreaker/assets/icon-source.json
 solbreaker/assets/launcher-cover-source.json
 solbreaker/assets/launcher-cover.png
+solbreaker/assets/macos-main-menu.nib
+solbreaker/assets/macos-main-menu.xib
 solbreaker/assets/proving-ground-structures.webp
 solbreaker/assets/proving-ground-surfaces.webp
 solbreaker/assets/proving-ground.json.gz

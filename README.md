@@ -60,6 +60,8 @@ run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
    readiness and opens the separate game. First launch may show the game's
    language and license screens. Use only a local Solbreaker account. Setup
    writes the initial credentials to `data/private/initial-login.txt`.
+   Choose **Window → Exit Full Screen** or press **Control–Command–F**
+   to use the game in a normal window.
    **My server** provides manual start and stop controls. Closing the
    launcher stops a server it started.
 
@@ -85,10 +87,10 @@ the terminal. To host for Windows or Proton, select the compatible Windows
 11.21 Steam depot in **Game resources** and prepare a server with that build.
 Update the macOS port from its Git branch.
 
-On Apple Silicon, the native game reached the local login screen. On Mines,
-the server ran a scripted 7×7 battle with 13 bots at 60 simulation steps per
-second. A completed battle driven from the native graphical client is still
-unverified.
+On Apple Silicon, a local account signed in through the native game and
+entered the 3D garage. On Mines, the server ran a scripted 7×7 battle with
+13 bots at 60 simulation steps per second. A completed battle driven from
+the native graphical client is still unverified.
 
 ### Windows x64
 
