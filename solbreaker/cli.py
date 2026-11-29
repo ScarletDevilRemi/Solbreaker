@@ -15,6 +15,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='solbreaker', description='Solbreaker tank server')
     parser.add_argument('--version', action='version', version=f'Solbreaker {__version__}')
     commands = parser.add_subparsers(dest='command', required=True)
+    from .neural_cli import register
+    register(commands)
     init = commands.add_parser('init', help='Prepare fresh server state from owned game resources')
     init.add_argument('--game', type=Path, required=True)
     init.add_argument('--state', type=Path, default=Path('data'))
@@ -189,6 +191,9 @@ def main(argv=None):
             except ImportError as error:
                 parser.exit(1, f'Install interface dependencies with python tools/install_dependencies.py --profile {args.command}. {error}\n')
             return run(args.config, language=args.language)
+        elif args.command == 'neural':
+            from .neural_cli import dispatch
+            result = dispatch(args)
         elif args.command == 'bot-train':
             from .bot_training_cli import train_from_replays
             result = train_from_replays(args.inputs, args.game, args.output_dir,
