@@ -75,11 +75,18 @@ run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
 Use **Game → Open replay…** to select a compatible `.wotbreplay` for the
 private Mac game. Finder keeps your existing default replay viewer. If the
 game opens at the login screen, sign in to the local server and the
-selected recording starts. In the native client, a
-14-player Mines recording from build `11.22.0_apple` played and sought
-from 0:02 to 1:25. **View trajectory…** opens the launcher's map view of
-the recording. To open a replay from a terminal, start the local server
-and run this command with your replay path.
+selected recording starts. **View trajectory…** opens the launcher's map
+view of the recording.
+
+The native client played Wargaming's 7×7 training-room recording on
+Port Bay from build `11.22.0`. The Mac installation includes the recording's
+metadata. Its matching playback stream comes from Wargaming's Windows
+package. A separate 14-player Mines recording from build `11.22.0_apple`
+also played and sought from 0:02 to 1:25. Live private battles in the
+11.22 Mac client remain unavailable. [Replay inventory and source](docs/SOURCES.md#native-mac-replays)
+
+To open a replay from a terminal, start the local server and run this
+command with your replay path.
 
 ```sh
 .venv/bin/python -m solbreaker launch-client --lab lab-client --replay "/path/to/match.wotbreplay"
