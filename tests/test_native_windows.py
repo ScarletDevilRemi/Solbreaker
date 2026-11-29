@@ -110,6 +110,6 @@ class NativeWindowsTests(unittest.TestCase):
         with patch('solbreaker.owner_channel.socket.socketpair', fallback):
             channel = FramedChannel(max_message=64)
         self.addCleanup(channel.close)
-        self.assertEqual(channel.writer.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
+        self.assertTrue(channel.writer.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
         channel.put(b'frame', timeout=1)
         self.assertEqual(channel.get(timeout=1), b'frame')

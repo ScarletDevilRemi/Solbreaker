@@ -13,11 +13,11 @@ import yaml
 from . import dvpl
 from .connection import REGIONS, regions_config
 from .network import defaults, parse_config
-from .resource_source import inspect_game
+from .resource_source import inspect_server_game
 from .storage import AccountStore
 from .training_config import TrainingConfig, save_training_config, training_config_path
 from .vehicle_data import load_vehicle
-from .build_info import LEGACY_SERVER_NAME
+from .build_info import LEGACY_SERVER_NAME, MACOS_VERSION
 
 
 def _local_urls(value, base):
@@ -47,7 +47,7 @@ def initial_regions(game, origin):
 def prepare(game, root, *, http_port=18080, login_port=20016, vehicle='usa/M2_lt',
             username='admin@solbreaker.local', resource_client=None):
     if resource_client is None:
-        facts = inspect_game(game)
+        facts = inspect_server_game(game)
         game = Path(facts['game'])
     else:
         from .connection import ensure_lab
@@ -60,7 +60,9 @@ def prepare(game, root, *, http_port=18080, login_port=20016, vehicle='usa/M2_lt
     root = Path(root).expanduser().absolute()
     if root.exists() or root.is_symlink():
         raise ValueError('Choose a new, absent server state directory')
-    if root == game or game in root.parents or root in game.parents:
+    source = game.parent.parent if facts['version'] == MACOS_VERSION else game
+    resolved = root.resolve()
+    if resolved == source or source in resolved.parents or resolved in source.parents:
         raise ValueError('Server state must be separate from game resources')
     parts = vehicle.split('/')
     if len(parts) != 2:

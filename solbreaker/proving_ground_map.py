@@ -12,6 +12,7 @@ import numpy as np
 import yaml
 
 from . import dvpl
+from .build_info import MACOS_VERSION
 from .connection import atomic_write, manifest_client_path
 from .dava_proving_scene import compile_scene
 
@@ -24,6 +25,10 @@ TEAM_SPAWNS = [[[x,z] for x in range(-30,31,10)] for z in (-14,14)]
 COMPILER_VERSION = 19
 SOURCE_HASHES = {'sc2': '9426da20cdd7d6cb6b589c3840c98ca49aa1cc138a88978ebfad043be7b38f5a',
                  'scg': 'd340e5b0598e52ff055ca9bfd8de7fda27994e72eb09ff003459643a9df4d0d2'}
+
+
+MACOS_SOURCE_HASHES = {'sc2': '18becb214f2500ed5e19750efaa0f5f2b61695309bb10fe0ca3472787d5e24e5',
+                       'scg': '6c02f58c0856d487fc4da499a8a3dc165a20a34504263ff409915122c447f309'}
 
 
 def _digest(raw):
@@ -143,7 +148,8 @@ def _install(lab, manifest, bundle):
     heightmap = files[(PARENT/'landscape'/f'{KEY}.heightmap').as_posix()]
     donor = source/'Data'/PARENT/PARENT.name
     original = {}
-    for ext, expected in SOURCE_HASHES.items():
+    donor_hashes = MACOS_SOURCE_HASHES if manifest.get('version') == MACOS_VERSION else SOURCE_HASHES
+    for ext, expected in donor_hashes.items():
         raw = donor.with_suffix('.'+ext+'.dvpl').read_bytes()
         if _digest(raw) != expected:
             raise ValueError(f'Proving ground requires the pinned {ext.upper()} map resources')

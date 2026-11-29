@@ -21,7 +21,6 @@ from .bootstrap import prepare
 from .bot_ai import TrainingBot
 from .cipher import PacketCipher, decrypt_packet, encrypt_packet
 from .datagram import open_datagram
-from .build_info import BUILD_ID
 from .map_catalog import map_team_capacity
 from .mercury import RELIABLE, encode_packet, parse_packet
 from .motion import SIMULATION_INTERVAL, UPDATE_HZ
@@ -937,7 +936,7 @@ def run(args):
         from .diagnostics import install
         args.diagnostic_dir.mkdir()
         install(args.diagnostic_dir)
-    report = {'schema': 1, 'version': __version__, 'game_build': BUILD_ID, 'host': host_info(),
+    report = {'schema': 1, 'version': __version__, 'game_build': None, 'host': host_info(),
               'mode': f'{args.engine}_udp_loopback_scripted_clients', 'target_step_hz': STEP_HZ,
               'requested_seconds': args.seconds, 'warmup_seconds': args.warmup, 'vehicle': args.vehicle,
               'cold_map_metadata': args.cold, 'input_pattern': args.input_pattern, 'diagnostics_enabled': args.diagnostic_dir is not None,
@@ -963,6 +962,8 @@ def run(args):
         if control is None or not control.stop.is_set():
             prepare(args.game, state, vehicle=args.vehicle,
                     resource_client=getattr(args, 'resource_client', None))
+            manifest = json.loads((state/'manifest.json').read_text())
+            report['game_build'] = manifest['version'].split()[0]
         for index, (map_key, scenario, count, requested_tanks, repetition) in enumerate(cases):
             if control is not None:
                 if control.stop.is_set():

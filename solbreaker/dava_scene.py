@@ -93,8 +93,8 @@ def scene(path):
     version = reader.number('I')
     node_count = reader.number('I')
     # Pinned vehicle scenes share the archive envelope and world transforms.
-    # 35/41/43 use 12-byte descriptors; 47/48 use 20-byte descriptors.
-    if version not in (35, 41, 43, 47, 48):
+    # 35/41/43 use 12-byte descriptors; 47–49 use 20-byte descriptors.
+    if version not in (35, 41, 43, 47, 48, 49):
         raise ValueError(f'Unsupported pinned scene version {version}')
     reader.load()  # Scene metadata.
     reader.take(reader.number('I'))  # Version-specific file descriptors.

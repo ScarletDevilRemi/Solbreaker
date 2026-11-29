@@ -345,12 +345,15 @@ def _ambience():
 
 def compile_scene(scene_bytes, geometry_bytes, objects, height, surface):
     reader = _TypedReader(scene_bytes)
-    if reader.take(20) != b'SFV2' + _u32(48) + scene_bytes[8:12] + b'KA\x01\x00\x00\x00\x00\x00':
-        raise ValueError('The proving ground requires the pinned v48 scene')
+    magic = reader.take(4)
+    version = reader.number('I')
+    reader.take(4)  # Donor entity count; the generated scene has its own.
+    if magic != b'SFV2' or version not in (48, 49) or reader.take(8) != b'KA\x01\x00\x00\x00\x00\x00':
+        raise ValueError('The proving ground requires a pinned v48 or v49 scene')
     descriptor = bytearray(reader.take(reader.number('I')))
     top = reader.load()
     if reader.pos != len(scene_bytes) or len(descriptor) != 20:
-        raise ValueError('Unexpected v48 scene envelope')
+        raise ValueError('Unexpected proving ground scene envelope')
     hierarchy = top['#hierarchy'][1]
     sources = {}
     for _, node in hierarchy:
@@ -438,5 +441,5 @@ def compile_scene(scene_bytes, geometry_bytes, objects, height, surface):
             index[str(entity_id)] = _u((area<<16)|local)
         root.append((8,node))
     top['#hierarchy'] = 27,root
-    header = b'SFV2'+struct.pack('<II',48,len(root))+scene_bytes[12:20]+_u32(20)+descriptor
+    header = b'SFV2'+struct.pack('<II',version,len(root))+scene_bytes[12:20]+_u32(20)+descriptor
     return header+_Table().encode(top), polygons, _archive1(index)

@@ -1,6 +1,6 @@
 """Shared commands, settings and owned processes for the desktop and terminal UI."""
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -95,9 +95,23 @@ def log_tail(path, *, start=0):
         return ''
 
 
+def default_game():
+    if sys.platform == 'darwin':
+        from .resource_source import resolve_resource_root
+        for applications in (Path('/Applications'), Path.home()/'Applications'):
+            bundle = applications/'World of Tanks Blitz.app'
+            if bundle.is_dir():
+                try:
+                    resolve_resource_root(bundle)
+                except (OSError, ValueError):
+                    continue
+                return str(bundle)
+    return ''
+
+
 @dataclass
 class Settings:
-    game: str = ''
+    game: str = field(default_factory=default_game)
     state: str = str(PROJECT/'data')
     client: str = str(PROJECT/'lab-client')
     proton: str = ''
@@ -172,16 +186,19 @@ class Settings:
                 values.pop('sunset_intensity', None)
             if not isinstance(values, dict) or set(values)-set(cls.__dataclass_fields__):
                 raise ValueError('Неизвестные поля в файле настроек')
-            return cls(**values)
-        result = cls()
-        manifest = Path(result.state)/'manifest.json'
-        if manifest.is_file():
-            data = json.loads(manifest.read_text())
-            result.game = data.get('game', '')
-            result.http_port = data.get('http_port', 18080)
-            result.login_port = data.get('login_port', 20016)
-        result.connection = str(Path(result.state)/'connection.json')
-        result.network = str(Path(result.state)/'network.toml')
+            result = cls(**values)
+        else:
+            result = cls()
+            manifest = Path(result.state)/'manifest.json'
+            if manifest.is_file():
+                data = json.loads(manifest.read_text())
+                result.game = data.get('game', '')
+                result.http_port = data.get('http_port', 18080)
+                result.login_port = data.get('login_port', 20016)
+            result.connection = str(Path(result.state)/'connection.json')
+            result.network = str(Path(result.state)/'network.toml')
+        if not result.game:
+            result.game = default_game()
         return result
 
     def save(self, path):
@@ -220,8 +237,8 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
             source = ['--resource-client', str(Path(settings.client).expanduser().absolute())]
         else:
             game = required(settings.game, 'папку оригинальной игры')
-            from .resource_source import require_depot_folder
-            require_depot_folder(Path(game))
+            from .resource_source import resolve_resource_root
+            resolve_resource_root(Path(game))
             source = ['--game', game]
         output = Path(output).resolve()
         html = html_output(output)
@@ -264,8 +281,8 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
             return args
         game = required(settings.game, 'папку оригинальной игры')
         if sys.platform == 'darwin':
-            from .resource_source import require_depot_folder
-            require_depot_folder(Path(game))
+            from .resource_source import resolve_resource_root
+            resolve_resource_root(Path(game))
         args = [python, str(PROJECT/'tools/setup.py'), '--game', game, '--state', state,
                 '--host', settings.host, '--http-port', str(settings.http_port),
                 '--login-port', str(settings.login_port)]

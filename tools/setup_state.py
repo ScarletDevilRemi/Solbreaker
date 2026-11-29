@@ -9,7 +9,7 @@ import sys
 from solbreaker.bootstrap import prepare
 from solbreaker.connection import configure, connection_profile, atomic_write
 from solbreaker.network import defaults, ipv4, parse_config, PRIVATE
-from solbreaker.resource_source import VehicleCatalogError, inspect_game
+from solbreaker.resource_source import VehicleCatalogError, inspect_server_game
 from solbreaker.storage import account_access
 from solbreaker.setup_progress import report, report_catalog_error
 
@@ -31,7 +31,7 @@ def finish(options):
     state = Path(options['state'])
     resource_client = options.get('resource_client')
     game = Path(options['game']) if not resource_client else None
-    facts = inspect_game(game) if game is not None else None
+    facts = inspect_server_game(game) if game is not None else None
     host = ipv4(options['host'])
     if not options['skip_build']:
         report('Собираем нативные библиотеки физики…')
