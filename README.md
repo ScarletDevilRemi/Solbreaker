@@ -118,10 +118,11 @@ ran at 60 simulation steps per second.
 
 To check multiplayer on the server, point the command below at prepared
 server state. It uses the configured game resources and creates two
-disposable local accounts in a separate test database. It checks sign-in
-and queue cancellation, then checks admission to a shared training battle
-with AI tanks and verifies the result. The command prints a JSON report
-on success. Your regular accounts stay in their own database.
+disposable local accounts in a separate test database. Both players sign
+in and join the queue. One cancels, and the server admits the other.
+The players then enter a shared training room on Mines, fight with an
+AI tank, and each receive a saved battle report. The command prints a
+JSON report on success. Your regular accounts stay in their own database.
 
 ```sh
 .venv/bin/python -m solbreaker multiplayer-check --state data
