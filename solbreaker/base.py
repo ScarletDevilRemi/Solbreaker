@@ -380,7 +380,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         from .native_rooms import NativeRooms
         return NativeRooms(self)
 
-    def __init__(self, server):
+    def __init__(self, server, *, arena_owners=None):
         self.server = server
         server.base = self
         self.clients = {}
@@ -390,7 +390,7 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         owner_setting = os.environ.get('SOLBREAKER_ARENA_OWNERS', '0')
         if owner_setting not in ('0', '1'):
             raise ValueError('SOLBREAKER_ARENA_OWNERS must be 0 or 1')
-        self.arena_owners_enabled = owner_setting == '1'
+        self.arena_owners_enabled = owner_setting == '1' if arena_owners is None else arena_owners
         self.max_arenas = int(os.environ.get('SOLBREAKER_MAX_ARENAS', '0'))
         if not 0 <= self.max_arenas <= 64:
             raise ValueError('SOLBREAKER_MAX_ARENAS must be between 0 and 64')
@@ -559,7 +559,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             if client.queue_handle is not None:
                 client.queue_handle.cancel()
                 client.queue_handle = None
-        self.timer.cancel()
+        if getattr(self, 'timer', None) is not None:
+            self.timer.cancel()
         self.loading.close()
         prewarm = getattr(self, 'map_prewarm', None)
         owner = self.__dict__.get('owner_service')
