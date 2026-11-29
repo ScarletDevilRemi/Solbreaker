@@ -28,6 +28,33 @@ compiler is unavailable, the server retains its Python query path. To build
 only this accelerator, run `python tools/build_contact_queries.py`; Windows
 source builds need a Visual Studio developer shell and `libs/python3.lib`.
 
+On macOS the installer selects the reviewed artifacts for the running
+interpreter's architecture, arm64 or x86_64. It accepts CPython 3.11 through
+3.14. The NumPy lock selects 1.26.4 for 3.11 and 2.5.4 for 3.12–3.14.
+The first-run scripts prefer CPython 3.12. Set `SOLBREAKER_PYTHON` to a
+supported interpreter path before creating the project's `.venv` to choose
+a different one.
+
+The macOS GUI profile installs PySide6 Essentials and Shiboken6. The Finder
+launcher requires macOS 14 or newer and Xcode Command Line Tools to build
+the app executable. It links the project's base Python and runs using that
+project's virtual environment. Keep the checkout and the Python installation
+available at their build paths when opening `runtime/Solbreaker.app`. The
+GUI and TUI profiles can start before the server dependencies are installed.
+
+Server setup builds the locked PyBullet 3.2.7 source with Apple clang. A
+fresh build of the four Rust libraries requires Rust 1.85 or newer. With all
+four built libraries present, `./setup.sh --skip-build` reuses them. macOS
+setup also tries that path if a build tool is unavailable. Both paths load
+and check the native interfaces before initializing server state.
+
+Intel Macs also build the pinned cryptography source with Rust, the locked
+Maturin 1.16.0 backend and x86_64 OpenSSL development files. For an Intel
+Homebrew installation, export `OPENSSL_DIR="$(brew --prefix openssl@3)"` in
+the shell that starts the installer. Apple Silicon uses a locked cryptography
+wheel. The macOS CI matrix installs the GUI, TUI and server profiles with
+CPython 3.12 on Apple Silicon and Intel runners.
+
 Linux uses NumPy 1.26.4 on CPython 3.11 and 2.5.4 on CPython 3.12+. Windows uses 1.26.4 on CPython 3.11/3.12. The native Windows bundle requires CPython 3.12 x64. The source Windows server supports 3.11/3.12. Source-only Windows GUI/TUI profiles on newer Python select NumPy 2.5.4. Available wheels and upstream Python-version bounds still apply.
 
 These locks pin package inputs. Native output also depends on the operating system and compiler. Linux source installation retains its C/C++ toolchain and Python-header prerequisites. The self-contained Windows package includes CPython 3.12.16 x64 from Astral python-build-standalone and the GUI, TUI and server wheels. Startup only checks the local bundle receipt and installed versions. A damaged bundle fails with a re-extraction instruction. Source-only and native-DLL-only archives retain their Python prerequisites.
