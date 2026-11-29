@@ -206,11 +206,25 @@ def _replace_bundle(staged, current):
         raise OSError(code, os.strerror(code), str(current))
 
 
+def _seed_app_language(identity):
+    # Setting this app's preference before its first launch also covers Finder.
+    # macOS migrates the preference when it creates the app's sandbox.
+    try:
+        prefs = plistlib.loads(_run(['/usr/bin/defaults', 'export', identity, '-']).encode())
+        if not isinstance(prefs, dict):
+            return False
+        if 'AppleLanguages' not in prefs:
+            _run(['/usr/bin/defaults', 'write', identity, 'AppleLanguages', '-array', 'en'])
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+        return False
+    return True
+
+
 def _configure_locked(lab, profile, *, upgrade=False):
     manifest, current, info = _read_state(lab)
     validate_connection_profile(profile, dict(PIN, http_port=18080, login_port=20016))
     if current == profile and (not upgrade or info.get('SolbreakerContentVersion') == CONTENT_VERSION):
-        return False
+        return False, info['CFBundleIdentifier']
     installation = manifest['installation_id']
     original_name = (info.get('SolbreakerIdentityName', current.get('server_name', ''))
                      if _same_connection(profile, current) else '')
@@ -221,7 +235,7 @@ def _configure_locked(lab, profile, *, upgrade=False):
         staged = Path(temporary) / APP
         _build(source, staged, installation, profile, original_name=original_name)
         _replace_bundle(staged, lab / APP)
-    return True
+    return True, _identity(installation, profile, original_name)
 
 
 def prepare(game, destination, profile_path):
@@ -237,7 +251,8 @@ def prepare(game, destination, profile_path):
         if not is_prepared(lab):
             raise ValueError('Choose an absent client folder or an existing prepared native client')
         with client_configuration_access(lab):
-            _configure_locked(lab, profile, upgrade=True)
+            _, identity = _configure_locked(lab, profile, upgrade=True)
+            _seed_app_language(identity)
     else:
         lab.parent.mkdir(parents=True, exist_ok=True)
         installation = uuid.uuid4().hex
@@ -251,6 +266,7 @@ def prepare(game, destination, profile_path):
                             game=str(source / 'Contents/Resources'), client=str(lab / APP))
             atomic_write(stage / 'manifest.json', _encoded(manifest))
             activate_no_replace(stage, lab)
+        _seed_app_language(_identity(installation, profile, ''))
     return dict(client=str(lab), application=str(lab / APP), runtime=RUNTIME)
 
 
@@ -269,7 +285,8 @@ def prepare_registration(lab):
         raise ValueError('Select a prepared native macOS game client folder')
     with client_configuration_access(lab):
         _, current, _ = _read_state(lab)
-        changed = _configure_locked(lab, current, upgrade=True)
+        changed, identity = _configure_locked(lab, current, upgrade=True)
+        _seed_app_language(identity)
     return dict(client=str(lab), runtime=RUNTIME, content_version=CONTENT_VERSION, restart_required=changed)
 
 
@@ -281,7 +298,8 @@ def connect(lab, *, profile=None, url=None):
     if selected is None:
         raise ValueError('Select a connection profile')
     with client_configuration_access(lab):
-        changed = _configure_locked(lab, selected)
+        changed, identity = _configure_locked(lab, selected)
+        _seed_app_language(identity)
     return dict(server_id=selected['server_id'], restart_required=changed)
 
 
@@ -296,18 +314,18 @@ def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
             from .management_tasks import refresh_lan_profile
             network_settings = dict(manifest, server_id=current['server_id'], http_port=18080, login_port=20016)
             selected = refresh_lan_profile(lab, network_settings, selected, current=current)
-        _configure_locked(lab, current if selected is None else selected, upgrade=True)
-        _, _, info = _read_state(lab)
-        _verify_launch(lab / APP, info['CFBundleIdentifier'])
+        _, identity = _configure_locked(lab, current if selected is None else selected, upgrade=True)
+        _verify_launch(lab / APP, identity)
         args = ['/usr/bin/open', '-W', '-a', str(lab / APP)]
         if replay is not None:
             replay = Path(replay).expanduser().resolve(strict=True)
             if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
                 raise ValueError('Select a .wotbreplay file')
             args.append(str(replay))
-        # Foundation supplies the device locale on first run. The native game's
-        # own Language setting takes precedence once the player chooses it.
-        args.extend(['--args', '-AppleLanguages', '(en)'])
+        if not _seed_app_language(identity):
+            # Finder uses the app preference. If macOS restricts preference
+            # access, this launcher can still supply a process-only default.
+            args.extend(['--args', '-AppleLanguages', '(en)'])
         _run(args)
         return 0
 

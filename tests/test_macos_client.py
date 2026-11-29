@@ -44,9 +44,14 @@ class NativeGameTests(unittest.TestCase):
         self.connection = self.root / 'connection.json'
         self.connection.write_text(json.dumps(self.profile))
         self.calls = []
+        self.app_preferences = {}
 
         def run(args):
             self.calls.append([str(arg) for arg in args])
+            if args[:2] == ['/usr/bin/defaults', 'export']:
+                return plistlib.dumps(self.app_preferences.get(args[2], {})).decode()
+            if args[:2] == ['/usr/bin/defaults', 'write']:
+                self.app_preferences.setdefault(args[2], {})[args[3]] = args[5:]
             if args[0] == '/bin/cp':
                 shutil.copytree(args[-2], args[-1])
             return ''
@@ -90,7 +95,9 @@ class NativeGameTests(unittest.TestCase):
                          self.profile['login_public_key'].encode())
         count = len(self.calls)
         self.prepare()
-        self.assertEqual(len(self.calls), count)
+        self.assertEqual(self.calls[count:], [['/usr/bin/defaults', 'export', info['CFBundleIdentifier'], '-']])
+        self.assertEqual(self.app_preferences, {info['CFBundleIdentifier']: {'AppleLanguages': ['en']}})
+        self.app_preferences[info['CFBundleIdentifier']]['AppleLanguages'] = ['ru']
         self.connection.write_text(json.dumps({**self.profile, 'server_name': 'Renamed server'}))
         self.assertTrue(macos_client.is_prepared(self.lab, self.connection))
         self.assertTrue(macos_client.connect(self.lab, profile=self.connection)['restart_required'])
@@ -98,13 +105,23 @@ class NativeGameTests(unittest.TestCase):
         self.assertEqual(info['CFBundleIdentifier'], renamed_info['CFBundleIdentifier'])
         self.assertEqual(self.resources.call_args.args[2], 'Renamed server')
         self.assertEqual(macos_client.launch(self.lab, profile=self.connection, refresh_lan=True), 0)
-        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone),
-                                          '--args', '-AppleLanguages', '(en)'])
+        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone)])
+        self.assertEqual(self.app_preferences[info['CFBundleIdentifier']]['AppleLanguages'], ['ru'])
         replay = self.root / 'Imported replay.wotbreplay'
         replay.touch()
         self.assertEqual(macos_client.launch(self.lab, replay=replay), 0)
-        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone), str(replay),
-                                          '--args', '-AppleLanguages', '(en)'])
+        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(clone), str(replay)])
+
+    def test_unavailable_preferences_fall_back_to_process_language(self):
+        self.prepare()
+        original = macos_client._run.side_effect
+        def denied(args):
+            if args[0] == '/usr/bin/defaults':
+                raise PermissionError('preferences unavailable')
+            return original(args)
+        macos_client._run.side_effect = denied
+        self.assertEqual(macos_client.launch(self.lab), 0)
+        self.assertEqual(self.calls[-1][-3:], ['--args', '-AppleLanguages', '(en)'])
 
     def test_rejects_donor_destination_and_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, 'outside the original'):
