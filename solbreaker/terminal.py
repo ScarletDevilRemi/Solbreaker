@@ -12,7 +12,8 @@ from textual.widgets import Button, Checkbox, Footer, Header, Input, Label, Rich
 
 from . import __version__
 from .build_info import COMPATIBILITY
-from .management import Manager, Settings, read_log
+from .desktop_i18n import MACOS_GAME_HELP, translate
+from .management import Manager, Settings, macos_client_status, read_log
 
 
 class ExportPath(ModalScreen):
@@ -25,11 +26,11 @@ class ExportPath(ModalScreen):
 
     def compose(self):
         with VerticalScroll(id='export-dialog'):
-            yield Label('Новый файл подключения')
+            yield Label(self.app.tr('Новый файл подключения'))
             yield Input(str(Path.home()/'solbreaker-connection.json'), id='export-path')
             with Horizontal():
-                yield Button('Экспортировать', id='confirm', variant='primary')
-                yield Button('Отмена', id='cancel')
+                yield Button(self.app.tr('Экспортировать'), id='confirm', variant='primary')
+                yield Button(self.app.tr('Отмена'), id='cancel')
 
     def on_button_pressed(self, event):
         event.stop()
@@ -37,7 +38,7 @@ class ExportPath(ModalScreen):
         if event.button.id == 'cancel':
             self.dismiss(None)
         elif not value or Path(value).exists():
-            self.notify('Выбери новое имя файла', severity='warning')
+            self.notify(self.app.tr('Выбери новое имя файла'), severity='warning')
         else:
             self.dismiss(value)
 
@@ -45,7 +46,6 @@ class ExportPath(ModalScreen):
 class Terminal(App):
     TITLE = f'Solbreaker {__version__}'
     SUB_TITLE = COMPATIBILITY
-    BINDINGS = [('ctrl+q', 'quit', 'Выход'), ('f5', 'refresh_log', 'Журнал сервера')]
     CSS = '''
     Screen { background: #14202b; color: #e9eef2; }
     Header { background: #0c1117; }
@@ -65,63 +65,86 @@ class Terminal(App):
     #notice { height: 2; padding: 0 2; color: #aebdca; }
     '''
 
-    def __init__(self, config):
+    def __init__(self, config, *, language=None):
         super().__init__()
+        self.macos = sys.platform == 'darwin'
+        if self.macos:
+            self.sub_title = 'macOS 11.22 · Windows 11.21'
         self.config = Path(config)
-        self.manager = Manager(Settings.load(config))
+        self.manager = Manager(Settings.load(config, language=language))
+        self.bind('ctrl+q', 'quit', description=self.tr('Выход'))
+        self.bind('f5', 'refresh_log', description=self.tr('Журнал сервера'))
+
+    def tr(self, text):
+        return translate(text, self.manager.settings.gui_language)
 
     def input_field(self, key, title):
-        yield Label(title)
+        yield Label(self.tr(title))
         yield Input(str(getattr(self.manager.settings, key)), id='field-'+key)
 
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static('', id='status', markup=False)
         with TabbedContent():
-            with TabPane('Сервер', id='server-tab'):
+            with TabPane(self.tr('Сервер'), id='server-tab'):
                 with VerticalScroll():
-                    yield Label('Локальный сервер', classes='section')
-                    yield Label('При выходе из TUI локальный сервер будет остановлен.\nОтдельно запущенные серверы управляются из их терминала.', classes='help')
+                    yield Label(self.tr('Локальный сервер'), classes='section')
+                    yield Label(self.tr('При выходе из TUI локальный сервер будет остановлен.\nОтдельно запущенные серверы управляются из их терминала.'), classes='help')
                     with Horizontal(classes='buttons'):
-                        yield Button('Запустить', id='server', variant='primary')
-                        yield Button('Остановить', id='stop')
-                        yield Button('Подготовить', id='prepare-server')
-                    yield Label('Обслуживание', classes='section')
-                    yield Label('Резервное копирование выполняется с остановленным сервером.', classes='help')
+                        yield Button(self.tr('Запустить'), id='server', variant='primary')
+                        yield Button(self.tr('Остановить'), id='stop')
+                        yield Button(self.tr('Подготовить'), id='prepare-server')
+                    if self.macos:
+                        yield Label(self.tr('В разделе «Пути» выбери World of Tanks Blitz.app версии 11.22 или папку Windows-сборки 11.21.0.1235_7376187.'), classes='help')
+                        yield Button(self.tr('Подготовить карты'), id='prepare-maps')
+                        yield Static('', id='map-preparation', markup=False)
+                    yield Label(self.tr('Обслуживание'), classes='section')
+                    yield Label(self.tr('Резервное копирование выполняется с остановленным сервером.'), classes='help')
                     with Horizontal(classes='buttons'):
-                        yield Button('Резервная копия', id='backup')
-                        yield Button('Экспорт подключения', id='export')
-            with TabPane('Клиент', id='client-tab'):
-                yield Label('Отдельный клиент Solbreaker', classes='section')
-                yield Label('Для Linux нужны установленный Steam и Proton.\nРегистрация и настройки боя доступны в игре.', classes='help')
+                        yield Button(self.tr('Резервная копия'), id='backup')
+                        yield Button(self.tr('Экспорт подключения'), id='export')
+            with TabPane(self.tr('Клиент'), id='client-tab'):
+                yield Label(self.tr('Отдельный клиент Solbreaker'), classes='section')
+                if self.macos:
+                    yield Label(self.tr('Подготовь локальный сервер, затем копию World of Tanks Blitz 11.22. Используй только локальный аккаунт Solbreaker.') + '\n' + self.tr(MACOS_GAME_HELP), classes='help')
+                elif sys.platform == 'win32':
+                    yield Label(self.tr('Регистрация и настройки боя доступны в игре.'), classes='help')
+                else:
+                    yield Label(self.tr('Для Linux нужны установленный Steam и Proton.\nРегистрация и настройки боя доступны в игре.'), classes='help')
                 with Horizontal(classes='buttons'):
-                    yield Button('Играть', id='play', variant='primary')
-                    yield Button('Подготовить карты', id='prepare-maps')
-                    yield Button('Подготовить клиент', id='prepare-client')
-                yield Static('', id='map-preparation', markup=False)
-            with TabPane('Пути', id='paths-tab'):
+                    yield Button(self.tr('Открыть ангар' if self.macos else 'Играть'), id='play', variant='primary')
+                    if not self.macos:
+                        yield Button(self.tr('Подготовить карты'), id='prepare-maps')
+                    yield Button(self.tr('Подготовить клиент'), id='prepare-client')
+                if not self.macos:
+                    yield Static('', id='map-preparation', markup=False)
+            with TabPane(self.tr('Пути'), id='paths-tab'):
                 with VerticalScroll():
                     for key, title in (('game', 'Папка совместимой сборки'), ('state', 'Данные сервера'),
-                                       ('client', 'Отдельный клиент'), ('backups', 'Резервные копии')):
+                                       ('client', 'Отдельный клиент'),
+                                       ('backups', 'Резервные копии')):
                         yield from self.input_field(key, title)
-                    if sys.platform != 'win32':
+                    if sys.platform.startswith('linux'):
                         yield from self.input_field('proton', 'Исполняемый файл Proton')
                         yield from self.input_field('steam', 'Папка Steam')
-                    yield Checkbox('Использовать готовые Rust-библиотеки', self.manager.settings.reuse_native, id='reuse_native')
-                    yield Button('Сохранить', id='save')
-            with TabPane('Сеть', id='network-tab'):
+                    yield Checkbox(self.tr('Использовать готовые Rust-библиотеки'), self.manager.settings.reuse_native, id='reuse_native')
+                    yield Button(self.tr('Сохранить'), id='save')
+            with TabPane(self.tr('Сеть'), id='network-tab'):
                 with VerticalScroll():
-                    yield Label('Адрес имеет приоритет над файлом подключения.', classes='help')
-                    for key, title in (('server_url', 'Адрес сервера для игры'), ('connection', 'JSON-профиль подключения'),
-                                       ('host', 'Локальный IPv4'), ('http_port', 'HTTP-порт'),
+                    if not self.macos:
+                        yield Label(self.tr('Адрес имеет приоритет над файлом подключения.'), classes='help')
+                        yield from self.input_field('server_url', 'Адрес сервера для игры')
+                        yield from self.input_field('connection', 'JSON-профиль подключения')
+                    for key, title in (('host', 'Локальный IPv4'), ('http_port', 'HTTP-порт'),
                                        ('login_port', 'Login UDP-порт'), ('network', 'Сетевой TOML')):
                         yield from self.input_field(key, title)
                     with Horizontal(classes='buttons'):
-                        yield Button('Подключить клиент', id='connect', variant='primary')
-                        yield Button('Применить TOML', id='network')
-            with TabPane('Журнал', id='log-tab'):
+                        if not self.macos:
+                            yield Button(self.tr('Подключить клиент'), id='connect', variant='primary')
+                        yield Button(self.tr('Применить TOML'), id='network')
+            with TabPane(self.tr('Журнал'), id='log-tab'):
                 yield RichLog(id='log', max_lines=2000, markup=False, wrap=True)
-        yield Static('Выбери действие', id='notice', markup=False)
+        yield Static(self.tr('Выбери действие'), id='notice', markup=False)
         yield Footer()
 
     def on_mount(self):
@@ -134,7 +157,9 @@ class Terminal(App):
         for field in self.query(Input):
             values[field.id.removeprefix('field-')] = field.value.strip()
         values['reuse_native'] = self.query_one('#reuse_native', Checkbox).value
-        if any(values[key] != getattr(self.manager.settings, key) for key in ('connection', 'server_url')):
+        if self.macos:
+            values['play_mode'] = 'local'
+        elif any(values[key] != getattr(self.manager.settings, key) for key in ('connection', 'server_url')):
             values['play_mode'] = 'auto'
         settings = Settings(**values)
         self.manager.update_settings(settings)
@@ -156,7 +181,7 @@ class Terminal(App):
                     if action not in ('play', 'prepare-maps'):
                         self.query_one(TabbedContent).active = 'log-tab'
         except (OSError, ValueError) as error:
-            self.notify(str(error), severity='error', timeout=8)
+            self.notify(self.tr(str(error)), severity='error', timeout=8)
         self.poll()
 
     def export_profile(self, path):
@@ -166,7 +191,7 @@ class Terminal(App):
                 self.manager.run('export', output=path)
                 self.query_one(TabbedContent).active = 'log-tab'
             except (OSError, ValueError) as error:
-                self.notify(str(error), severity='error')
+                self.notify(self.tr(str(error)), severity='error')
 
     def refresh_status(self):
         try:
@@ -178,13 +203,19 @@ class Terminal(App):
             # The timer can fire while a modal is open or during screen teardown.
             return
         status = self.manager.server_status()
-        status_line.update('Solbreaker  /  '+status)
+        status_line.update('Solbreaker  /  '+self.tr(status))
         owned = self.manager.server is not None and self.manager.server.running
         start.disabled = owned or self.manager.busy or status not in ('Сервер остановлен', 'Ошибка запуска сервера')
         stop.disabled = not owned
         prepare_maps.display = self.manager.can_prepare_maps
         prepare_maps.disabled = self.manager.busy or status not in (
             'Сервер остановлен', 'Ошибка запуска сервера')
+        if self.macos:
+            settings = self.manager.settings
+            can_prepare, prepared = macos_client_status(settings.game, settings.client, settings.local_profile_path)
+            running = self.manager.client is not None and self.manager.client.poll() is None
+            self.query_one('#prepare-client', Button).disabled = self.manager.busy or running or not can_prepare
+            self.query_one('#play', Button).disabled = self.manager.busy or running or not prepared
 
     def poll(self):
         try:
@@ -195,25 +226,25 @@ class Terminal(App):
             self.manager.drain()
             return
         for line in self.manager.drain():
-            log.write(Text(line))
-        notice.update(self.manager.notice)
+            log.write(Text(self.tr(line)))
+        notice.update(self.tr(self.manager.notice))
         preparation.update(
-            self.manager.map_preparation_status() if self.manager.settings.local_connection else '')
+            self.manager.map_preparation_status(self.tr) if self.manager.settings.local_connection else '')
 
     def action_refresh_log(self):
         try:
             self.query_one(TabbedContent).active = 'log-tab'
             self.query_one('#log', RichLog).write(Text(read_log(self.manager.settings.state)))
         except OSError as error:
-            self.notify(str(error), severity='error')
+            self.notify(self.tr(str(error)), severity='error')
 
     def action_quit(self):
         if self.manager.busy:
-            self.notify('Дождись завершения текущей операции', severity='warning')
+            self.notify(self.tr('Дождись завершения текущей операции'), severity='warning')
             return
         self.manager.stop_server()
         if self.manager.server is not None and self.manager.server.running:
-            self.notify('Сервер завершает работу. Нажми Ctrl+Q ещё раз после остановки')
+            self.notify(self.tr('Сервер завершает работу. Нажми Ctrl+Q ещё раз после остановки'))
             return
         self.exit()
 
@@ -221,5 +252,5 @@ class Terminal(App):
         self.manager.stop_server()
 
 
-def run(config):
-    Terminal(config).run()
+def run(config, *, language=None):
+    Terminal(config, language=language).run()

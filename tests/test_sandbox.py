@@ -2,6 +2,7 @@
 import math
 import struct
 from types import SimpleNamespace
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import UUID
@@ -32,6 +33,35 @@ def report(token, sequence=1, flags=0, shot=0, direction=(0., 0., 0.)):
 
 
 class SandboxTests(TestCase):
+    def test_practice_picker_keeps_dotted_component_names_in_xml_order(self):
+        from solbreaker.practice_catalog import Target, modules
+        import xml.etree.ElementTree as ET
+
+        vehicle = b'''<vehicle><chassis><Tracks/></chassis><engines><Engine.Mk.IV/></engines>
+          <turrets0><Turret.1><guns><_8.4cm/><GunB/></guns></Turret.1></turrets0></vehicle>'''
+        catalogs = {kind: ET.fromstring('<catalog/>') for kind in ('chassis', 'engines', 'turrets', 'guns')}
+        target = Target(1, 'test', 'DottedModules', '', None, None, True)
+        with (patch('solbreaker.practice_catalog.read', return_value=vehicle),
+              patch('solbreaker.practice_catalog._component_catalogs', return_value=catalogs)):
+            choices = modules(Path('dotted-module-test'), target)
+        self.assertEqual(choices.configuration(0).gun, '_8.4cm')
+        self.assertEqual(choices.configuration(0).engine, 'Engine.Mk.IV')
+        self.assertEqual(choices.configuration(0x100).turret, 'Turret.1')
+        self.assertEqual(choices.configuration(0x100).gun, 'GunB')
+
+    def test_owner_can_restore_an_arena_with_the_scenario_editor_disabled(self):
+        participants = [dict(id=1, nickname='Pilot')]
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena(participants, b'', terrain, build_world=False)
+        self.addCleanup(arena.close)
+        accounts = tuple(arena.scenario_editor_accounts)
+        self.assertEqual(accounts, ())
+        restored = Arena(participants, b'', terrain, build_world=False, scenario_editor_accounts=accounts)
+        self.addCleanup(restored.close)
+        self.assertFalse(restored.scenario_editor_allowed(1))
+        with self.assertRaisesRegex(ValueError, 'Invalid scenario editor accounts'):
+            Arena(participants, b'', terrain, build_world=False, sandbox_enabled=True, scenario_editor_accounts=accounts)
+
     def test_tank_stats_sliders_apply_and_restore_the_live_vehicle(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)
         arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)
@@ -549,6 +579,29 @@ class SandboxTests(TestCase):
         self.assertEqual((configuration.turret, configuration.gun), ('large_turret', 'heavy_gun'))
         with self.assertRaisesRegex(ValueError, 'Incompatible'):
             choices.configuration(0x0100)
+
+    def test_invalid_target_keeps_the_previous_selection_and_existing_vehicles(self):
+        terrain = SimpleNamespace(height=lambda x, z: 0.)
+        arena = Arena([dict(id=1, nickname='Pilot')], b'', terrain, now=1., sandbox_enabled=True)
+        self.addCleanup(arena.close)
+        arena.ready(1, 1.)
+        arena.world = Mock()
+        arena.practice_game = Path('local-game')
+        arena.practice_target = previous = object()
+        occupants = dict(arena.vehicles)
+        catalog = {0x0101: SimpleNamespace(installed=True)}
+        reason = 'Missing gun_07 in the selected turret'
+        with (patch('solbreaker.practice_catalog.catalog', return_value=catalog),
+              patch('solbreaker.practice_catalog.definition', side_effect=ValueError(reason))):
+            request = sandbox.Control(sandbox.token(arena), 1, sandbox.PICK_TARGET, 0x0101, 0., 0., 0.)
+            arena.sandbox_control(1, request)
+        self.assertIs(arena.practice_target, previous)
+        self.assertEqual(arena.world.mock_calls, [])
+        self.assertEqual(arena.vehicles, occupants)
+        event = arena.events[-1]
+        self.assertEqual(event.kind, 'practice_catalog_status')
+        self.assertEqual(event.actor, arena.vehicle_for(1).entity_id)
+        self.assertEqual(event.data, dict(selected=False, selection=0x0101, reason=reason))
 
     def test_teleport_requires_sandbox_and_a_clear_destination(self):
         terrain = SimpleNamespace(height=lambda x, z: 0.)

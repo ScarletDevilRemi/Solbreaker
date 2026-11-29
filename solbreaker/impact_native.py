@@ -2,10 +2,10 @@
 import ctypes as C
 import os
 from pathlib import Path
-import sys
 
 import numpy as np
 
+from .native_platform import library_filename
 from .sim_native import DEFAULT_BACKEND
 
 
@@ -43,8 +43,7 @@ _LOAD_ATTEMPTED = False
 
 
 def library_path():
-    suffix = '.dll' if os.name == 'nt' else '.dylib' if sys.platform == 'darwin' else '.so'
-    return Path(__file__).with_name('native')/'impact_core'/('tfs_impact_core'+suffix)
+    return Path(__file__).with_name('native')/'impact_core'/library_filename('impact_core')
 
 
 def load_library():

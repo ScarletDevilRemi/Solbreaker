@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import plistlib
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +16,43 @@ from solbreaker.management_tasks import backup_state
 
 
 class ManagementTests(unittest.TestCase):
+    def test_multiplayer_check_uses_prepared_state_and_private_runtime_report(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root/'server state'
+            state.mkdir()
+            manager = Manager(Settings(state=str(state), client=''))
+            with patch('solbreaker.management.PROJECT', root), patch('solbreaker.management.Job') as job:
+                with self.assertRaisesRegex(ValueError, 'Сначала подготовь'):
+                    manager.run('multiplayer-check')
+                job.assert_not_called()
+                (state/'manifest.json').write_text('{}')
+                manager.run('multiplayer-check')
+                action, argv, _ = job.call_args.args
+                self.assertEqual(action, 'multiplayer-check')
+                self.assertEqual(argv[3:], ['solbreaker', 'multiplayer-check', '--state', str(state),
+                                           '--output', str(root/'runtime/multiplayer-check.json')])
+                self.assertTrue((root/'runtime').is_dir())
+                self.assertEqual(job.call_args.kwargs['language'], 'en')
+                job.return_value.action = action
+                job.return_value.returncode = 0
+                manager.drain()
+                self.assertIn('runtime/multiplayer-check.json', manager.notice)
+
+    def test_language_default_overrides_and_saved_preferences(self):
+        with TemporaryDirectory() as temporary, patch.dict(os.environ, {'SOLBREAKER_LANGUAGE': ''}):
+            config = Path(temporary)/'manager.json'
+            self.assertEqual(Settings.load(config).gui_language, 'en')
+            config.write_text('{"host": "127.0.0.1"}')
+            self.assertEqual(Settings.load(config).gui_language, 'en')
+            with patch.dict(os.environ, {'SOLBREAKER_LANGUAGE': 'ru'}):
+                self.assertEqual(Settings.load(config).gui_language, 'ru')
+                Settings(gui_language='en').save(config)
+                self.assertEqual(Settings.load(config).gui_language, 'en')
+            Settings(gui_language='ru').save(config)
+            self.assertEqual(Settings.load(config).gui_language, 'ru')
+            self.assertEqual(Settings.load(config, language='en').gui_language, 'en')
+
     def test_failed_job_surfaces_diagnosis_and_keeps_technical_details(self):
         manager = Manager(Settings())
         error = 'OSError: [WinError 112] There is not enough space on the disk'
@@ -63,15 +101,16 @@ class ManagementTests(unittest.TestCase):
 
     def test_replay_file_is_forwarded_after_the_local_server_starts(self):
         with TemporaryDirectory() as temporary:
-            client = Path(temporary)/'client'
+            client = Path(temporary).resolve()/'client'
             (client/'client').mkdir(parents=True)
             (client/'manifest.json').touch()
             (client/'client/wotblitz.exe').touch()
-            manager = Manager(Settings(client=str(client), play_mode='local'))
+            manager = Manager(Settings(client=str(client), play_mode='local', gui_language='ru'))
             replay = str(Path(temporary)/'Пример & бой.wotbreplay')
             server = Mock(running=True, started=False)
-            with (patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
-                  patch('solbreaker.management.Job', return_value=server),
+            with (patch('solbreaker.management.sys.platform', 'linux'),
+                  patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
+                  patch('solbreaker.management.Job', return_value=server) as server_job,
                   patch('solbreaker.management.subprocess.Popen') as play):
                 manager.run('play', replay=replay)
                 play.assert_not_called()
@@ -80,6 +119,8 @@ class ManagementTests(unittest.TestCase):
                 manager.drain()
             argv = play.call_args.args[0]
             self.assertEqual(argv[argv.index('--replay')+1], replay)
+            self.assertEqual(server_job.call_args.kwargs['language'], 'ru')
+            self.assertEqual(play.call_args.kwargs['env']['SOLBREAKER_LANGUAGE'], 'ru')
             self.assertIsNone(manager._pending_play)
 
     def test_windows_server_uses_selected_state_and_owned_stdin(self):
@@ -205,6 +246,83 @@ class ManagementTests(unittest.TestCase):
     def test_server_command_does_not_require_a_client_directory(self):
         args = command('server', Settings(client=''), windows=False)
         self.assertIn('--stop-on-stdin', args)
+
+    def test_mac_server_accepts_pinned_resources_without_a_game_client(self):
+        with TemporaryDirectory() as folder, patch('solbreaker.management.sys.platform', 'darwin'):
+            game = Path(folder) / 'Steam depot'
+            game.mkdir()
+            (game / 'wotblitz.exe').touch()
+            settings = Settings(game=str(game), client='')
+            args = command('prepare-server', settings)
+            self.assertEqual(args[args.index('--game') + 1], settings.game)
+            self.assertNotIn('--proton', args)
+            self.assertNotIn('--skip-dependencies', args)
+            self.assertIn('--stop-on-stdin', command('server', settings))
+
+    def test_macos_prepare_and_launch_only_use_the_local_profile(self):
+        with TemporaryDirectory() as folder, patch('solbreaker.management.sys.platform', 'darwin'):
+            root = Path(folder)
+            lab = root/'client'
+            bundle = root/'World of Tanks Blitz.app'
+            settings = Settings(game=str(bundle), client=str(lab), state=str(root), play_mode='local')
+            manager = Manager(settings)
+            with self.assertRaisesRegex(ValueError, 'локальный сервер'):
+                manager.run('play')
+            self.assertIsNone(manager.server)
+            self.assertFalse(lab.exists())
+            profile = settings.local_profile_path
+            profile.write_text('{}')
+            with patch('solbreaker.resource_source.resolve_resource_root', return_value=bundle/'Contents/Resources'):
+                argv = command('prepare-client', settings)
+            self.assertEqual(argv[4:], ['prepare-client', '--game', str(bundle), '--output', str(lab),
+                                        '--connection', str(profile)])
+            self.assertEqual(command('play', settings)[4:], ['launch-client', '--lab', str(lab),
+                                                            '--connection', str(profile)])
+            for action in ('prepare-client', 'connect', 'play'):
+                with self.assertRaisesRegex(ValueError, 'локальный сервер'):
+                    command(action, replace(settings, play_mode='remote', server_url='https://example.test'))
+
+    def test_server_uses_mac_resource_root_and_checks_both_build_fingerprints(self):
+        from solbreaker import dvpl
+        from solbreaker.build_info import MACOS_VERSION
+        from solbreaker.resource_source import inspect_server_game
+        import hashlib
+        with TemporaryDirectory() as folder:
+            app = Path(folder).resolve()/'World of Tanks Blitz.app'
+            contents = app/'Contents'
+            resources = contents/'Resources'
+            (resources/'Data').mkdir(parents=True)
+            (contents/'MacOS').mkdir()
+            (contents/'Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleIdentifier': 'net.wargaming.wotblitz.macos', 'CFBundleVersion': '11.22.189',
+                'CFBundleExecutable': 'World of Tanks Blitz'}))
+            exe = contents/'MacOS/World of Tanks Blitz'
+            exe.write_bytes(b'test Mach-O')
+            version_file = resources/'Data/version.txt.dvpl'
+            version_file.write_bytes(dvpl.encode(MACOS_VERSION.encode()))
+            digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+            with (patch('solbreaker.resource_source.MACOS_BUILD_SHA256', digest),
+                  patch('solbreaker.resource_source.validate_vehicle_catalog') as validate):
+                self.assertEqual(inspect_server_game(app), inspect_server_game(resources))
+                validate.assert_called_with(resources)
+                version_file.write_bytes(dvpl.encode(b'other version'))
+                with self.assertRaises(ValueError):
+                    inspect_server_game(app)
+                version_file.write_bytes(dvpl.encode(MACOS_VERSION.encode()))
+                exe.write_bytes(b'other executable')
+                with self.assertRaises(ValueError):
+                    inspect_server_game(app)
+
+    def test_mac_bundle_diagnostic_names_installed_build_and_required_depot(self):
+        from solbreaker.resource_source import inspect_game
+        with TemporaryDirectory() as folder:
+            app = Path(folder) / 'World of Tanks Blitz.app'
+            resources = app / 'Contents/Resources'
+            resources.mkdir(parents=True)
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleVersion': '11.22.189'}))
+            for selection in (app, resources):
+                with self.assertRaisesRegex(ValueError, r'11\.22\.189.*Steam depot 444202'):
+                    inspect_game(selection)
 
     def test_benchmark_can_stop_before_the_measured_phase(self):
         job = Job.__new__(Job)

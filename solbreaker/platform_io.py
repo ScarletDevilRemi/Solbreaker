@@ -1,7 +1,7 @@
 """Guarded private-file IO and locks, with lazily loaded native backends.
 
-Windows handle and locking branches require native Windows acceptance. Linux
-never imports ctypes Windows bindings or msvcrt. Callers own returned file fds.
+The POSIX backend uses directory-relative opens and advisory locks.
+Callers own returned file descriptors.
 """
 from contextlib import contextmanager
 import errno
@@ -36,10 +36,18 @@ def _same(left, right):
     return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
 
 
+def posix_path(path):
+    """Expand macOS system volume aliases without following user-controlled links."""
+    path = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
+    if sys.platform == 'darwin' and path.parts[1:2] in (('var',), ('tmp',), ('etc',)):
+        return Path('/private').joinpath(*path.parts[1:])
+    return path
+
+
 def _directory_fd(private):
     # Walk without resolving links. A pinned dirfd for every step avoids the
     # check-then-follow race, including ancestors of the private directory.
-    private = Path(os.path.abspath(os.path.expanduser(os.fspath(private))))
+    private = posix_path(private)
     descriptor = os.open(private.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         for part in private.parts[1:]:
@@ -64,7 +72,7 @@ def _directory_fd(private):
             os.close(descriptor)
 
 
-def _open_linux(private, filename, create, writable, exclusive):
+def _open_posix(private, filename, create, writable, exclusive):
     directory = _directory_fd(private)
     descriptor = None
     try:
@@ -249,8 +257,8 @@ def open_private_file(private, filename, *, create=False, writable=False, exclus
     if exclusive and not create or truncate and not writable:
         raise ValueError('Exclusive needs create; truncate needs writable')
     platform = _platform()
-    if platform.startswith('linux'):
-        descriptor = _open_linux(private, filename, create, writable, exclusive)
+    if platform in ('linux', 'darwin'):
+        descriptor = _open_posix(private, filename, create, writable, exclusive)
     elif platform == 'win32':
         descriptor = _open_windows(private, filename, create, writable, exclusive)
     else:
@@ -278,7 +286,8 @@ def read_regular_file(path, maximum):
     if platform == 'win32':
         descriptor = _open_windows(path.parent, path.name, False, False, False,
                                    create_directories=False)
-    elif platform.startswith('linux'):
+    elif platform in ('linux', 'darwin'):
+        path = posix_path(path)
         directory = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             for part in path.parts[1:-1]:
@@ -314,7 +323,7 @@ def private_lock(private, filename):
         raise ValueError('Unknown private lock name')
     descriptor = open_private_file(private, filename, create=True, writable=True)
     try:
-        if _platform().startswith('linux'):
+        if _platform() in ('linux', 'darwin'):
             import fcntl
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)

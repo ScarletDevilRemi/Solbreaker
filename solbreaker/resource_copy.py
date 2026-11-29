@@ -81,6 +81,8 @@ def _source_fd(path):
         from .platform_io import _open_windows
         return _open_windows(path.parent, path.name, False, False, False,
                              create_directories=False, allow_readonly_hardlinks=True)
+    from .platform_io import posix_path
+    path = posix_path(path)
     directory = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         for part in path.parts[1:-1]:
@@ -178,6 +180,14 @@ def activate_no_replace(source, destination):
         rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
         rename.restype = ctypes.c_int
         if rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(destination))
+    elif sys.platform == 'darwin':
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renamex_np
+        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        rename.restype = ctypes.c_int
+        if rename(os.fsencode(source), os.fsencode(destination), 0x00000004) != 0:  # RENAME_EXCL
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code), str(destination))
     elif sys.platform == 'win32':

@@ -92,7 +92,6 @@ def _catalog(game):
     return tuple(sorted(result, key=lambda item: item.key))
 
 
-@lru_cache(maxsize=64)
 def _geometry_supported(game, definition):
     """Check the exact module configuration before sharing a frozen recipe.
 
@@ -100,12 +99,8 @@ def _geometry_supported(game, definition):
     cannot establish. Only its verdict is retained, never meshes or a scene.
     The selected human vehicle does not pass through this NPC admission path.
     """
-    from .armor import ArmorModel
-    try:
-        ArmorModel(game, definition)
-    except (OSError, ValueError):
-        return False
-    return True
+    from .armor import battle_geometry_issue
+    return battle_geometry_issue(game, definition) is None
 
 
 @lru_cache(maxsize=96)
@@ -117,13 +112,19 @@ def _supported_vehicle(game, nation, name, configuration=None):
     values = (definition.drive.forward, definition.drive.reverse,
               definition.drive.rotation, definition.health, definition.weapon.reload)
     if (any(not math.isfinite(value) or value <= 0 for value in values)
-            or not definition.weapon.shells or definition.armor_states_controller is not None):
+            or not definition.weapon.shells or not _bot_armor_supported(definition)):
         return None
     return definition if _geometry_supported(game, definition) else None
 
 
 def stock_vehicle(game, nation, name):
     return _supported_vehicle(game, nation, name)
+
+
+def _bot_armor_supported(definition):
+    # NPCs do not operate ArmorMover consumables. HP screens are automatic.
+    controller = definition.armor_states_controller
+    return controller is None or controller.default_state.kind == 'health'
 
 
 def _module_index(modules, upgrade):
@@ -376,7 +377,7 @@ def _custom_roster(game, humans, room_slots, seed):
             if target is None or not target.installed:
                 raise ValueError('An assigned bot tank is missing from the installed catalog')
             tank = practice_catalog.definition(game, target, value >> 16)
-            if tank.armor_states_controller is not None or not _geometry_supported(game, tank):
+            if not _bot_armor_supported(tank) or not _geometry_supported(game, tank):
                 raise ValueError('An assigned bot tank has unsupported collision geometry')
             definitions[team, slot] = BotVehicle(team, slot, tank, target.vehicle_class)
             used[target.nation, target.model] += 1

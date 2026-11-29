@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import sys
 
+from .build_info import MACOS_CLIENT_MESSAGE
+
 
 MAX_COMMAND_BYTES = 65536
 
@@ -18,6 +20,16 @@ class ProcessInspectionError(ValueError):
 
 def _platform():
     return sys.platform
+
+
+def native_macos_client():
+    return _platform() == 'darwin'
+
+
+def require_game_client():
+    """Guard PE-specific upgrades on macOS before changing a lab."""
+    if _platform() == 'darwin':
+        raise ValueError(MACOS_CLIENT_MESSAGE)
 
 
 def _gone(error):
@@ -276,6 +288,9 @@ def steam_installations():
         if data and Path(data).is_absolute():
             candidates.insert(0, Path(data) / 'Steam')
         names = ('steam.sh', 'steam', 'ubuntu12_32/steam')
+    elif platform == 'darwin':
+        candidates = [Path.home() / 'Library/Application Support/Steam']
+        names = ('Steam.AppBundle/Steam/Contents/MacOS/steam_osx',)
     elif platform == 'win32':
         candidates = [Path(value) for value in _registry_steam_paths() if value]
         for name in ('ProgramFiles(x86)', 'ProgramFiles'):

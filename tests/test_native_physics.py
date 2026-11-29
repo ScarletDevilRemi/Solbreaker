@@ -32,8 +32,7 @@ def box(low, high):
 
 FACES = np.asarray(((0,1,3),(0,3,2),(4,6,7),(4,7,5),
     (0,4,5),(0,5,1),(2,3,7),(2,7,6),(0,2,6),(0,6,4),(1,5,7),(1,7,3)), dtype=np.int32)
-LIBRARY = Path(__file__).resolve().parents[1]/'solbreaker/native/physics_core'/(
-    'solbreaker_physics_core.dll' if os.name == 'nt' else 'libsolbreaker_physics_core.so')
+LIBRARY = library_path()
 
 
 class QueryAssets:
@@ -80,6 +79,17 @@ def terrain():
 
 
 class MassModelTests(unittest.TestCase):
+    def test_single_triangle_turret_retains_its_real_bounds(self):
+        hull = box((-1., 0., -2.), (1., 1., 2.))
+        turret = np.array(((-.1, -.05, -.2), (0., .05, .2), (.1, -.05, -.2)))
+        parts = vehicle_proxies((('hull', hull), ('turret', turret)), 'turret', (1., 2.))
+        self.assertEqual(parts[1].kind, 'box')
+        self.assertEqual(parts[1].center, (0., 0., 0.))
+        self.assertEqual(parts[1].half_extents, (.1, .05, .2))
+        with self.assertRaisesRegex(ValueError, 'Degenerate vehicle proxy geometry'):
+            vehicle_proxies((('hull', hull), ('turret', turret * (1., 0., 1.))),
+                            'turret', (1., 2.))
+
     def test_cache_keeps_the_exact_mass_model_at_different_turret_angles(self):
         from solbreaker.mass_properties import VehicleMassModel, from_named_meshes
         from solbreaker.orientation import matrix
@@ -122,6 +132,8 @@ class NativeLibraryTests(unittest.TestCase):
     def test_platform_selection(self):
         with patch('solbreaker.native_physics.sys.platform', 'win32'):
             self.assertEqual(library_path().name, 'solbreaker_physics_core.dll')
+        with patch('solbreaker.native_physics.sys.platform', 'darwin'):
+            self.assertEqual(library_path().name, 'libsolbreaker_physics_core.dylib')
         with patch('solbreaker.native_physics.sys.platform', 'linux'):
             self.assertEqual(library_path().name, 'libsolbreaker_physics_core.so')
 

@@ -12,6 +12,10 @@ from tools import install_dependencies as dependencies
 
 class DependencyTests(unittest.TestCase):
     def test_profiles_preserve_supported_platform_versions(self):
+        self.assertIn('physics', dependencies.selected_groups('server', 'darwin', (3, 12), False))
+        self.assertNotIn('physics', dependencies.selected_groups('gui', 'darwin', (3, 12), False))
+        with self.assertRaisesRegex(ValueError, '3.14'):
+            dependencies.selected_groups('server', 'darwin', (3, 15), False)
         self.assertIn('numpy-legacy', dependencies.selected_groups('server', 'linux', (3, 11), False))
         self.assertIn('numpy-modern', dependencies.selected_groups('server', 'linux', (3, 13), False))
         self.assertIn('native-windows-physics', dependencies.selected_groups('gui', 'win32', (3, 12), True))
@@ -20,6 +24,20 @@ class DependencyTests(unittest.TestCase):
             dependencies.selected_groups('server', 'win32', (3, 13), False)
         with self.assertRaises(ValueError):
             dependencies.selected_groups('gui', 'linux', (3, 13), True)
+
+    def test_mac_lock_selects_native_crypto_wheel_or_locked_source_build(self):
+        with patch.object(dependencies.sys, 'platform', 'darwin'):
+            for machine in ('arm64', 'x86_64'):
+                with self.subTest(machine=machine), patch.object(dependencies.platform, 'machine', return_value=machine):
+                    records, native = dependencies.records_for('gui')
+                    self.assertFalse(native)
+                    crypto = next(record for record in records if record['name'] == 'cryptography')
+                    if machine == 'arm64':
+                        self.assertTrue(all(item['filename'].endswith('arm64.whl') for item in crypto['files']))
+                    else:
+                        self.assertEqual(crypto['files'][0]['filename'], 'cryptography-50.0.2.tar.gz')
+                        self.assertEqual({item['name'] for item in crypto['build_requires']},
+                                         {'maturin', 'cffi', 'pycparser'})
 
     def test_pip_uses_hashes_and_wheels_with_no_implicit_build_dependencies(self):
         record = dict(name='example', version='1.2.3', files=[dict(sha256='a'*64)])

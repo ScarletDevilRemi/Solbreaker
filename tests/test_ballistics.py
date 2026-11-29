@@ -19,6 +19,21 @@ from solbreaker.vehicle_data import ArmorMaterial, Component, Shell
 
 
 class ArmorMaterialTests(TestCase):
+    def test_battle_admission_caches_verdicts_per_selected_loadout(self):
+        from solbreaker.armor import load_playable_vehicle
+        from solbreaker.vehicle_data import VehicleConfiguration
+
+        invalid = Mock(armor_states_controller=None)
+        valid = Mock(armor_states_controller=None)
+        config = VehicleConfiguration(turret='turret_02', gun='gun_07')
+        with (patch('solbreaker.armor.load_battle_vehicle', side_effect=(invalid, invalid, valid)),
+              patch('solbreaker.armor.ArmorModel', side_effect=(ValueError('missing gun_07'), object())) as build):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, r'test/Tank .*turret_02, gun_07.*missing gun_07'):
+                    load_playable_vehicle('game', 'test', 'Tank', config)
+            self.assertIs(load_playable_vehicle('game', 'test', 'Tank'), valid)
+            self.assertEqual(build.call_count, 2)
+
     def test_unassigned_faces_do_not_replace_indexed_vehicle_armor(self):
         def entity(name, mesh):
             return {'name': name, 'components': {'render': {
@@ -55,6 +70,13 @@ class ArmorMaterialTests(TestCase):
                 np.testing.assert_array_equal(materials, [1])
                 np.testing.assert_array_equal(thickness, [50.])
                 np.testing.assert_array_equal(faces[0], [[0., 0., 0.], [0., 0., 1.], [1., 0., 0.]])
+        # Numbered front/rear tracks share a single armor part per side.
+        visual['#hierarchy'] = [entity(name, 0) for name in
+                                ('chassis_track_L_01', 'chassis_track_R_01', 'chassis_track_L_02',
+                                 'chassis_track_R_02', 'chassis_track_crash_R', 'chassis_track_L_lod2')]
+        parts = [part[0] for part in load([-1] * 6).parts]
+        self.assertCountEqual(parts, [hull.geometry, turret.geometry, 'chassis_track_L',
+                                      'chassis_track_R', 'chassis_track_L', 'chassis_track_R'])
         with self.assertRaisesRegex(ValueError, 'No armor definition: gun_06/99'):
             load([1, 1, 1, 99, 99, 99])
         with self.assertRaisesRegex(ValueError, 'Armor triangle crosses material indices'):

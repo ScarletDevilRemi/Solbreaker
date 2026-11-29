@@ -20,7 +20,7 @@ Issues = "https://github.com/unisequence/Solbreaker/issues"
 Changelog = "https://github.com/unisequence/Solbreaker/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-server = ["pybullet==3.2.7; sys_platform == 'win32'", "numpy>=1.24,<2; sys_platform == 'win32'"]
+server = ["pybullet==3.2.7; sys_platform == 'win32' or sys_platform == 'darwin'", "numpy>=1.24,<2; sys_platform == 'win32'"]
 gui = ["PySide6-Essentials>=6.8,<7"]
 tui = ["textual>=1,<9"]
 support = ["Cython==3.3.1", "setuptools==84.2.1"]
@@ -30,4 +30,4 @@ include = ["solbreaker*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-solbreaker = ["native/*/Cargo.toml", "native/*/Cargo.lock", "native/*/abi.h", "native/*/src/*.rs", "native/support_checks/*.pyx", "native/*.c", "native/*.h", "native/*.S", "native/*.inc", "assets/*.png", "assets/*.ico", "assets/benchmark-report.html", "assets/*.json", "assets/*.json.gz", "assets/proving-ground-surfaces.webp", "assets/proving-ground-structures.webp", "assets/solbreaker-github*.packed.webp", "assets/solbreaker-spread*.packed.webp", "assets/time-stop-clock.packed.webp", "assets/auto-recovery.packed.webp"]
+solbreaker = ["native/*/Cargo.toml", "native/*/Cargo.lock", "native/*/abi.h", "native/*/src/*.rs", "native/support_checks/*.pyx", "native/*.c", "native/*.h", "native/*.S", "native/*.inc", "assets/*.png", "assets/*.ico", "assets/benchmark-report.html", "assets/macos-main-menu.nib", "assets/*.json", "assets/*.json.gz", "assets/proving-ground-surfaces.webp", "assets/proving-ground-structures.webp", "assets/solbreaker-github*.packed.webp", "assets/solbreaker-spread*.packed.webp", "assets/time-stop-clock.packed.webp", "assets/auto-recovery.packed.webp"]

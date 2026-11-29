@@ -85,7 +85,11 @@ class DiscoveryTests(unittest.TestCase):
             response.read.return_value = json.dumps(profile).encode()
             self.assertEqual(discovery.fetch_server('192.168.9.10', 18117).name, 'Nearby server')
             self.assertIsNone(discovery.fetch_server('192.168.9.11', 18117))
-            for modified in (dict(profile, server_id='wrong'), dict(profile, game_version='wrong'),
+            mac = dict(profile, game_version=discovery.MACOS_VERSION, exe_sha256=discovery.MACOS_BUILD_SHA256)
+            response.read.return_value = json.dumps(mac).encode()
+            self.assertEqual(discovery.fetch_server('192.168.9.10', 18117).profile, response.read.return_value)
+            for modified in (dict(profile, game_version=discovery.MACOS_VERSION),
+                             dict(profile, server_id='wrong'), dict(profile, game_version='wrong'),
                              dict(profile, advertise=dict(profile['advertise'], base='192.168.9.11:20027'))):
                 response.read.return_value = json.dumps(modified).encode()
                 self.assertIsNone(discovery.fetch_server('192.168.9.10', 18117))

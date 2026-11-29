@@ -3,10 +3,56 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+from xml.etree.ElementTree import fromstring
 
 from solbreaker.entities import BattleResult
 from solbreaker.garage import AMMO_AUTO_RESUPPLY, GarageStore
 from solbreaker.storage import AccountStore
+from solbreaker.tech_tree import _ammo_layout
+from solbreaker.vehicle_data import VehicleConfiguration, load_ammunition, load_crew
+
+
+class VehicleResourceTests(unittest.TestCase):
+    def test_role_outside_a_crew_holder_stays_unassigned(self):
+        vehicle = b'<r><crew><commander/><driver/>radioman<loader>gunner</loader></crew></r>'
+        resources = {'nations.xml.dvpl': b'<r><usa/></r>', 'list.xml.dvpl': b'<r><test/></r>',
+                     'test.xml.dvpl': vehicle}
+        with TemporaryDirectory() as temporary, \
+             patch('solbreaker.vehicle_data.read', side_effect=lambda path: resources[path.name]):
+            crew = load_crew(Path(temporary), 'usa', 'test')
+        self.assertEqual(crew, (('commander', ('commander',)), ('driver', ('driver',)),
+                                ('loader', ('loader', 'gunner'))))
+
+
+    def test_named_shell_and_inline_gun_shot_have_the_same_flight_and_supply(self):
+        flight = ('<piercingPower>2 1</piercingPower><speed>10</speed><gravity>3</gravity>'
+                  '<maxDistance>25</maxDistance><defaultPortion>1</defaultPortion>')
+        stock = VehicleConfiguration(turret='tower', gun='main')
+        for on_shell in (False, True):
+            with self.subTest(on_shell=on_shell), TemporaryDirectory() as directory:
+                game = Path(directory)
+                vehicle = ('<vehicle><turrets0><tower><guns><main>shared</main></guns></tower></turrets0>'
+                           '<chassis><tracks/></chassis><engines><engine/></engines>'
+                           '<fuelTanks><tank/></fuelTanks><radios><radio/></radios></vehicle>')
+                shells = ('<root><round><id>1</id><price>0</price><kind>ARMOR_PIERCING</kind>'
+                          '<caliber>10</caliber><damage><armor>20</armor><devices>5</devices></damage>'
+                          + (flight if on_shell else '') + '</round></root>')
+                guns = ('<root><shared><main><maxAmmo>10</maxAmmo><shots><round>'
+                        + ('' if on_shell else flight) + '</round></shots></main></shared></root>')
+                resources = {'nations.xml.dvpl': '<r><usa><id>0</id></usa></r>',
+                             'list.xml.dvpl': '<r><test/></r>', 'test.xml.dvpl': vehicle,
+                             'guns.xml.dvpl': guns, 'shells.xml.dvpl': shells,
+                             'turrets.xml.dvpl': '<r><ids><tower>1</tower></ids></r>'}
+                def read(path):
+                    return resources[path.name].encode()
+                with patch('solbreaker.vehicle_data.read', side_effect=read), \
+                     patch('solbreaker.tech_tree.read', side_effect=read):
+                    spec, = load_ammunition(game, 'usa', 'test', stock)
+                    self.assertEqual((spec.penetration, spec.speed, spec.gravity, spec.max_distance,
+                                      spec.default_portion), ((2., 1.), 10., 3., 25., 1.))
+                    layout = _ammo_layout(game, 'usa', 0, 'test', fromstring(vehicle), stock, stock)
+                    self.assertEqual(layout[-1], (1.,))
 
 
 class AmmoResupplyTests(unittest.TestCase):

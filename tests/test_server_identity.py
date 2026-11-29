@@ -94,4 +94,7 @@ class ServerIdentityTests(unittest.TestCase):
                 install_server_name(root)
             for relative in CONSUMABLE_STRINGS:
                 labels = yaml.safe_load(dvpl.read(root/'client/Data'/relative))
-                self.assertEqual(labels, {'Local PoC': 'Уни & друзья', 'Solbreaker': 'Уни & друзья', 'Other': 'Keep me'})
+                self.assertEqual((labels['Local PoC'], labels['Solbreaker'], labels['Other']),
+                                 ('Уни & друзья', 'Уни & друзья', 'Keep me'))
+                self.assertIn('Неверная почта' if relative.endswith('/ru.yaml.dvpl') else 'Incorrect email',
+                              labels['#wgn:APIErrors/invalid_grant'])

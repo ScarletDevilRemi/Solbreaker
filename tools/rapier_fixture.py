@@ -2,7 +2,6 @@
 import ctypes as C
 import json
 import math
-import sys
 import struct
 from functools import wraps
 import threading
@@ -10,9 +9,11 @@ from pathlib import Path
 from typing import NamedTuple
 import numpy as np
 
+from solbreaker.native_platform import library_filename
+
 
 def library_path():
-    name = 'tfs_rapier_dynamic.dll' if sys.platform == 'win32' else 'libtfs_rapier_dynamic.so'
+    name = library_filename('rapier_dynamic')
     return Path(__file__).resolve().parents[1]/'solbreaker/native/rapier_dynamic'/name
 
 

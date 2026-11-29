@@ -1,12 +1,15 @@
 """Build the native kernels serially from their locked Rust sources."""
 import argparse
 import os
-import platform
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from solbreaker.native_platform import SERVER_CRATES, library_filename, supported_host
 
 
 def main():
@@ -17,24 +20,19 @@ def main():
     parser.add_argument('--with-legacy-fixture', action='store_true',
                         help='Build the offline Rapier fixture library required by Linux updaters through 0.3.0')
     args = parser.parse_args()
-    if (sys.platform not in ('linux', 'win32') or platform.machine().lower() not in ('amd64', 'x86_64')
-            or not 1 <= args.jobs <= 8):
-        parser.error('The server build supports Linux/Windows x86-64 and 1..8 build jobs')
+    if not supported_host() or not 1 <= args.jobs <= 8:
+        parser.error('Use macOS (Apple Silicon/Intel) or Linux/Windows x86-64 and 1..8 build jobs')
     root = Path(__file__).resolve().parents[1]/'solbreaker/native'
-    names = dict(sim_core='tfs_sim_core', impact_core='tfs_impact_core',
-                 armor_query='tfs_armor_query')
-    names['physics_core'] = 'solbreaker_physics_core'
+    crates = list(SERVER_CRATES)
     if args.with_legacy_fixture:
-        names['rapier_dynamic'] = 'tfs_rapier_dynamic'
-    for directory, name in names.items():
+        crates.append('rapier_dynamic')
+    for directory in crates:
         crate = root/directory
         subprocess.run(['cargo', 'build', '--locked', '--release', '--jobs', str(args.jobs),
                         '--manifest-path', str(crate/'Cargo.toml')], check=True)
         target = Path(os.environ.get('CARGO_TARGET_DIR', crate/'target')).resolve()
-        filename = f'{name}.dll' if sys.platform == 'win32' else f'lib{name}.so'
-        built = target/'release'/filename
-        destination = crate/(filename if directory in ('physics_core', 'rapier_dynamic') or sys.platform == 'win32'
-                             else f'{name}.so')
+        built = target/'release'/library_filename(directory, cargo_output=True)
+        destination = crate/library_filename(directory)
         descriptor, temporary = tempfile.mkstemp(prefix='.native-', dir=crate)
         os.close(descriptor)
         try:

@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import subprocess
@@ -11,6 +10,8 @@ import sys
 import venv
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from solbreaker.native_platform import SERVER_CRATES, library_filename, supported_host
 
 
 def parser():
@@ -38,8 +39,8 @@ def run(command):
 
 
 def install(args):
-    if sys.platform not in ('linux', 'win32') or platform.machine().lower() not in ('x86_64', 'amd64'):
-        raise ValueError('Run setup.sh on Linux x86-64 or setup.ps1 on Windows x86-64')
+    if not supported_host():
+        raise ValueError('Run setup.sh on macOS (Apple Silicon/Intel) or Linux x86-64, or setup.ps1 on Windows x86-64')
     if sys.version_info < (3, 11):
         raise ValueError('Python 3.11 or newer is required')
     if args.game is not None:
@@ -51,7 +52,17 @@ def install(args):
         args.client = args.client.expanduser().absolute()
         if args.client.exists() or args.client.is_symlink():
             raise ValueError('Client directory already exists. Choose a new directory')
-        if not args.windows_client and (args.proton is None or args.steam is None):
+        if sys.platform == 'darwin':
+            from solbreaker.resource_source import resolve_resource_root
+            if args.windows_client or args.proton is not None or args.steam is not None:
+                raise ValueError('The native macOS game client uses the installed Mac app')
+            resources = resolve_resource_root(args.game)
+            if resources.parts[-2:] != ('Contents', 'Resources'):
+                raise ValueError('Select the World of Tanks Blitz 11.22.189 native macOS app')
+            bundle = resources.parent.parent
+            if any(path.resolve().is_relative_to(bundle) for path in (args.state, args.client)):
+                raise ValueError('Choose server state and client directories outside the original app')
+        elif not args.windows_client and (args.proton is None or args.steam is None):
             raise ValueError('Linux client requires --proton and --steam')
     if args.windows_client and args.client is None:
         raise ValueError('--windows-client requires --client')
@@ -64,10 +75,16 @@ def install(args):
     if bundled:
         args.skip_build = True
     if not args.skip_build:
-        tools = ('cargo', 'rustc', 'cc') if sys.platform == 'linux' else ('cargo', 'rustc')
+        tools = ('cargo', 'rustc', 'cc') if sys.platform != 'win32' else ('cargo', 'rustc')
         missing = [name for name in tools if shutil.which(name) is None]
-        if missing:
+        if missing and sys.platform == 'darwin' and all(
+                (ROOT/'solbreaker/native'/crate/library_filename(crate)).is_file() for crate in SERVER_CRATES):
+            # setup_state verifies each library with the project interpreter before writing state.
+            args.skip_build = True
+            print('Using existing macOS libraries. Setup will verify their native interfaces.', flush=True)
+        elif missing:
             raise ValueError('Missing build tools: '+', '.join(missing)+'. Install Rust >=1.85 and a C/C++ toolchain')
+    if not args.skip_build:
         version = subprocess.check_output(['rustc', '--version'], text=True)
         match = re.match(r'rustc (\d+)\.(\d+)', version)
         if match is None or tuple(map(int, match.groups())) < (1, 85):

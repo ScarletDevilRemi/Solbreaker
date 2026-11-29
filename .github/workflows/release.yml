@@ -70,6 +70,9 @@ jobs:
           export RUSTFLAGS="-C link-arg=-static-libgcc"
           cargo +1.85.0 build --release --locked --jobs 2 --target x86_64-pc-windows-gnu \
             --manifest-path solbreaker/native/physics_core/Cargo.toml
+          cargo +1.85.0 build --release --locked --jobs 2 --target x86_64-pc-windows-gnu \
+            --manifest-path solbreaker/native/armor_query/Cargo.toml
+          cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/tfs_armor_query.dll" "$RUNNER_TEMP/tfs_armor_query.dll"
           dll="$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/solbreaker_physics_core.dll"
           objdump -p "$dll" > "$RUNNER_TEMP/windows-imports.txt"
           if grep -Ei 'DLL Name: (libgcc|libwinpthread|libstdc\+\+)' "$RUNNER_TEMP/windows-imports.txt"; then
@@ -87,6 +90,7 @@ jobs:
             --linux-contact "$RUNNER_TEMP/linux-contact/_contact_queries.abi3.so" \
             --linux-native solbreaker/native \
             --windows-physics "$RUNNER_TEMP/solbreaker_physics_core.dll" \
+            --windows-armor "$RUNNER_TEMP/tfs_armor_query.dll" \
             --windows-contact "$RUNNER_TEMP/windows-contact/_contact_queries.pyd"
       - name: Test the extracted Linux server bundle
         working-directory: ${{ runner.temp }}

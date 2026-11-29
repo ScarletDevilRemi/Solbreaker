@@ -8,10 +8,11 @@ import ctypes as C
 import math
 import os
 from pathlib import Path
-import sys
 import struct
 
 import numpy as np
+
+from .native_platform import library_filename
 try:
     from . import _support_checks
 except (ImportError,OSError):
@@ -205,8 +206,7 @@ _LOAD_ATTEMPTED = False
 
 
 def library_path():
-    suffix = '.dll' if sys.platform == 'win32' else '.dylib' if sys.platform == 'darwin' else '.so'
-    return Path(__file__).with_name('native')/'sim_core'/('tfs_sim_core'+suffix)
+    return Path(__file__).with_name('native')/'sim_core'/library_filename('sim_core')
 
 
 def load_library():

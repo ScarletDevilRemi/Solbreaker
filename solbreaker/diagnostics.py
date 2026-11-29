@@ -77,6 +77,8 @@ def _resources():
                       involuntary_switches=usage.ru_nivcsw)
     except ImportError:
         pass
+    if sys.platform != 'linux':
+        return result
     for name in ('status', 'schedstat', 'io'):
         try:
             text = Path('/proc/self', name).read_text()

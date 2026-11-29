@@ -1,9 +1,12 @@
 """Regressions for migrating prepared clients without running the native game."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -20,7 +23,21 @@ def digest(data):
 
 
 class ClientRepairs(unittest.TestCase):
+    def require_i386_binutils(self):
+        if sys.platform == 'darwin':
+            if shutil.which('objcopy') is None:
+                self.skipTest('Rebuilding the Win32 adapter needs GNU objcopy')
+            linker = subprocess.run(['ld', '-V'], capture_output=True, text=True)
+            if 'elf_i386' not in linker.stdout + linker.stderr:
+                self.skipTest('Rebuilding the Win32 adapter needs an i386 ELF linker')
+
     def test_sandbox_blob_matches_native_room_parser(self):
+        self.require_i386_binutils()
+        if sys.platform == 'darwin':
+            compiler = os.environ.get('SOLBREAKER_SANDBOX_CC', 'gcc')
+            target = subprocess.check_output([compiler, '-dumpmachine'], text=True)
+            if 'linux' not in target:
+                self.skipTest('Rebuilding the pinned Win32 C adapter needs a Linux-target GCC toolchain')
         blob, entries = client_sandbox.build_blob()
         # Ubuntu's GCC 14.2 swaps the operands of three CMPs. Each CMP feeds
         # a JNE directly, so the swapped operands preserve the branch.
@@ -36,12 +53,15 @@ class ClientRepairs(unittest.TestCase):
                 normalized[window] = expected
         self.assertEqual(bytes(normalized), client_sandbox.BLOB)
         self.assertEqual(entries, client_sandbox.ENTRIES)
+
+    def test_previous_sandbox_revisions_can_be_upgraded(self):
         self.assertIn(client_sandbox.PREVIOUS_SANDBOX_SHA256,
                       client_sandbox.PREVIOUS_ENTRIES)
         self.assertIn(client_sandbox.PREVIOUS_CONTROLS_SHA256,
                       client_sandbox.PREVIOUS_ENTRIES)
 
     def test_battle_settings_adapters_match_assembly(self):
+        self.require_i386_binutils()
         from solbreaker import client_battle_settings
 
         source = Path(client_battle_settings.__file__).with_name('native')
@@ -164,7 +184,8 @@ class ClientRepairs(unittest.TestCase):
         (catalog/'common/nations.xml.dvpl').write_bytes(dvpl.encode(b'<nations><usa/></nations>'))
         (catalog/'usa/list.xml.dvpl').write_bytes(dvpl.encode(b'<list><tank/></list>'))
         (catalog/'usa/tank.xml.dvpl').write_bytes(dvpl.encode(b'<tank/>'))
-        with (patch('solbreaker.management_tasks.require_executable_idle'),
+        with (patch('solbreaker.platform_runtime._platform', return_value='linux'),
+              patch('solbreaker.management_tasks.require_executable_idle'),
               patch('solbreaker.client_ui.install_server_name'),
               patch('solbreaker.client_tls.configure_environment'),
               patch('solbreaker.management_tasks.subprocess.call', return_value=0) as launch):
@@ -291,7 +312,8 @@ class ClientRepairs(unittest.TestCase):
         target.write_bytes(before)
         self.write_manifest(client_exe_sha256=digest(before))
 
-        with (patch.object(client_atgm_aim, 'INPUT_SHA256', digest(before)),
+        with (patch('solbreaker.platform_runtime._platform', return_value='linux'),
+              patch.object(client_atgm_aim, 'INPUT_SHA256', digest(before)),
               patch.object(client_atgm_aim, 'OUTPUT_SHA256', digest(after)),
               patch.object(client_atgm_aim, 'PATCHES', ((0, b'old', b'new'),)),
               patch('solbreaker.management_tasks.require_executable_idle'),
@@ -314,7 +336,8 @@ class ClientRepairs(unittest.TestCase):
         target.write_bytes(before)
         self.write_manifest(client_exe_sha256=digest(before))
 
-        with (patch.dict(client_sandbox.PREVIOUS_ENTRIES, {digest(before): {}}),
+        with (patch('solbreaker.platform_runtime._platform', return_value='linux'),
+              patch.dict(client_sandbox.PREVIOUS_ENTRIES, {digest(before): {}}),
               patch.object(client_sandbox, 'OUTPUT_SHA256', digest(after)),
               patch.object(client_sandbox, 'patch', return_value=after) as upgrade_image,
               patch('solbreaker.management_tasks.require_executable_idle'),

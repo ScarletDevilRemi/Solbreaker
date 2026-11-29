@@ -9,7 +9,8 @@ pinned game provenance used to build catalogs.
 import hashlib
 import json
 from pathlib import Path
-import sys
+
+from .native_platform import library_filename
 
 
 _MANIFEST_PROVENANCE = ("version", "exe_sha256", "snapshot_sha256")
@@ -26,20 +27,11 @@ def implementation_revision(lab: Path) -> str:
         digest.update(b"\0")
         digest.update(source.read_bytes())
         digest.update(b"\0")
-    native = package/'native/sim_core'
-    sources = [native/'Cargo.toml',native/'Cargo.lock',native/'abi.h',
-               *sorted((native/'src').glob('*.rs'))]
-    suffix = '.dll' if sys.platform == 'win32' else '.dylib' if sys.platform == 'darwin' else '.so'
-    sources.append(native/('tfs_sim_core'+suffix))
-    impact = package/'native/impact_core'
-    sources.extend([impact/'Cargo.toml',impact/'Cargo.lock',
-                    *sorted((impact/'src').glob('*.rs')),
-                    impact/('tfs_impact_core'+suffix)])
-    physics = package/'native/physics_core'
-    sources.extend([physics/'Cargo.toml', physics/'Cargo.lock',
-                    *sorted((physics/'src').glob('*.rs')),
-                    physics/('solbreaker_physics_core.dll' if sys.platform == 'win32'
-                             else 'libsolbreaker_physics_core.so')])
+    sources = []
+    for crate in ('sim_core', 'impact_core', 'armor_query', 'physics_core'):
+        native = package/'native'/crate
+        sources.extend([native/'Cargo.toml', native/'Cargo.lock', *sorted(native.glob('*.h')),
+                        *sorted((native/'src').glob('*.rs')), native/library_filename(crate)])
     for source in sources:
         if source.is_file():
             digest.update(source.relative_to(package).as_posix().encode('utf-8'))

@@ -18,6 +18,7 @@ from .dvpl import read
 from .modules import GunSpec, ModuleProtection, TrackSpec
 
 _ASSET_PATH = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_. -]*(?:/[A-Za-z0-9_-][A-Za-z0-9_. -]*)+\.sc2')
+COMPONENT_TAG = re.compile(r'[A-Za-z0-9_.-]+')
 
 
 def _asset_base(root, mapping, key, prefix):
@@ -43,7 +44,7 @@ class VehicleConfiguration:
         for field in fields(self):
             value = getattr(self,field.name)
             if value is not None and (not isinstance(value,str) or value in ('.','..')
-                                      or not re.fullmatch(r'[A-Za-z0-9_.-]+',value)):
+                                      or not COMPONENT_TAG.fullmatch(value)):
                 raise ValueError(f'Invalid vehicle configuration: {field.name}')
 
     @classmethod
@@ -142,9 +143,7 @@ class Component:
 class ArmorStateCondition:
     """Static health threshold declared by an armorsStatesController state.
 
-    ``health_percent`` is the XML percentage, not a current vehicle-health
-    calculation.  The caller that eventually owns the controller transition
-    must establish its exact boundary and wire timing against the client.
+    The arena applies supported rules against current and maximum vehicle HP.
     """
     operation: str
     health_percent: float
@@ -188,13 +187,7 @@ class ArmorState:
 
 @dataclass(frozen=True)
 class ArmorStatesController:
-    """Parsed XML/YAML movable-armor declaration.
-
-    This is deliberately data only.  It does not inspect SC2 collision nodes,
-    decide active geometry, evaluate health, or make a vehicle battle-ready.
-    ``load_vehicle`` retains its explicit movable-armor refusal until those
-    separate collision and network contracts are recovered.
-    """
+    """Parsed XML/YAML declaration shared by the collision and arena loaders."""
     states: tuple[ArmorState, ...]
 
     def __post_init__(self):
@@ -210,6 +203,7 @@ class ArmorStatesController:
 
 
 _ARMOR_STATE_REFERENCE = re.compile(r'[A-Za-z0-9_]+\.armor_[1-9]\d*')
+TITAN_HND = ('other', 'Oth28_Sturmfeur_HW')
 
 
 @dataclass(frozen=True)
@@ -504,6 +498,13 @@ def resolve_gun(shared, local):
     return result
 
 
+def shot_parameters(shot, shell):
+    """11.21 stores flight and supply on each shot; 11.22 references a complete shell."""
+    if any(child.tag != 'shell' for child in shot):
+        return shot
+    return shell
+
+
 def numbers(node, path, count, *, radians=False):
     value = node.findtext(path)
     if value is None:
@@ -646,7 +647,16 @@ load_armor_states.cache_clear = _load_armor_states.cache_clear
 def load_vehicle(game: Path, nation='usa', name='M2_lt', configuration=None):
     if configuration is not None and not isinstance(configuration,VehicleConfiguration):
         raise ValueError('Expected VehicleConfiguration')
-    return _load_vehicle(Path(game),nation,name,configuration or VehicleConfiguration(),False)
+    try:
+        return _load_vehicle(Path(game), nation, name, configuration or VehicleConfiguration(), False)
+    except ValueError as error:
+        if (nation, name) != TITAN_HND or not str(error).startswith('Movable armor is not implemented:'):
+            raise
+    from .armor import load_playable_vehicle
+    definition = load_playable_vehicle(game, nation, name, configuration)
+    if definition.armor_states_controller.default_state.kind != 'health':
+        raise ValueError(f'Unrecognized Titan H-Nd movable armor controller: {nation}/{name}')
+    return definition
 
 
 def load_crew(game: Path, nation='usa', name='M2_lt'):
@@ -675,7 +685,10 @@ def _load_crew(game: Path, nation, name):
     known_roles = {'commander','gunner','driver','loader','radioman'}
     holders = []
     for member in crew:
-        if member.tag not in known_roles or member.attrib or len(member) or (member.tail or '').strip():
+        # Some resources have a stray 'radioman' between crew elements. Only
+        # text inside an element assigns a secondary role to that crew holder.
+        if (member.tag not in known_roles or member.attrib or len(member)
+                or (member.tail or '').strip() not in ('', 'radioman')):
             raise ValueError(f'Unsupported vehicle crew member: {nation}/{name}')
         roles = (member.tag, *(member.text or '').split())
         if any(role not in known_roles for role in roles) or len(set(roles)) != len(roles):
@@ -708,7 +721,9 @@ def _shell_effect(game, name, missile=None):
             # Native NativeShotEffectDict 0x7f3bb8 zeroes type+8 (enum 0x427705
             # shell=0); parser 0x7f2320 only overrides an explicit tracerType.
             # A projectile-only record (dangerousTracer) is therefore a shell.
-            expected = ('atgm',) if missile is not None else (None, 'shell')
+            # The WarDuck's water gun is an unguided HE round. Its torpedo
+            # tracer and water particle settings are carried by this effect ID.
+            expected = ('atgm',) if missile is not None else (None, 'shell', 'torpedo')
             if tracer not in expected:
                 raise ValueError(f'Unsupported projectile tracer: {tracer}')
             return index
@@ -888,6 +903,7 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         kind = source.findtext('kind')
         if kind not in ('ARMOR_PIERCING','ARMOR_PIERCING_CR','HOLLOW_CHARGE','HIGH_EXPLOSIVE'):
             raise ValueError('Unsupported shell kind')
+        shot = shot_parameters(shot, source)
         missile = _missile_flight(shot)
         shells.append(Shell((int(source.findtext('id'))<<8)|(nation_id<<4)|10,
             scalar(source,'caliber'),scalar(source,'damage/armor'),numbers(shot,'piercingPower',2),
@@ -1123,6 +1139,7 @@ def _load_ammunition(game: Path, nation, name, configuration):
             raise ValueError('Incomplete shell definition')
         if local_shot.find('shell') is not None:
             source = overlay(source,local_shot.find('shell'))
+        shot = shot_parameters(shot, source)
         price = source.find('price')
         if price is None:
             raise ValueError('Missing shell price')

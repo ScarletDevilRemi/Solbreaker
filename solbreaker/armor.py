@@ -12,7 +12,7 @@ import yaml
 
 from .dava_scene import scene, geometry, active_nodes, components, world_vertices
 from .dvpl import read
-from .vehicle_data import (Shell, VehicleConfiguration, _asset_base, _load_vehicle,
+from .vehicle_data import (TITAN_HND, Shell, VehicleConfiguration, _asset_base, _load_vehicle,
                            load_armor_states, load_vehicle)
 from .orientation import matrix
 
@@ -166,15 +166,25 @@ class MovableArmorStateSnapshot:
         object.__setattr__(self, 'states', tuple(sorted(parsed)))
 
 
+@lru_cache(maxsize=16)
+def health_armor_snapshots(nation, name, controller):
+    """Validate the Titan H-Nd's two HP states and cache their complete flags."""
+    high = controller.default_state
+    low = next(state for state in controller.states if not state.is_default)
+    if ((nation, name) != TITAN_HND or len(controller.states) != 2
+            or (high.ident, low.ident) != (0, 1) or high.kind != 'health' or low.kind != 'health'
+            or (high.condition.operation, high.condition.health_percent) != ('more', 50)
+            or (low.condition.operation, low.condition.health_percent) != ('less', 50)):
+        raise ValueError('Unsupported health-triggered movable armor controller')
+    return (MovableArmorStateSnapshot(((high.ident, True), (low.ident, False))),
+            MovableArmorStateSnapshot(((high.ident, False), (low.ident, True))))
+
+
 @dataclass(frozen=True)
 class MovableArmorGeometry:
     """Static base and supplemental collision records for a movable vehicle.
 
-    It intentionally stops before runtime behavior.  In particular it does
-    not remove ``load_vehicle``'s MovableArmor guard, evaluate health state
-    transitions, attach a part to an ``ArmorModel``, or alter arena collision.
-    The object gives a later, independently verified integration an exact
-    geometry contract to consume.
+    Each state selects an independently validated group of collision parts.
     """
     base_parts: tuple[ArmorMeshPart, ...]
     states: tuple[ArmorStateMesh, ...]
@@ -578,12 +588,8 @@ load_movable_armor_geometry.cache_clear = _cached_movable_armor_geometry.cache_c
 def load_battle_vehicle(game: Path, nation='usa', name='M2_lt', configuration=None):
     """Load a vehicle admitted to the server's battle collision path.
 
-    Ordinary vehicles are returned by the public, guarded ``load_vehicle``
-    path unchanged.  A MovableArmor vehicle gets no exception merely because
-    its XML declares a controller: its complete SC2/SCG state geometry must
-    first validate, then the internal loader may retain that exact controller
-    on the immutable definition.  This is intentionally not a general escape
-    hatch for loader guards.
+    MovableArmor vehicles must pass the SC2/SCG state geometry checks before
+    the internal loader may retain their controller on the immutable definition.
     """
     if configuration is not None and not isinstance(configuration, VehicleConfiguration):
         raise ValueError('Expected VehicleConfiguration')
@@ -593,13 +599,13 @@ def load_battle_vehicle(game: Path, nation='usa', name='M2_lt', configuration=No
     # cache identity.  Only its explicit MovableArmor refusal enters the
     # narrow private path below.
     try:
-        return load_vehicle(game, nation, name, config)
+        return _load_vehicle(game, nation, name, config, False)
     except ValueError as public_error:
         if not str(public_error).startswith('Movable armor is not implemented:'):
             raise
     controller = load_armor_states(game, nation, name)
     if controller is None:
-        raise public_error
+        raise ValueError('Missing movable armor controller')
     geometry = load_movable_armor_geometry(game, nation, name)
     if geometry is None:
         raise ValueError('Missing movable armor collision geometry')
@@ -612,6 +618,38 @@ def load_battle_vehicle(game: Path, nation='usa', name='M2_lt', configuration=No
     if controller_ids != geometry_ids:
         raise ValueError('Movable armor controller and geometry state IDs differ')
     return definition
+
+
+@lru_cache(maxsize=128)
+def battle_geometry_issue(game, definition):
+    """Cache a verdict for the selected modules without retaining their mesh arrays."""
+    try:
+        geometry = (load_movable_armor_geometry(game, definition.nation, definition.name)
+                    if definition.armor_states_controller is not None else None)
+        ArmorModel(game, definition, movable_geometry=geometry)
+    except (ValueError, OSError) as error:
+        return str(error)
+    return None
+
+
+def load_playable_vehicle(game, nation, name, configuration=None):
+    """Validate the choice before accepting it into a battle or changing a target."""
+    try:
+        vehicle = load_battle_vehicle(game, nation, name, configuration)
+        controller = vehicle.armor_states_controller
+        if controller is not None and any(state.kind == 'health' for state in controller.states):
+            health_armor_snapshots(nation, name, controller)
+        issue = battle_geometry_issue(game, vehicle)
+        if issue is not None:
+            raise ValueError(issue)
+    except (ValueError, OSError) as error:
+        choice = f'{nation}/{name}'
+        if isinstance(configuration, VehicleConfiguration):
+            tags = ', '.join(tag for tag in (configuration.turret, configuration.gun) if tag)
+            if tags:
+                choice += f' ({tags})'
+        raise ValueError(f'{choice}: {error}. Choose another vehicle or module configuration.') from error
+    return vehicle
 
 
 class ArmorModel:
@@ -629,7 +667,7 @@ class ArmorModel:
         meshes = geometry(Path(str(definition.collision_asset)+'.scg.dvpl'))
         selected = {c.geometry:c for c in (definition.hull,definition.turret,definition.gun)}
         empty_gun = False
-        from .collision import batches, turretless
+        from .collision import batches, track_meshes, turretless
         # A casemate's turret has no armor surface; its HP and gun pivot remain.
         casemate = turretless(definition,sc['#hierarchy'])
         for node,comps in active_nodes(sc['#hierarchy']):
@@ -656,6 +694,10 @@ class ArmorModel:
                 indexed = ids[:,0] != -1
                 ids = ids[indexed,0]
                 if not ids.size:
+                    # A gun entity may contain only unassigned faces. As in a
+                    # mixed mesh, these triangles contribute no armor surface.
+                    if name == definition.gun.geometry:
+                        empty_gun = True
                     continue
                 thickness, factors = [],[]
                 for ident in ids:
@@ -673,10 +715,7 @@ class ArmorModel:
         # track surfaces as external modules, with armor from the vehicle XML.
         sc = scene(Path(str(definition.visual_asset)+'.sc2.dvpl'))
         meshes = geometry(Path(str(definition.visual_asset)+'.scg.dvpl'))
-        for node,comps in active_nodes(sc['#hierarchy']):
-            name = node['name']
-            if name not in ('chassis_track_L','chassis_track_R'):
-                continue
+        for name, comps in track_meshes(sc['#hierarchy']):
             material = definition.chassis.material('leftTrack' if name.endswith('L') else 'rightTrack')
             if material is None:
                 raise ValueError('Missing track armor')
@@ -688,12 +727,13 @@ class ArmorModel:
                 n = len(triangles)
                 self.parts.append((name,triangles,np.zeros(n,dtype=int),np.full(n,armor),np.zeros(n)))
         required = set(selected)|{'chassis_track_L','chassis_track_R'}
-        if empty_gun:
+        if empty_gun and not any(part[0] == definition.gun.geometry for part in self.parts):
             required.remove(definition.gun.geometry)
         if casemate:
             required.remove(definition.turret.geometry)
-        if {p[0] for p in self.parts} != required:
-            raise ValueError('Incomplete armor geometry')
+        present = {p[0] for p in self.parts}
+        if present != required:
+            raise ValueError('Incomplete armor geometry: ' + ', '.join(sorted(required ^ present)))
         # A sphere about the hull origin, conservative for every gun/turret
         # angle. Used only to reject distant projectile segments cheaply.
         self.radius = max(float(np.linalg.norm(p[1],axis=2).max()) +

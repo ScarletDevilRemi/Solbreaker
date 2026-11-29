@@ -13,14 +13,19 @@ import tomllib
 import venv
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from solbreaker.native_platform import supported_host
+
 STAMP_NAME = '.solbreaker-dependencies.json'
 PROFILES = ('server', 'gui', 'tui', 'support')
 BOOTSTRAP_NAMES = frozenset(('pip', 'setuptools', 'wheel', 'packaging'))
 
 
 def selected_groups(profile, system, version, native):
-    if system not in ('linux', 'win32') or version < (3, 11):
-        raise ValueError('The locked installer requires CPython 3.11+ on Linux or Windows x64')
+    if system not in ('linux', 'win32', 'darwin') or version < (3, 11):
+        raise ValueError('The locked installer requires CPython 3.11+ on Linux/Windows x64 or macOS')
+    if system == 'darwin' and version >= (3, 15):
+        raise ValueError('The locked macOS packages require CPython 3.11 through 3.14')
     if system == 'win32' and (native or profile == 'server') and version >= (3, 13):
         raise ValueError('The Windows server requires CPython 3.11/3.12; the native bundle requires 3.12 x64')
     if native and (system != 'win32' or version != (3, 12)):
@@ -38,12 +43,24 @@ def records_for(profile):
     lock = json.loads((ROOT/'requirements/lock.json').read_text(encoding='utf-8'))
     if lock['schema'] != 1:
         raise ValueError('Unsupported dependency lock schema')
-    native = (ROOT/'wheels/pybullet-3.2.7-cp312-cp312-win_amd64.whl').exists()
+    native = sys.platform == 'win32' and (ROOT/'wheels/pybullet-3.2.7-cp312-cp312-win_amd64.whl').exists()
     groups = selected_groups(profile, sys.platform, sys.version_info[:2], native)
     records = []
     for name in groups:
         records.extend([lock['native_windows_physics']] if name == 'native-windows-physics'
                        else lock['groups'][name])
+    if sys.platform == 'darwin':
+        macos = lock['macos_files']
+        records = [dict(record, files=macos.get(record['name']+'=='+record['version'], record['files']))
+                   for record in records]
+        if platform.machine().lower() == 'x86_64':
+            # PyCA publishes Apple Silicon wheels. Build its pinned Intel source
+            # against the SDK and the user's OpenSSL using a private build env.
+            intel = lock['macos_intel_cryptography']
+            package = next(record for record in records if record['name'] == 'cryptography')
+            package['files'] = intel['files']
+            package['build_requires'] = [intel['backend'], *(record for record in records
+                                         if record['name'] in ('cffi', 'pycparser'))]
     return records, native
 
 
@@ -85,9 +102,14 @@ def project_matches(stamp):
         return False
 
 
-def pip_command(arguments, *, python=None):
+def pip_command(arguments, *, python=None, cppflags=()):
     environment = {k: v for k, v in os.environ.items() if not k.startswith('PIP_')}
     environment['PIP_CONFIG_FILE'] = os.devnull
+    if python is not None:
+        # PEP 517 backends may spawn an executable installed next to this interpreter.
+        environment['PATH'] = os.pathsep.join([str(Path(python).parent), *os.get_exec_path(environment)])
+    if cppflags:
+        environment['CPPFLAGS'] = ' '.join([environment.get('CPPFLAGS', ''), *cppflags]).strip()
     subprocess.run([str(python or sys.executable), '-m', 'pip', '--isolated', '--disable-pip-version-check',
                     *arguments], env=environment, cwd=ROOT, check=True)
 
@@ -107,19 +129,24 @@ def install_records(records, *, physics=False, native=False, python=None):
         requirements = Path(temporary)/'requirements.txt'
         requirements.write_text('\n'.join(lines)+'\n')
         linux_bullet_wheel = (sys.platform == 'linux' and sys.version_info[:2] == (3, 11))
-        if physics and not native and not linux_bullet_wheel:
+        build_requires = records[0].get('build_requires', [])
+        if build_requires or (physics and not native and not linux_bullet_wheel):
             # The upstream source detects NumPy in its build environment. Keep
             # its build inputs explicit and separate from runtime NumPy 2.x.
             build = Path(temporary)/'build-environment'
             venv.EnvBuilder(with_pip=True).create(build)
             builder = build/('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
             bootstrap = json.loads((ROOT/'requirements/lock.json').read_text(encoding='utf-8'))['groups']['bootstrap']
-            install_records(bootstrap, python=builder)
+            install_records([*bootstrap, *build_requires], python=builder)
             wheels = Path(temporary)/'wheels'
             wheels.mkdir()
-            pip_command(['wheel', '--require-hashes', '--no-deps', '--no-build-isolation',
+            # PyBullet's bundled zlib assumes classic Mac OS lacks fdopen. Preserve
+            # the SDK declaration and the POSIX function on modern macOS.
+            cppflags = ('-Dfdopen=fdopen',) if sys.platform == 'darwin' and physics else ()
+            build_options = ['--config-settings=build-args=--locked'] if build_requires else []
+            pip_command(['wheel', *build_options, '--require-hashes', '--no-deps', '--no-build-isolation',
                          '--no-cache-dir', '--index-url', 'https://pypi.org/simple',
-                         '-r', str(requirements), '--wheel-dir', str(wheels)], python=builder)
+                         '-r', str(requirements), '--wheel-dir', str(wheels)], python=builder, cppflags=cppflags)
             built, = wheels.glob('*.whl')
             # This locally built artifact originates from the hash-verified
             # upstream input above. Verify its bytes again during installation.
@@ -142,8 +169,8 @@ def install_records(records, *, physics=False, native=False, python=None):
 
 
 def install(profile, *, check=False):
-    if platform.python_implementation() != 'CPython' or platform.machine().lower() not in ('x86_64', 'amd64'):
-        raise ValueError('The locked installer supports CPython x64')
+    if platform.python_implementation() != 'CPython' or not supported_host():
+        raise ValueError('The locked installer supports CPython on macOS (Apple Silicon/Intel) and Linux/Windows x64')
     records, native = records_for(profile)
     bundle = ROOT/'runtime/python/solbreaker-bundle.json'
     if (sys.platform == 'win32' and Path(sys.executable).resolve().parent == bundle.parent.resolve()
@@ -162,7 +189,6 @@ def install(profile, *, check=False):
         return not pending and project_matches(stamp)
     if sys.prefix == sys.base_prefix:
         raise ValueError('Run the installer with the project virtual environment Python')
-    sys.path.insert(0, str(ROOT))
     from solbreaker.platform_io import private_lock
     with private_lock(Path(sys.prefix), 'dependencies.lock'):
         # Re-read after taking the lock so a completed concurrent install can be reused.
@@ -171,7 +197,11 @@ def install(profile, *, check=False):
         pending = [record for record in records if not matches(record, installed)]
         install_records([record for record in pending if record['name'] in BOOTSTRAP_NAMES])
         install_records([record for record in pending
-                         if record['name'] not in BOOTSTRAP_NAMES and record['name'] != 'pybullet'])
+                         if record['name'] not in BOOTSTRAP_NAMES and record['name'] != 'pybullet'
+                         and not record.get('build_requires')])
+        for record in pending:
+            if record.get('build_requires'):
+                install_records([record])
         install_records([record for record in pending if record['name'] == 'pybullet'],
                         physics=True, native=native)
         if pending or not project_matches(stamp):

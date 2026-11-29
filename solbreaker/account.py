@@ -184,6 +184,11 @@ def client_options_saved(store, account_id, body):
     return account_method(32, b'\0\0\0')
 
 
+def join_failure(reason):
+    # Account.onJoinFailure takes a u8 reason and an optional packed BWstring.
+    return account_method(24, bytes([reason]) + packed_blob(b''))
+
+
 def random_queue_message(enqueued):
     # Pinned Account::onMethod 1/2 -> AccountGameLogic vtable 0x4c/0x54.
     # These set/clear inRandomQueue and notify the stock queue controller.

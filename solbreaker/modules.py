@@ -726,7 +726,8 @@ def crew_specs_from_metadata(metadata):
                 or any(not isinstance(role, str) or role not in _CREW_ROLES for role in member.roles)
                 or len(set(member.roles)) != len(member.roles) or member.holder not in member.roles):
             raise ValueError('Unrecognized or malformed primary crew holder')
-        if member.trailing_text is not None:
+        if (member.trailing_text is not None and
+                (not isinstance(member.trailing_text, str) or member.trailing_text.strip() != 'radioman')):
             raise ValueError('Unsupported trailing crew role text')
         holder_counts[member.holder] = holder_counts.get(member.holder, 0) + 1
         mapping = _CREW_MATERIALS.get((member.holder, holder_counts[member.holder]))

@@ -3,7 +3,8 @@
 ![Solbreaker](solbreaker/assets/launcher-cover.png)
 
 A self-hosted multiplayer tank server with a desktop launcher and terminal interface.
-**Compatible with build 11.21.0.1235_7376187.**
+The native Mac port uses Blitz **11.22.189_7407163** from the Mac App Store.
+The Windows and Proton game adapters use **11.21.0.1235_7376187**.
 
 <!-- release-download:start -->
 [Download 0.4.1](https://github.com/unisequence/Solbreaker/releases/tag/v0.4.1)
@@ -24,10 +25,136 @@ map in a training room.
 
 Back up server data before updating. The project does not include the game
 client or its assets. Setup uses your compatible copy.
-Setup creates a separate client and applies build-pinned executable and UI
-adapters. Their scope and validation are described in [Client patches](docs/CLIENT_PATCHES.md).
+Setup creates a separate game client. The Windows and Proton versions apply
+build-pinned executable and UI adapters. [Client patches](docs/CLIENT_PATCHES.md).
 
 ## Start playing
+
+The desktop and terminal launchers default to English. The language selector
+at the top of the desktop window saves your preference. To open the terminal launcher
+in Russian, run `./launch-tui.sh --language ru` on macOS or Linux, or
+`launch-tui.cmd --language ru` on Windows. The private game also starts in
+English. To change the game language, open **Settings → Other → Language**
+in the garage. The game remembers your selection.
+
+### macOS
+
+Use the fork's **feat/macos-port** branch for the native Finder launcher,
+terminal interface, server and local game copy. The upstream 0.4.1 release
+downloads serve Windows and Linux. [macOS porting branch](https://github.com/ScarletDevilRemi/Solbreaker/tree/feat/macos-port).
+
+For a first build, use macOS 14 or newer for the desktop launcher, Xcode
+Command Line Tools, native CPython 3.12 and Rust 1.85 or newer. On Intel,
+install the OpenSSL development files for x86_64. If you use Homebrew,
+run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
+`./launch-gui.sh` in that terminal for the first installation.
+
+1. Double-click **launch-gui.command** in Finder. The first run prepares the
+   Python environment and builds **runtime/Solbreaker.app**. You can open
+   that app directly on later runs. Keep it with this checkout.
+2. On **Game**, check **Game resources**. The launcher detects the supported
+   **World of Tanks Blitz.app** in Applications. Use **Choose app…** for a
+   different location. **Local game copy** defaults to `lab-client`.
+3. Click **Prepare server**, then **Prepare game copy**. The launcher shows
+   progress in **Logs** and returns to **Game** when each operation succeeds.
+   The server stores accounts and keys in `data`. Client preparation verifies
+   the source app, clones it with copy-on-write on the same APFS volume and
+   signs the separate `lab-client/Solbreaker Local Game.app` for the local
+   connection. It has its own macOS sandbox and login storage. Keep the
+   source app available to the server. Repeating preparation with the same
+   profile reuses the signed copy.
+4. Click **Open garage**. The launcher starts a stopped local server, waits for
+   readiness and opens the separate game. First launch may show the game's
+   license screen. Use only a local Solbreaker account. Setup
+   writes the initial credentials to `data/private/initial-login.txt`.
+   Choose **Window → Exit Full Screen** or press **Control–Command–F**
+   to use the game in a normal window.
+   **My server** provides manual start and stop controls. Closing the
+   launcher stops a server it started.
+
+Use **Game → Open replay…** to select a compatible `.wotbreplay` for the
+private Mac game. Finder keeps your existing default replay viewer. If the
+game opens at the login screen, sign in to the local server and the
+selected recording starts. **View trajectory…** opens the launcher's map
+view of the recording.
+
+The native client played Wargaming's 7×7 training-room recording on
+Port Bay from build `11.22.0`. The Mac installation includes the recording's
+metadata. Its matching playback stream comes from Wargaming's Windows
+package. A separate 14-player Mines recording from build `11.22.0_apple`
+also played and sought from 0:02 to 1:25. Live private battles in the
+11.22 Mac client remain unavailable. [Replay inventory and source](docs/SOURCES.md#native-mac-replays)
+
+To open a replay from a terminal, start the local server and run this
+command with your replay path.
+
+```sh
+.venv/bin/python -m solbreaker launch-client --lab lab-client --replay "/path/to/match.wotbreplay"
+```
+
+For terminal setup of a fresh local server and game copy, run these commands
+from the checkout. Omit `--client lab-client` for a dedicated server.
+
+```sh
+./setup.sh --game "/Applications/World of Tanks Blitz.app" --state data --client lab-client
+./start-server.sh --state data --log-file data/server.log
+```
+
+For an existing 11.22 host, prepare or refresh just the local game copy
+with the first command below. With the server running, use the second
+command in a separate terminal to open the game.
+
+```sh
+.venv/bin/python -m solbreaker prepare-client --game "/Applications/World of Tanks Blitz.app" --output lab-client --connection data/connection.json
+.venv/bin/python -m solbreaker launch-client --lab lab-client --connection data/connection.json
+```
+
+`./launch-tui.sh` provides the same local preparation and **Open garage** actions in
+the terminal. To host for Windows or Proton, select the compatible Windows
+11.21 Steam depot in **Game resources** and prepare a server with that build.
+Update the macOS port from its Git branch.
+
+On Apple Silicon, a local account signed in through the native game and
+entered the 3D garage. **Live battles are unavailable in the 11.22 Mac
+client.** The first standard match on Mines returned to the garage during
+loading because the client could not read the server’s 11.21 `Avatar`
+fields. The server now declines battle starts from the garage and training
+rooms, and attempts to rejoin a live battle, before loading the arena.
+The live battle adapter still needs the 11.22 Avatar and Vehicle property
+and method definitions. [Compatibility findings](docs/SOURCES.md).
+In the native game, the player dismissed the battle notice and selected the
+M48 Patton in the garage. Two players then signed into separate native game
+windows and joined opposing teams in the same Mines Encounter training room.
+Both clients showed the two teams. Clicking **Ready** on the guest updated
+the host's roster, and the room list showed **2/20** players.
+In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
+ran at 60 simulation steps per second.
+
+The Mac server loaded 7,277 of the 7,301 selectable chassis, turret, gun and
+engine combinations from the installed game. It declines 24 combinations
+across the T-43, E 75, two Škoda variants and Titan Strife because their
+collision parts or armor material values could not be resolved.
+Terrain, collision geometry, team spawn heights and bot navigation prepared
+successfully for all 61 stock map choices and Solbreaker's Proving Ground.
+On each of those 62 maps, two server-side vehicles spawned on opposing teams
+and responded to controls during 36 native simulation ticks.
+
+To check multiplayer on the server, point the command below at prepared
+server state. It uses the configured game resources and creates two
+disposable local accounts in a separate test database. Both players sign
+in and join the queue. One cancels, and the server admits the other
+against a bot. Both players then join opposing teams in a training room
+on Mines with one AI tank. The check places the players on nearby
+training spawns and verifies that each damages the other and receives a
+saved battle report. The command prints a
+JSON report on success. Your regular accounts stay in their own database.
+In the desktop launcher, choose **Server benchmark → Test multiplayer**.
+The **Logs** page shows progress and results, and the launcher saves the
+latest successful report to `runtime/multiplayer-check.json`.
+
+```sh
+.venv/bin/python -m solbreaker multiplayer-check --state data
+```
 
 ### Windows x64
 
@@ -84,7 +211,7 @@ Keep the original game folder in place: the separate client links to its assets.
 
 ### Updating
 
-In releases from alpha.2 onward, click **Update** in the launcher sidebar. Close the
+On Windows and Linux releases from alpha.2 onward, click **Update** in the launcher sidebar. Close the
 game and stop your local server first. The launcher downloads the matching
 GitHub release, checks its SHA-256 and restarts after installing it. Your
 settings, client and server data are kept.
@@ -111,6 +238,8 @@ extract a verified release into a separate folder. Follow the same settings
 migration steps above. [Recovery steps in Russian](docs/INSTALL.ru.md#если-обновление-прервалось).
 
 ### Play with a friend
+
+The following wizard steps apply to the Windows and Proton game clients.
 
 1. **Host.** In **My server → Set up LAN / VPN access**, select the network
    adapter and start the server.
@@ -147,7 +276,7 @@ client links to its resources.
 
 ## What is included
 
-- Native ground physics in Rust, verified on Linux and Windows x64. See the [verification scope](docs/NATIVE_PHYSICS.md).
+- Native ground physics in Rust on macOS, Linux and Windows. See the [verification scope](docs/NATIVE_PHYSICS.md).
 - A 60 Hz simulation; bot decisions run at 15 Hz.
 - GUI and TUI launchers, with Russian and English in the GUI.
 - Local and remote server profiles, account registration and server backups.

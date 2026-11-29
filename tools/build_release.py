@@ -18,7 +18,10 @@ from solbreaker import __version__, updates
 from tools.windows_bundle import RUNTIME, records
 
 # The Windows runtime crates retain the accepted build invocation. The legacy fixture is opt-in.
-WINDOWS_BUILD_DRIVER_SHA256 = '7b63f17c462bfddeed651c6fb20481656bbbfac4f2270cbb0b8ed78344a727a4'
+WINDOWS_BUILD_DRIVERS = {
+    'tools/build_native.py': '9ac49d35e2b7c0adef18e2b91839cc7273bf8088c9c9a7052a6454d08829d495',
+    'solbreaker/native_platform.py': 'ed138a48bb68911f5ecaa6811247ff4249f74075bd12b7e9756442a15ca475ec',
+}
 WINDOWS_INPUT_TAG = 'v0.1.0-alpha.5'
 WINDOWS_INPUT_COMMIT = '51c8f69242ab46f9be70fe199b2114fdf0338167'
 WINDOWS_INPUT_SHA256 = 'e0ecca50d20919de18b26b7d62f76e17a44ecf95879bbdcdb70f6cc92f3a809d'
@@ -80,7 +83,7 @@ def stage_depot(directory):
 
 
 def verify_native_source(*, rebuilt_crates=(), rebuilt_contact=False):
-    if sha256(ROOT/'tools/build_native.py') != WINDOWS_BUILD_DRIVER_SHA256:
+    if any(sha256(ROOT/path) != digest for path, digest in WINDOWS_BUILD_DRIVERS.items()):
         raise ValueError('Windows build driver differs from the reviewed native build')
     paths = []
     if not rebuilt_contact:
@@ -142,13 +145,15 @@ def release_version(tag):
 
 
 def build(tag, output, native_archive, linux_native=None, windows_physics=None,
-          windows_contact=None, *, linux_contact=None):
+          windows_contact=None, *, linux_contact=None, windows_armor=None):
     if linux_contact and not linux_native:
         raise ValueError('Linux contact collector requires dedicated Linux libraries')
     version = release_version(tag)
     with tempfile.TemporaryDirectory(prefix='solbreaker-release-') as temporary:
         work = Path(temporary)
         rebuilt_crates = {'physics_core'} if windows_physics is not None else set()
+        if windows_armor is not None:
+            rebuilt_crates.add('armor_query')
         native = stage_windows(work, native_archive, rebuilt_crates=rebuilt_crates,
                                rebuilt_contact=windows_contact is not None)
         depot = stage_depot(work)
@@ -158,7 +163,7 @@ def build(tag, output, native_archive, linux_native=None, windows_physics=None,
         package(source, depot_bundle=depot['linux-x64'])
         windows_inputs = dict(windows_native=native, windows_wheel=work/WHEEL,
                               windows_runtime=work, windows_physics=windows_physics,
-                              windows_contact=windows_contact)
+                              windows_contact=windows_contact, windows_armor=windows_armor)
         package(windows, **windows_inputs, depot_bundle=depot['windows-x64'])
         package(server, **windows_inputs, server_only=True)
         archives = [(source, 'source'), (windows, 'windows-x64'), (server, 'server-windows-x64')]
@@ -186,7 +191,8 @@ if __name__ == '__main__':
     parser.add_argument('--linux-native', type=Path, help='Freshly built Linux native crate directory')
     parser.add_argument('--linux-contact', type=Path, help='Contact collector built for the Linux bundle')
     parser.add_argument('--windows-physics', type=Path, help='Ground controller DLL built from this checkout')
+    parser.add_argument('--windows-armor', type=Path, help='Armor query DLL built from this checkout')
     parser.add_argument('--windows-contact', type=Path, help='Contact query module built from this checkout')
     args = parser.parse_args()
     build(args.tag, args.output, args.windows_input, args.linux_native, args.windows_physics,
-          args.windows_contact, linux_contact=args.linux_contact)
+          args.windows_contact, linux_contact=args.linux_contact, windows_armor=args.windows_armor)

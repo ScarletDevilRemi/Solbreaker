@@ -1,9 +1,9 @@
 """Optional pure armor-triangle query; unsupported contracts retain NumPy."""
 import ctypes as C
-import os
 from pathlib import Path
 import struct
 import numpy as np
+from .native_platform import library_filename
 from .orientation import matrix
 
 class Part(C.Structure):
@@ -23,8 +23,7 @@ _LIBRARY=None
 _LOADED=False
 
 def _library_path():
-    suffix='.dll' if os.name=='nt' else '.so'
-    return Path(__file__).with_name('native')/'armor_query'/('tfs_armor_query'+suffix)
+    return Path(__file__).with_name('native')/'armor_query'/library_filename('armor_query')
 
 def _functions_unchanged():
     return all(left is right for left,right in zip(_FUNCTIONS,

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__
 from .resource_source import VehicleCatalogError
-from .setup_progress import report_catalog_error
+from .setup_progress import cli_text, report_catalog_error
 
 
 def main(argv=None):
@@ -29,6 +29,9 @@ def main(argv=None):
     serve.add_argument('--resource-client', type=Path, help='prepared full client to use for server resources')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
+    multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
+    multiplayer.add_argument('--state', type=Path, default=Path('data'), help='prepared server state (default: data)')
+    multiplayer.add_argument('--output', type=Path, help='also save the JSON report to this file')
     benchmark = commands.add_parser('benchmark', help='Measure local server stability under scripted load')
     benchmark_source = benchmark.add_mutually_exclusive_group(required=True)
     benchmark_source.add_argument('--game', type=Path, help='path to the compatible Blitz files')
@@ -77,7 +80,7 @@ def main(argv=None):
     prepare_client.add_argument('--windows', action='store_true')
     prepare_client.add_argument('--proton', type=Path)
     prepare_client.add_argument('--steam', type=Path)
-    depot = commands.add_parser('manage-depot', help=argparse.SUPPRESS)
+    depot = commands.add_parser('manage-depot', help='Stage or clean up a verified Steam depot download')
     depot.add_argument('phase', choices=('stage', 'cleanup'))
     depot.add_argument('--receipt', type=Path, required=True)
     depot.add_argument('--resources', type=Path, required=True)
@@ -92,6 +95,7 @@ def main(argv=None):
     for mode in ('gui', 'tui'):
         interface = commands.add_parser(mode, help='Open the Solbreaker management interface')
         interface.add_argument('--config', type=Path, default=Path('runtime/manager.json'))
+        interface.add_argument('--language', choices=('en', 'ru'), help='Launcher language (default: saved preference or English)')
     launch = commands.add_parser('launch-client', help='Launch an idle prepared client with its private profile')
     launch.add_argument('--lab', type=Path, required=True)
     launch_origin = launch.add_mutually_exclusive_group()
@@ -123,6 +127,9 @@ def main(argv=None):
     if args.command == 'camouflage' and args.vehicles and (args.set is not None or args.clear):
         camouflage.error('--vehicles cannot be combined with --set or --clear')
     try:
+        if args.command == 'restore-t49-textures':
+            from .platform_runtime import require_game_client
+            require_game_client()
         if args.command in ('gui', 'tui'):
             try:
                 if args.command == 'gui':
@@ -131,7 +138,13 @@ def main(argv=None):
                     from .terminal import run
             except ImportError as error:
                 parser.exit(1, f'Install interface dependencies with python tools/install_dependencies.py --profile {args.command}. {error}\n')
-            return run(args.config)
+            return run(args.config, language=args.language)
+        elif args.command == 'multiplayer-check':
+            from .multiplayer_check import run
+            result = asyncio.run(run(args.state))
+            if args.output is not None:
+                from .connection import atomic_write
+                atomic_write(args.output, (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode())
         elif args.command == 'benchmark':
             from .server_benchmark import run
             return run(args)
@@ -176,15 +189,8 @@ def main(argv=None):
             from .connection import export_connection
             result = export_connection(args.state, args.output)
         elif args.command == 'connect-client':
-            from .client_lock import client_configuration_access
-            from .platform_runtime import require_executable_idle
-            from .connection import connect_client
-            from .client_tls import configure_environment
-            with client_configuration_access(args.lab):
-                require_executable_idle(args.lab.resolve()/'client/wotblitz.exe')
-                result = connect_client(args.lab, args.connection)
-                manifest = json.loads((args.lab/'manifest.json').read_text())
-                configure_environment({}, args.lab, manifest)
+            from .management_tasks import import_connection
+            result = import_connection(args.lab, profile=args.connection)
         elif args.command == 'restore-t49-textures':
             from .client_t49_textures import restore
             result = restore(args.lab, args.source)
@@ -211,8 +217,13 @@ def main(argv=None):
                 result = prepare(args.game, args.output, profile, windows=args.windows,
                                  proton=args.proton, steam=args.steam)
         elif args.command == 'prepare-client-registration':
-            from .client_registration import install
-            result = install(args.lab)
+            from .platform_runtime import native_macos_client
+            if native_macos_client():
+                from .macos_client import prepare_registration
+                result = prepare_registration(args.lab)
+            else:
+                from .client_registration import install
+                result = install(args.lab)
         else:
             handlers = [logging.StreamHandler()]
             if args.log_file:
@@ -233,8 +244,8 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except VehicleCatalogError as error:
         report_catalog_error(error)
-        parser.exit(1, f'Error: {error}\n')
+        parser.exit(1, f'Error: {cli_text(error)}\n')
     except (OSError, ValueError) as error:
-        parser.exit(1, f'Error: {error}\n')
+        parser.exit(1, f'Error: {cli_text(error)}\n')
     except KeyboardInterrupt:
         return

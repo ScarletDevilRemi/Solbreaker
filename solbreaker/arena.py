@@ -13,7 +13,7 @@ from . import big_boss, diagnostics, mad_games, proving_ground_rules, uprising
 from .ballistics import (Projectile, ReconContact, SweepCache, TrackContact, advance, body_states,
                          interpolate, missile_guidance_target)
 from .arena_commands import decode_graviton_aim, decode_uprising_target
-from .armor import MovableArmorStateSnapshot
+from .armor import MovableArmorStateSnapshot, health_armor_snapshots
 from .ammunition import (advance_pump, apply_burst_shell_switch, apply_queued_shell,
                          finish_magazine_reload, magazine_reload_allowed, spend_round,
                          start_pump_refill, switch_shell)
@@ -169,7 +169,7 @@ class Arena:
             scenario_editor_accounts = account_ids if solo or self.proving_ground else account_ids[:1]
         if (not isinstance(scenario_editor_accounts, (tuple, list, set, frozenset))
                 or any(type(account_id) is not int for account_id in scenario_editor_accounts)
-                or not scenario_editor_accounts
+                or (sandbox_enabled and not scenario_editor_accounts)
                 or not set(scenario_editor_accounts) <= set(account_ids)):
             raise ValueError('Invalid scenario editor accounts')
         self.scenario_editor = sandbox_enabled
@@ -372,16 +372,6 @@ class Arena:
             own.definition = assets.definition if assets else None
             if self.sandbox_enabled:
                 own.sandbox_preset = tuple(account.get('sandbox_preset', ()))
-            controller = getattr(own.definition, 'armor_states_controller', None)
-            if controller is not None:
-                # The five geometry-complete Titan scenes have either fixed
-                # default rows or an HP controller.  The latter's exact 50%
-                # boundary and native update timing are still unproved, so it
-                # stays outside battle instead of receiving a guessed rule.
-                if any(state.kind != 'default' for state in controller.states):
-                    raise ValueError('Movable armor health transitions are not implemented')
-                own.movable_armor_state = MovableArmorStateSnapshot(
-                    tuple((state.ident,state.enabled) for state in controller.states))
             own.loadout_ammo = account.get('ammo')
             own.consumables = tuple(ConsumableState(spec) if spec is not None else None
                                     for spec in account.get('consumables', ()))
@@ -466,7 +456,7 @@ class Arena:
                     x,z = training_spawn(map_spec,team,slot)
                     yaw = training_yaw(map_spec,team,slot) if bot_enabled else 0.
                     pose = Pose((x,terrain.height(x,z),z),yaw)
-                    name = bot_names[index] if bot_enabled else 'Учебная мишень'
+                    name = bot_names[index] if bot_enabled else 'Training target'
                     if not bot_enabled and len(slots) > 1:
                         name += f' {slot+1}'
                     definition = self.bot_roster[index].definition if self.bot_roster else own.definition
@@ -489,8 +479,6 @@ class Arena:
                     target.definition = definition
                     if self.sandbox_enabled and self.bot_roster:
                         target.sandbox_preset = self.bot_roster[index].sandbox_preset
-                    if definition == own.definition:
-                        target.movable_armor_state = own.movable_armor_state
                     assets = next((scene for entry,scene in asset_cache if entry == definition), None)
                     if assets is None and collision_scene is not None and build_world:
                         if bot_game is None:
@@ -553,12 +541,13 @@ class Arena:
                     target = self.vehicles[eid] = Vehicle(
                         eid, None, 'Scenario target', team, own.descriptor, Pose((x, y, z), 0.))
                     target.definition = own.definition
-                    target.movable_armor_state = own.movable_armor_state
                     target.health = 0
                     self.practice_slots.add(eid)
                     self.practice_types.setdefault(0, []).append(eid)
                     if source_assets is not None:
                         entity_assets[eid] = source_assets
+            for vehicle in self.vehicles.values():
+                vehicle.movable_armor_state = self._movable_armor_snapshot_at(vehicle, self.simulation_time)
         except BaseException:
             for resource in self._owned_bot_scenes:
                 resource.close()
@@ -854,7 +843,7 @@ class Arena:
         if is_boss != was_boss:
             multiplier = big_boss.HEALTH_MULTIPLIER
             vehicle.max_health = vehicle.max_health * multiplier if is_boss else vehicle.max_health // multiplier
-            vehicle.health = vehicle.max_health
+            self._set_health(vehicle, vehicle.max_health)
             self.emit('boss_health', vehicle.entity_id, health=vehicle.health, max_health=vehicle.max_health)
             self._publish_state_modifiers(vehicle)
         self._emit_boss_role(vehicle.entity_id, previous)
@@ -880,6 +869,7 @@ class Arena:
         self._configure_fuel_fire(vehicle, scene)
         self._configure_crew(vehicle, scene)
         self._configure_ammunition(vehicle)
+        vehicle.movable_armor_state = self._movable_armor_snapshot_at(vehicle, self.simulation_time)
 
     def _configure_tracks(self, vehicle):
         spec = getattr(vehicle.definition, 'track_spec', None)
@@ -2177,7 +2167,7 @@ class Arena:
                 self._set_fast_reload(vehicle, bool(control.flags & sandbox.FAST_RELOAD))
             vehicle.sandbox_god_mode = bool(control.flags & sandbox.GOD_MODE)
             if control.flags & sandbox.RESTORE_HP and vehicle.health < vehicle.max_health:
-                vehicle.health = vehicle.max_health
+                self._set_health(vehicle, vehicle.max_health)
                 self.emit('sandbox_restore_hp', vehicle.entity_id, health=vehicle.health)
         if control.flags & sandbox.GRAVITY_JUMP:
             if self.big_boss_mode:
@@ -2444,12 +2434,18 @@ class Arena:
     def _suspended_entities(self):
         return self.world.suspended_entities if isinstance(self.world, CollisionWorld) else ()
 
+    def _set_health(self, vehicle, health, at=None):
+        vehicle.health = health
+        if (vehicle.movable_armor_state is not None
+                and vehicle.definition.armor_states_controller.default_state.kind == 'health'):
+            self._sync_movable_armor(vehicle, self.simulation_time if at is None else at)
+
     def _heal_health(self, source, target, amount):
         if not target.alive or target.entity_id in self._suspended_entities():
             return 0
         healed = min(target.max_health-target.health, round(amount))
         if healed > 0:
-            target.health += healed
+            self._set_health(target, target.health + healed)
             self.emit('health', source.entity_id, target.entity_id, health=target.health, healed=healed)
         return max(0, healed)
 
@@ -2577,7 +2573,7 @@ class Arena:
             if action == sandbox.MENU_HEAL:
                 notice = sandbox.MENU_FULL_HEALTH
                 if target.health < target.max_health:
-                    target.health = target.max_health
+                    self._set_health(target, target.max_health)
                     self.emit('health', player.entity_id, entity, health=target.health)
                     notice = sandbox.MENU_HEALED
             elif action == sandbox.MENU_DESTROY and self._damage_health(
@@ -2598,8 +2594,9 @@ class Arena:
             if not target.installed:
                 raise ValueError('Missing Polygon vehicle resources')
             selected = definition(self.practice_game, target, selection >> 16)
-        except (KeyError, OSError, ValueError, ParseError):
-            self.emit('practice_catalog_status', player.entity_id, selected=False)
+        except (KeyError, OSError, ValueError, ParseError) as error:
+            self.emit('practice_catalog_status', player.entity_id, selected=False,
+                      selection=selection, reason=str(error))
             return
         controls.practice_target = selected
         self.emit('practice_catalog_status', player.entity_id, selected=True)
@@ -2671,8 +2668,9 @@ class Arena:
         if new_scene:
             try:
                 assets = self._make_practice_scene(selected)
-            except (OSError, ValueError, ParseError):
-                self.emit('practice_catalog_status', player_vehicle.entity_id, selected=False)
+            except (OSError, ValueError, ParseError) as error:
+                self.emit('practice_catalog_status', player_vehicle.entity_id, selected=False,
+                          vehicle=f'{selected.nation}/{selected.name}', reason=str(error))
                 return
         changed = assets is not current
         try:
@@ -2726,6 +2724,7 @@ class Arena:
         vehicle.pose = Pose((low_x-70., vehicle.pose.position[1], low_z-70.-20.*slot), 0.)
         self.world.relocate_training_body(entity, vehicle.pose)
         vehicle.health = vehicle.flags = 0
+        vehicle.movable_armor_state = self._movable_armor_snapshot_at(vehicle, self.simulation_time)
         vehicle.speed = 0.
         vehicle.engine_mode = (0, 0)
 
@@ -2776,9 +2775,11 @@ class Arena:
         vehicle.sandbox_base_health = base if bonus != 1. else None
         if new_max == vehicle.max_health:
             return False
+        health = vehicle.health
         if vehicle.alive:
-            vehicle.health = max(1, int(vehicle.health * new_max / vehicle.max_health + .5))
+            health = max(1, int(health * new_max / vehicle.max_health + .5))
         vehicle.max_health = new_max
+        self._set_health(vehicle, health)
         return True
 
     def _set_sandbox_stat(self, vehicle, kind, strength):
@@ -2906,7 +2907,7 @@ class Arena:
                     self._repair_tracks(v, now)
                     self._heal_crew(v, now)
                     self._stop_fire(v, now, 'proving_ground_service')
-                    v.health = v.max_health
+                    self._set_health(v, v.max_health, now)
                     self.emit('sandbox_restore_hp', v.entity_id, health=v.health)
         if self.practice_timer_at and now >= self.practice_timer_at:
             self.practice_timer_at = now+self.battle_seconds
@@ -3003,7 +3004,7 @@ class Arena:
                                         replacement=(scene.definition.descriptor, shells, consumables, camouflage))
         if previous.alive and (not self.unlimited_lives or self.big_boss and self.big_boss.tickets):
             fraction = previous.health / previous.max_health
-            vehicle.health = max(1, int(vehicle.max_health * fraction + .5))
+            self._set_health(vehicle, max(1, int(vehicle.max_health * fraction + .5)))
         if self.uprising is not None:
             if not previous.alive:
                 self._add_uprising_respawn_cloak(vehicle, self.simulation_time)
@@ -3947,7 +3948,7 @@ class Arena:
         if hp > tank.health:
             self._heal_health(tank, tank, hp - tank.health)
         elif hp != tank.health:
-            tank.health = hp
+            self._set_health(tank, hp, now)
             self.emit('health', entity, entity, health=hp)
         self._stop_fire(tank, now, 'time_jump', fire_advanced=True)
         self._clear_uprising_mark(entity)
@@ -4409,7 +4410,7 @@ class Arena:
         if vehicle.health <= cost or not state.activate(at):
             return False
         if cost:
-            vehicle.health -= cost
+            self._set_health(vehicle, vehicle.health - cost, at)
             self.emit('health', vehicle.entity_id, vehicle.entity_id, health=vehicle.health)
             self.emit('provision_effect', vehicle.entity_id, compact_id=state.spec.compact_id,
                       allies_only=mad_games.concealed(vehicle, 3 - vehicle.team))
@@ -4609,13 +4610,17 @@ class Arena:
                              'armor_states_controller', None)
         if controller is None:
             return None
+        if any(row.kind == 'health' for row in controller.states):
+            high, low = health_armor_snapshots(vehicle.definition.nation, vehicle.definition.name, controller)
+            if any(slot and slot.spec.armor_activate_state is not None for slot in vehicle.consumables):
+                raise ValueError('Health-triggered armor cannot equip an ArmorMover consumable')
+            # The Titan H-Nd screens activate when HP reaches 50%, including an exact tie.
+            return high if 2 * vehicle.health > vehicle.max_health else low
         active = tuple(state for state in vehicle.consumables if state
                        and state.spec.armor_activate_state is not None
                        and state.state_at(now).state == ACTIVE)
         if len(active) > 1:
             raise ValueError('Multiple movable armor consumables are active')
-        if any(getattr(row, 'kind', None) != 'default' for row in controller.states):
-            raise ValueError('Movable armor controller has no fixed defaults')
         values = {row.ident: row.enabled for row in controller.states}
         if (any(type(value) is not bool for value in values.values())
                 or sum(values.values()) != 1):
@@ -4634,7 +4639,7 @@ class Arena:
         return MovableArmorStateSnapshot(tuple(values.items()))
 
     def _sync_movable_armor(self, vehicle, now):
-        """Publish a changed ArmorMover controller state at its sim timestamp."""
+        """Publish each movable-armor transition once at its simulation time."""
         snapshot = self._movable_armor_snapshot_at(vehicle, now)
         if snapshot is None:
             return
@@ -5134,7 +5139,7 @@ class Arena:
         damage = min(target.health, amount)
         if damage <= 0:
             return 0
-        target.health -= damage
+        self._set_health(target, target.health - damage, at)
         target.damage_received += damage
         self.emit('health', source or 0, target.entity_id, health=target.health,
                   **({'received_damage': damage} if shell_hit and source is not None else {}),
@@ -5210,7 +5215,7 @@ class Arena:
                 helper.assisted_damage += damage
                 self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage)
         health_before_hit = target.health
-        target.health -= damage
+        self._set_health(target, target.health - damage, at)
         if ram_blast_energy and not target.alive:
             self.emit('ram_detonated', source, target.entity_id, energy=ram_blast_energy,
                       position=target.pose.position, at=at)

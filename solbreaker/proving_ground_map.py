@@ -12,6 +12,7 @@ import numpy as np
 import yaml
 
 from . import dvpl
+from .build_info import MACOS_VERSION
 from .connection import atomic_write, manifest_client_path
 from .dava_proving_scene import compile_scene
 
@@ -24,6 +25,10 @@ TEAM_SPAWNS = [[[x,z] for x in range(-30,31,10)] for z in (-14,14)]
 COMPILER_VERSION = 19
 SOURCE_HASHES = {'sc2': '9426da20cdd7d6cb6b589c3840c98ca49aa1cc138a88978ebfad043be7b38f5a',
                  'scg': 'd340e5b0598e52ff055ca9bfd8de7fda27994e72eb09ff003459643a9df4d0d2'}
+
+
+MACOS_SOURCE_HASHES = {'sc2': '18becb214f2500ed5e19750efaa0f5f2b61695309bb10fe0ca3472787d5e24e5',
+                       'scg': '6c02f58c0856d487fc4da499a8a3dc165a20a34504263ff409915122c447f309'}
 
 
 def _digest(raw):
@@ -81,6 +86,35 @@ def _height_lookup(raw):
     return height
 
 
+def compile_resources(bundle_bytes, source, donor_hashes):
+    """Build the same scene, geometry and companion resources for server and game."""
+    from .dev_map import _relative_path
+
+    layout = json.loads(gzip.decompress(bundle_bytes))
+    if layout['format'] != 'solbreaker-proving-ground/v1':
+        raise ValueError('Unsupported authored proving ground')
+    files = {str(_relative_path(name).as_posix()):base64.b64decode(payload,validate=True)
+             for name,payload in layout['resources'].items()}
+    heightmap = files[(PARENT/'landscape'/f'{KEY}.heightmap').as_posix()]
+    donor = source/'Data'/PARENT/PARENT.name
+    original = {}
+    for ext, expected in donor_hashes.items():
+        raw = donor.with_suffix('.'+ext+'.dvpl').read_bytes()
+        if _digest(raw) != expected:
+            raise ValueError(f'Proving ground requires the pinned {ext.upper()} map resources')
+        original[ext] = dvpl.decode(raw)
+    codes = files[(PARENT/'blitz'/f'{KEY}.mkm').as_posix()][24:]
+    def surface(x,z):
+        i = max(0,min(1023,int(x+512))) + 1024*max(0,min(1023,int(z+512)))
+        return (codes[i//4] >> (2*(i%4))) & 3
+    scene, meshes, index = compile_scene(original['sc2'], original['scg'],
+                                         layout['objects'], _height_lookup(heightmap), surface)
+    files.update({(PARENT/(KEY+'.sc2')).as_posix():scene,
+                  (PARENT/(KEY+'.scg')).as_posix():meshes,
+                  (PARENT/'blitz'/(KEY+'.lka')).as_posix():index})
+    return files
+
+
 def install(lab, manifest, *, bundle=BUNDLE):
     """Install atomically, publishing the descriptor after every companion exists."""
     from .platform_io import PrivateFileBusy, private_lock
@@ -135,28 +169,8 @@ def _install(lab, manifest, bundle):
             if sound_bytes is not None:
                 atomic_write(sound,sound_bytes,replace_symlink=True)
             return
-    layout = json.loads(gzip.decompress(bundle_bytes))
-    if layout['format'] != 'solbreaker-proving-ground/v1':
-        raise ValueError('Unsupported authored proving ground')
-    files = {str(_relative_path(name).as_posix()):base64.b64decode(payload,validate=True)
-             for name,payload in layout['resources'].items()}
-    heightmap = files[(PARENT/'landscape'/f'{KEY}.heightmap').as_posix()]
-    donor = source/'Data'/PARENT/PARENT.name
-    original = {}
-    for ext, expected in SOURCE_HASHES.items():
-        raw = donor.with_suffix('.'+ext+'.dvpl').read_bytes()
-        if _digest(raw) != expected:
-            raise ValueError(f'Proving ground requires the pinned {ext.upper()} map resources')
-        original[ext] = dvpl.decode(raw)
-    codes = files[(PARENT/'blitz'/f'{KEY}.mkm').as_posix()][24:]
-    def surface(x,z):
-        i = max(0,min(1023,int(x+512))) + 1024*max(0,min(1023,int(z+512)))
-        return (codes[i//4] >> (2*(i%4))) & 3
-    scene, meshes, index = compile_scene(original['sc2'], original['scg'],
-                                         layout['objects'], _height_lookup(heightmap), surface)
-    files.update({(PARENT/(KEY+'.sc2')).as_posix():scene,
-                  (PARENT/(KEY+'.scg')).as_posix():meshes,
-                  (PARENT/'blitz'/(KEY+'.lka')).as_posix():index})
+    donor_hashes = MACOS_SOURCE_HASHES if manifest.get('version') == MACOS_VERSION else SOURCE_HASHES
+    files = compile_resources(bundle_bytes, source, donor_hashes)
     hashes = {}
     for relative, content in files.items():
         path = data/(relative+'.dvpl')

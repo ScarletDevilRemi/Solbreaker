@@ -22,6 +22,7 @@ docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
 examples/network-public.toml
 launch-gui.cmd
+launch-gui.command
 launch-gui.ps1
 launch-gui.sh
 launch-gui.vbs
@@ -314,6 +315,8 @@ solbreaker/assets/build-11.21.0.1235_7376187-files.json.gz
 solbreaker/assets/icon-source.json
 solbreaker/assets/launcher-cover-source.json
 solbreaker/assets/launcher-cover.png
+solbreaker/assets/macos-main-menu.nib
+solbreaker/assets/macos-main-menu.xib
 solbreaker/assets/proving-ground-structures.webp
 solbreaker/assets/proving-ground-surfaces.webp
 solbreaker/assets/proving-ground.json.gz
@@ -402,7 +405,13 @@ solbreaker/landing_skid.py
 solbreaker/loadout_effects.py
 solbreaker/loadouts.py
 solbreaker/localization.py
+solbreaker/game_language.py
 solbreaker/login_preferences.py
+solbreaker/macos_client.py
+solbreaker/macos_game_keyboard.py
+solbreaker/macos_game_login.py
+solbreaker/macos_game_map.py
+solbreaker/macos_metrics.py
 solbreaker/mad_games.py
 solbreaker/management.py
 solbreaker/management_tasks.py
@@ -421,6 +430,8 @@ solbreaker/mobility.py
 solbreaker/module_data.py
 solbreaker/modules.py
 solbreaker/motion.py
+solbreaker/multiplayer_accounts.py
+solbreaker/multiplayer_check.py
 solbreaker/native/armor_query/Cargo.lock
 solbreaker/native/armor_query/Cargo.toml
 solbreaker/native/armor_query/src/lib.rs
@@ -459,6 +470,7 @@ solbreaker/native/sim_core/src/support_slice.rs
 solbreaker/native/support_checks/_support_checks.pyx
 solbreaker/native/windows_profile.S
 solbreaker/native_physics.py
+solbreaker/native_platform.py
 solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
 solbreaker/network.py
@@ -543,13 +555,19 @@ tests/test_dependencies.py
 tests/test_desktop.py
 tests/test_diagnostic_fast_paths.py
 tests/test_discovery.py
+tests/test_health_armor.py
 tests/test_launcher_stdin.py
 tests/test_loadout_prices.py
 tests/test_login_preferences.py
 tests/test_mad_games.py
 tests/test_map_cache.py
+tests/test_macos_client.py
+tests/test_macos_game_keyboard.py
+tests/test_macos_game_map.py
 tests/test_management.py
 tests/test_missiles.py
+tests/test_multiplayer_accounts.py
+tests/test_multiplayer_check.py
 tests/test_native_build.py
 tests/test_native_physics.py
 tests/test_native_windows.py
@@ -582,6 +600,7 @@ tests/test_windows_bundle.py
 tests/test_windows_python.py
 tools/audit_repository.py
 tools/build_contact_queries.py
+tools/build_macos_app.py
 tools/build_native.py
 tools/build_proving_ground.py
 tools/build_release.py
@@ -589,6 +608,8 @@ tools/build_support_checks.py
 tools/create-shortcut.vbs
 tools/install_dependencies.py
 tools/launch_gui.pyw
+tools/launcher-python.sh
+tools/macos_launcher.m
 tools/package_source.py
 tools/rapier_fixture.py
 tools/refresh_wsl_network.py

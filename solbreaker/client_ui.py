@@ -67,7 +67,7 @@ UI_RESOURCES = (BASE_HEADER, BASE_LOBBY, BASE_LOBBY_ACTIONS, STATS_ITEM, INVENTO
                 client_battle_settings.BATTLE_MENU, *client_recon.MARKER_OPACITY)
 STRINGS_EN = "Strings/en.yaml.dvpl"
 STRINGS_RU = "Strings/ru.yaml.dvpl"
-SANDBOX_BINDINGS_VERSION = 45
+SANDBOX_BINDINGS_VERSION = 46
 COMMUNITY_STRINGS = {
     STRINGS_EN: {'#community:Viber/OpenPage/Notification': 'Open Solbreaker on GitHub?'},
     STRINGS_RU: {'#community:Viber/OpenPage/Notification': 'Открыть Solbreaker на GitHub?'},
@@ -81,7 +81,7 @@ SANDBOX_BINDING_STRINGS = {
                  'God': 'Toggle God Mode', 'God0': 'God Mode off', 'God1': 'God Mode on',
                  'TsGear': 'Time Stop is unavailable while a consumable is active.',
                  'Picked': 'Target selected. Place it with Num 4.',
-                 'NoTank': 'The selected tank cannot be used on this Polygon.',
+                 'NoTank': 'Choose another gun, turret or tank for this target.',
                  'Jump': 'Gravity Force thruster',
                  'Boost0': 'Boost off', 'Boost1': 'Boost on',
                  'Fly0': 'Flight off', 'Fly1': 'Flight on',
@@ -103,7 +103,7 @@ SANDBOX_BINDING_STRINGS = {
                  'God': 'Режим бога', 'God0': 'Режим бога выключен', 'God1': 'Режим бога включён',
                  'TsGear': 'Остановка времени недоступна, пока действует снаряжение.',
                  'Picked': 'Мишень выбрана. Чтобы поставить её, нажми Num 4.',
-                 'NoTank': 'Выбранный танк недоступен на этом Полигоне.',
+                 'NoTank': 'Выбери другое орудие, башню или танк для мишени.',
                  'Jump': 'Прыгнуть в «Гравитации»',
                  'Boost0': 'Форсаж выключен', 'Boost1': 'Форсаж включён',
                  'Fly0': 'Полёт выключен', 'Fly1': 'Полёт включён',
@@ -292,7 +292,7 @@ def _local_labels(relative):
     locale, index = ('ru', 1) if relative == STRINGS_RU else ('en', 0)
     labels = {
         **LOCAL_MODE_STRINGS[relative],
-        **login_error_labels(index),
+        **login_error_labels(locale),
         **BOT_QUEUE_STRINGS[relative],
         **BATTLE_LOADING_STRINGS[relative],
         **_sandbox_binding_strings(relative),
@@ -1009,7 +1009,7 @@ def install_server_name(lab):
     from .server_identity import server_name
     lab, manifest = ensure_lab(lab)
     name = server_name(manifest)
-    if manifest.get('display_server_name') == name:
+    if manifest.get('display_server_name') == name and manifest.get('login_error_labels_version') == 1:
         return
     patches = {}
     for relative in sorted(set(CONSUMABLE_STRINGS) | {
@@ -1017,9 +1017,11 @@ def install_server_name(lab):
             if Path(path).parent == Path('Strings') and path.endswith('.yaml.dvpl')}):
         target = lab/'client/Data'/relative
         document = yaml.load(dvpl.read(target), Loader=_StringsLoader)
-        if document.get('Local PoC') == name and document.get('Solbreaker') == name:
+        labels = {'Local PoC': name, 'Solbreaker': name,
+                  **login_error_labels('ru' if relative == STRINGS_RU else 'en')}
+        if all(document.get(key) == value for key, value in labels.items()):
             continue
-        document.update({'Local PoC': name, 'Solbreaker': name})
+        document.update(labels)
         patches[relative] = dvpl.encode(yaml.safe_dump(
             document, sort_keys=False, allow_unicode=True, width=1 << 30).encode())
     for relative, content in patches.items():
@@ -1034,4 +1036,5 @@ def install_server_name(lab):
         os.replace(temporary, target)
         manifest.setdefault('ui_overrides', {})[relative] = hashlib.sha256(content).hexdigest()
     manifest['display_server_name'] = name
+    manifest['login_error_labels_version'] = 1
     atomic_write(lab/'manifest.json', (json.dumps(manifest, indent=2)+'\n').encode())

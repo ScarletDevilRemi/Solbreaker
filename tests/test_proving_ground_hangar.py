@@ -103,3 +103,109 @@ class ProvingGroundHangarTests(unittest.TestCase):
                          (PROVING_GROUND_ID, base.game, ()))
         self.assertFalse(options['solo'])
         base.begin_load.assert_called_once()
+
+    def test_mac_solo_requests_use_normal_refusal_before_queue_or_arena_creation(self):
+        from solbreaker.account import join_failure
+        from solbreaker.build_info import MACOS_VERSION, VERSION
+        base = self.endpoint()
+        base.server.manifest = {'version': MACOS_VERSION}
+        base.matchmaking_enabled = True
+        base.send = Mock()
+        client = base.clients[1]
+        for mode in (1, 7, PROVING_GROUND_MODE):
+            base.start_battle(1, client, game_mode=mode)
+            base.send.assert_called_with(1, client, b'\x13' + join_failure(base.JOIN_WRONG_ARENA_STATE))
+            self.assertEqual(client.phase, 'account')
+        base.arenas.create.assert_not_called()
+        base.begin_load.assert_not_called()
+        base.server.manifest['version'] = VERSION
+        self.assertFalse(base.graphical_battle_blocked)
+
+    def test_mac_room_owner_keeps_room_and_receives_normal_command_error(self):
+        import struct
+        from solbreaker.account import command_response, join_failure
+        from solbreaker.build_info import MACOS_VERSION
+        from solbreaker.localization import MACOS_BATTLE_NOTICE
+        base = self.endpoint()
+        base.server.manifest = {'version': MACOS_VERSION}
+        base.send = Mock()
+        room = base.rooms.create(1, map_id=PROVING_GROUND_ID)
+        base.rooms.join(2, room.id, team=1)
+        base.rooms.ready(1, True)
+        base.rooms.ready(2, True)
+        client = base.clients[1]
+        for request in (99, 202):
+            with self.subTest(request=request):
+                body = struct.pack('<HHqii', request, 411, 1, 1, 0)
+                self.assertTrue(base.native_rooms.command(client, 140, body, request, 411))
+                expected = (join_failure(base.JOIN_WRONG_ARENA_STATE) if request == 202 else
+                            command_response(request, -1, message=MACOS_BATTLE_NOTICE[1]))
+                self.assertIn((1, client, b'\x13' + expected), [c.args for c in base.send.call_args_list])
+        self.assertIsNone(room.arena_id)
+        self.assertTrue(room.members[1].ready and room.members[2].ready)
+        base.arenas.create.assert_not_called()
+        base.begin_load.assert_not_called()
+
+    def test_mac_reconnect_and_reserved_training_seat_never_start_a_battle(self):
+        from solbreaker.base import ClientSession, ReconnectLease
+        from solbreaker.build_info import MACOS_VERSION
+        base = self.endpoint()
+        base.server.manifest = {'version': MACOS_VERSION}
+        base.send = Mock()
+        client = ClientSession(b'test', 1)
+        base.clients = {1: client}
+        base.arenas.get.return_value = None
+        for choose in (False, True):
+            base.reconnects = {1: ReconnectLease(1, 'prior', 1000, choose_tank=choose)}
+            client.blocked_battle_reconnect = False
+            self.assertFalse(base._claim_reconnect(client, 3))
+            self.assertTrue(client.blocked_battle_reconnect)
+            self.assertFalse(base.reconnects)
+            self.assertEqual(client.phase, 'account')
+            self.assertIsNone(client.arena_id)
+            self.assertFalse(client.reconnect_replay)
+        base.send.assert_not_called()  # New Account must initialize before the notice.
+        base.reconnects = {1: ReconnectLease(1, 'prior', 1000, choose_tank=True)}
+        self.assertTrue(base.resume_training(1, client, 42))
+        self.assertFalse(base.reconnects)
+        base.send.assert_called_once()
+        base.arenas.create.assert_not_called()
+        base.begin_load.assert_not_called()
+
+    def test_mac_refusal_explanation_matches_client_and_server_locales(self):
+        import yaml
+        from solbreaker.localization import additional_labels, BATTLE_REFUSAL_LABEL, MACOS_BATTLE_NOTICE
+        from solbreaker.macos_game_login import _server_labels
+        for locale, index in (('en', 1), ('ru', 0)):
+            self.assertEqual(yaml.safe_load(additional_labels(locale, battle_blocked=True))[BATTLE_REFUSAL_LABEL],
+                             MACOS_BATTLE_NOTICE[index])
+            self.assertEqual(_server_labels(locale == 'ru')[BATTLE_REFUSAL_LABEL], MACOS_BATTLE_NOTICE[index])
+            self.assertNotIn(BATTLE_REFUSAL_LABEL, yaml.safe_load(additional_labels(locale)))
+
+    def test_reconnect_notice_follows_hangar_initialization_and_only_appears_once(self):
+        import struct
+        import tempfile
+        from solbreaker.account import join_failure
+        from solbreaker.base import ClientSession
+        from solbreaker.build_info import MACOS_VERSION
+        base = self.endpoint()
+        base.server.manifest = {'version': MACOS_VERSION}
+        base.send = Mock()
+        base.progression = None
+        client = ClientSession(b'test', 2, account_created=True, blocked_battle_reconnect=True)
+        base.clients = {1: client}
+        expected = b'\x13' + join_failure(base.JOIN_WRONG_ARENA_STATE)
+        with tempfile.TemporaryDirectory() as folder:
+            base.server.lab = Path(folder)
+            (base.server.lab / 'private').mkdir()
+            body = struct.pack('<HH', 9, 11210)
+            with patch('solbreaker.base.base_elements', return_value=[(144, None, body)]):
+                base.handle_elements(1, client, b'')
+                self.assertTrue(client.blocked_battle_reconnect)
+                client.account_revision = 1
+                base.handle_elements(1, client, b'')
+                base.handle_elements(1, client, b'')
+        self.assertEqual(sum(c.args[2] == expected for c in base.send.call_args_list), 1)
+        self.assertEqual(client.phase, 'account')
+        self.assertFalse(client.blocked_battle_reconnect)
+        self.assertFalse(client.reconnect_replay)

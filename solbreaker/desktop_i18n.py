@@ -5,9 +5,49 @@ configuration values, paths and raw diagnostic logs retain their native values.
 """
 import re
 
-from PySide6.QtWidgets import QApplication
-
 ENGLISH = {
+    'В папке депота есть лишние или отсутствуют игровые файлы.':
+        'The depot folder contains extra files or is missing game files.',
+    'Папки депота и хранилища должны находиться на диске без ссылок.':
+        'The paths to the depot and resource store must use real directories.',
+    'Депот изменился. Проверь скачанные файлы ещё раз.':
+        'The depot changed. Verify the downloaded files again.',
+    'Хранилище ресурсов не найдено.': 'The resource store could not be found.',
+    'Клиент ещё использует исходную папку депота.':
+        'The client is still using the original depot folder.',
+    'Сервер ещё использует исходную папку депота.':
+        'The server is still using the original depot folder.',
+    'Папка ресурсов уже занята.': 'The resource folder is already in use.',
+    'Депот изменился во время подготовки ресурсов.':
+        'The depot changed while the resources were being prepared.',
+    'Депот изменился после установки. Папка оставлена на месте.':
+        'The depot changed after installation. Its folder has been kept.',
+    'Ожидалась обычная папка для удаления депота.':
+        'The depot can only be removed from a regular directory.',
+    'Проверяем версию ресурсов сервера…': 'Checking the server resource version…',
+    'Проверяем нативные библиотеки…': 'Checking the native libraries…',
+    'Собираем нативные библиотеки физики…': 'Building the native physics libraries…',
+    'Создаём сервер, ключи и начальный аккаунт…': 'Creating the server, keys and initial account…',
+    'Результат проверки скачанного депота не найден.': 'The depot verification result could not be found.',
+    'Локальная игра на macOS': 'Local game on macOS',
+    'Отдельная копия игры': 'Local game copy',
+    'Подготовить копию игры': 'Prepare game copy',
+    'Игра откроется в отдельном контейнере. Используй только локальный аккаунт Solbreaker.':
+        'The game opens in its own app container. Use only your local Solbreaker account.',
+    'Лаунчер создаст отдельную копию приложения для локального сервера.':
+        'The launcher creates a separate copy of the app for your local server.',
+    'Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.':
+        'First prepare the local server using the World of Tanks Blitz 11.22 app.',
+    'Выбери приложение World of Tanks Blitz 11.22 для macOS.': 'Choose the World of Tanks Blitz 11.22 app for macOS.',
+    'Сервер читает ресурсы установленной игры World of Tanks Blitz 11.22 для macOS или Steam-сборки 11.21.0.1235_7376187 для Windows.':
+        'The server reads resources from World of Tanks Blitz 11.22 for macOS or Windows Steam build 11.21.0.1235_7376187.',
+    'Ресурсы игры': 'Game resources',
+    'Приложение…': 'Choose app…',
+    'Папка…': 'Choose folder…',
+    'Выбери приложение World of Tanks Blitz': 'Choose the World of Tanks Blitz app',
+    'Приложения macOS (*.app)': 'macOS applications (*.app)',
+    'Папка совместимой сборки': 'Compatible game folder',
+    'Подготовить сервер': 'Prepare server',
     'В папке установки есть файл или ссылка, мешающие обновлению. Распакуй новую версию в отдельную папку и укажи прежние пути к клиенту и данным в параметрах.':
         'A file or link in the installation folder blocks the update. Extract the new release to a separate folder and select your existing client and data folders in Settings.',
     'Подготовленный клиент отсутствует или был изменён. Проверь путь к клиенту или подготовь новую копию через лаунчер.':
@@ -436,9 +476,60 @@ EXIT_MESSAGES = {
 }
 
 
-def tr(text):
-    app = QApplication.instance()
-    if app is None or app.property('solbreaker_language') != 'en':
+MACOS_GAME_HELP = 'В Blitz 11.22 для Mac доступны ангар и реплеи, а бои в реальном времени пока недоступны.'
+
+ENGLISH.update({
+    'Проверить мультиплеер': 'Test multiplayer',
+    'Проверка входа, очереди и тренировочного боя на сервере использует два временных аккаунта в отдельной базе.':
+        'Test server sign-in, queueing and a training battle with two temporary accounts in a separate database.',
+    'Сначала подготовь локальный сервер.': 'Prepare a local server first.',
+    'Выполняется проверка совместной игры на сервере…': 'Testing multiplayer on the server…',
+    'Проверка пройдена. Отчёт сохранён в runtime/multiplayer-check.json.': 'Multiplayer check passed. Report saved to runtime/multiplayer-check.json.',
+    MACOS_GAME_HELP: 'Blitz 11.22 for Mac supports the garage and replays, with live battles currently unavailable.',
+    'Открыть ангар': 'Open garage',
+    'JSON-профиль подключения': 'Connection profile (JSON)',
+    'Login UDP-порт': 'Login UDP port',
+    'Адрес имеет приоритет над файлом подключения.': 'The server address takes precedence over the connection file.',
+    'Адрес сервера для игры': 'Game server address',
+    'В разделе «Пути» выбери World of Tanks Blitz.app версии 11.22 или папку Windows-сборки 11.21.0.1235_7376187.':
+        'In Paths, select World of Tanks Blitz.app 11.22 or the folder for Windows build 11.21.0.1235_7376187.',
+    'Выбери новое имя файла': 'Choose a new filename.',
+    'Выход': 'Quit',
+    'Для Linux нужны установленный Steam и Proton.\nРегистрация и настройки боя доступны в игре.':
+        'Linux requires Steam and Proton.\nRegistration and battle settings are available in the game.',
+    'Регистрация и настройки боя доступны в игре.': 'Registration and battle settings are available in the game.',
+    'Журнал сервера': 'Server log',
+    'Запустить': 'Start',
+    'Исполняемый файл Proton': 'Proton executable',
+    'Использовать готовые Rust-библиотеки': 'Use prebuilt Rust libraries',
+    'Клиент': 'Client',
+    'Локальный сервер': 'Local server',
+    'Настройки сохранены': 'Settings saved',
+    'Новый файл подключения': 'New connection file',
+    'Отдельный клиент': 'Separate game client',
+    'Отдельный клиент Solbreaker': 'Solbreaker game client',
+    'Подготовить клиент': 'Prepare client',
+    'Подготовь локальный сервер, затем копию World of Tanks Blitz 11.22. Используй только локальный аккаунт Solbreaker.':
+        'Prepare the local server, then prepare a copy of World of Tanks Blitz 11.22. Use only your local Solbreaker account.',
+    'Подключить клиент': 'Connect client',
+    'При выходе из TUI локальный сервер будет остановлен.\nОтдельно запущенные серверы управляются из их терминала.':
+        'Closing this launcher stops the server it started.\nUse the original terminal to manage a separately started server.',
+    'Применить TOML': 'Apply TOML',
+    'Пути': 'Paths',
+    'Резервная копия': 'Back up',
+    'Резервное копирование выполняется с остановленным сервером.': 'Stop the server before backing it up.',
+    'Сервер': 'Server',
+    'Сервер завершает работу. Нажми Ctrl+Q ещё раз после остановки': 'The server is stopping. Press Ctrl+Q again after it stops.',
+    'Сеть': 'Network',
+    'Сохранить': 'Save',
+    'Экспорт подключения': 'Export connection',
+    'Экспортировать': 'Export',
+})
+
+
+def translate(text, language='en'):
+    """Translate user-facing messages without importing GUI dependencies."""
+    if language == 'ru':
         return text
     if text in ENGLISH:
         return ENGLISH[text]
@@ -453,3 +544,9 @@ def tr(text):
         if text.startswith(prefix) and text.endswith(suffix):
             return template.format(text[len(prefix):-len(suffix)])
     return text
+
+
+def tr(text):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    return translate(text, app.property('solbreaker_language') if app else 'en')

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-exec python3 tools/setup.py "$@"
+source tools/launcher-python.sh
+python=$(solbreaker_python)
+exec "$python" tools/setup.py "$@"

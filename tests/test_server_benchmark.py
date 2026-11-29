@@ -190,8 +190,27 @@ class BattleMotionCacheTests(unittest.TestCase):
         self.assertEqual(world.call_count, 2)
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'Linux readiness batching')
+@unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX readiness batching')
 class BenchmarkDatagramTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wildcard_socket_replies_from_the_address_contacted(self):
+        class Echo(asyncio.DatagramProtocol):
+            def connection_made(self, transport):
+                self.transport = transport
+
+            def datagram_received(self, data, address):
+                self.transport.sendto(data, address)
+
+        transport, _ = await open_datagram(Echo, ('0.0.0.0', 0))
+        self.addAsyncCleanup(asyncio.sleep, 0)
+        self.addCleanup(transport.close)
+        address = ('127.0.0.1', transport.get_extra_info('sockname')[1])
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+            peer.setblocking(False)
+            peer.sendto(b'echo', address)
+            result = await asyncio.wait_for(asyncio.get_running_loop().sock_recvfrom(peer, 16), 2)
+        self.assertEqual(result, (b'echo', address))
+        self.assertEqual(list(transport.sources.values()), [socket.inet_aton(address[0])])
+
     async def test_explicit_base_socket_receives_burst_and_replies(self):
         loop = asyncio.get_running_loop()
         received = loop.create_future()

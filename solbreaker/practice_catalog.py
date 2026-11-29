@@ -90,7 +90,7 @@ def _component_catalogs(game, nation):
 @lru_cache(maxsize=2048)
 def modules(game, target):
     """Read the battle loader's module order and turret/gun compatibility."""
-    from .vehicle_data import overlay
+    from .vehicle_data import COMPONENT_TAG, overlay
 
     root = game/'Data/XML/item_defs/vehicles'/target.nation
     vehicle = ET.fromstring(read(root/(target.model+'.xml.dvpl')))
@@ -112,7 +112,7 @@ def modules(game, target):
 
     def children(node, name):
         group = node.find(name)
-        return () if group is None else tuple(child for child in group if RESOURCE_NAME.fullmatch(child.tag))
+        return () if group is None else tuple(child for child in group if COMPONENT_TAG.fullmatch(child.tag))
 
     turrets = children(vehicle, 'turrets0')
     return Modules(choices(children(vehicle, 'chassis'), 'chassis'),
@@ -122,10 +122,10 @@ def modules(game, target):
 
 
 def definition(game, target, packed_modules=0):
-    from .armor import load_battle_vehicle
+    from .armor import load_playable_vehicle
 
     configuration = modules(game, target).configuration(packed_modules) if packed_modules else None
-    entry = load_battle_vehicle(game, target.nation, target.model, configuration)
+    entry = load_playable_vehicle(game, target.nation, target.model, configuration)
     weapon = entry.weapon
     values = (entry.drive.forward, entry.drive.reverse, entry.drive.rotation, entry.health, weapon.reload)
     if (int.from_bytes(entry.descriptor[:2], 'little') != target.compact_id

@@ -13,10 +13,13 @@ from solbreaker.revision import implementation_revision
 
 class NativeBuildTests(unittest.TestCase):
     def test_default_build_installs_production_libraries_on_each_platform(self):
-        for platform, legacy in (('linux', False), ('win32', False), ('linux', True)):
+        for platform, machine, legacy in (('linux', 'x86_64', False), ('win32', 'amd64', False),
+                                          ('linux', 'x86_64', True), ('darwin', 'arm64', True),
+                                          ('darwin', 'x86_64', False)):
             with self.subTest(platform=platform, legacy=legacy), TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 calls = []
+                suffix = '.dylib' if platform == 'darwin' else '.so'
 
                 def run(command, **kwargs):
                     calls.append(command)
@@ -25,7 +28,7 @@ class NativeBuildTests(unittest.TestCase):
                     self.assertIn('--locked', command)
                     crate = Path(command[command.index('--manifest-path')+1]).parent
                     name = 'solbreaker_physics_core' if crate.name == 'physics_core' else 'tfs_'+crate.name
-                    filename = name+'.dll' if platform == 'win32' else 'lib'+name+'.so'
+                    filename = name+'.dll' if platform == 'win32' else 'lib'+name+suffix
                     output = crate/'target/release'/filename
                     output.parent.mkdir(parents=True)
                     output.write_bytes(b'synthetic native output')
@@ -33,7 +36,7 @@ class NativeBuildTests(unittest.TestCase):
                 arguments = ['build_native.py', '--with-legacy-fixture'] if legacy else ['build_native.py']
                 with patch.object(build_native, '__file__', str(root/'tools/build_native.py')), \
                      patch('tools.build_native.sys.platform', platform), \
-                     patch('tools.build_native.platform.machine', return_value='x86_64'), \
+                     patch('solbreaker.native_platform.platform.machine', return_value=machine), \
                      patch('tools.build_native.sys.argv', arguments), \
                      patch('tools.build_native.subprocess.run', side_effect=run), \
                      patch.dict(os.environ, clear=True):
@@ -43,12 +46,12 @@ class NativeBuildTests(unittest.TestCase):
                 expected = ('sim_core', 'impact_core', 'armor_query', 'physics_core')
                 self.assertCountEqual(crates, (*expected, 'rapier_dynamic') if legacy else expected)
                 filename = ('solbreaker_physics_core.dll' if platform == 'win32'
-                            else 'libsolbreaker_physics_core.so')
+                            else 'libsolbreaker_physics_core'+suffix)
                 self.assertEqual((root/'solbreaker/native/physics_core'/filename).read_bytes(),
                                  b'synthetic native output')
                 self.assertEqual(calls[-1][-1], '--optional')
                 if legacy:
-                    self.assertEqual((root/'solbreaker/native/rapier_dynamic/libtfs_rapier_dynamic.so').read_bytes(),
+                    self.assertEqual((root/'solbreaker/native/rapier_dynamic'/('libtfs_rapier_dynamic'+suffix)).read_bytes(),
                                      b'synthetic native output')
 
     def test_reused_setup_requires_the_ground_controller(self):
@@ -71,7 +74,7 @@ class NativeBuildTests(unittest.TestCase):
             library = physics/'libsolbreaker_physics_core.so'
             library.write_bytes(b'first build')
             with patch('solbreaker.revision.__file__', str(root/'solbreaker/revision.py')), \
-                 patch('solbreaker.revision.sys.platform', 'linux'):
+                 patch('solbreaker.native_platform.sys.platform', 'linux'):
                 first = implementation_revision(root)
                 source.write_text('changed source')
                 second = implementation_revision(root)

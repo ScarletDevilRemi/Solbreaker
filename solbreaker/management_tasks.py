@@ -17,7 +17,7 @@ import zipfile
 from .connection import (CONNECTION_PROFILE_MAX_BYTES, apply_client_profile, atomic_write, connect_client,
                          connection_profile, ensure_lab, read_connection_profile, validate_connection_profile)
 from .client_lock import client_configuration_access
-from .platform_runtime import require_executable_idle
+from .platform_runtime import native_macos_client, require_executable_idle
 from .storage import account_access
 
 
@@ -89,6 +89,11 @@ def refresh_client_resources(lab, manifest, lighting):
 
 
 def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None, refresh_lan=False):
+    if native_macos_client():
+        from .macos_client import launch
+        if auto_login is not None or lighting is not None:
+            raise ValueError('These Proton/Windows game settings do not apply to the native Mac game')
+        return launch(lab, profile=profile, url=url, replay=replay, refresh_lan=refresh_lan)
     if replay is not None:
         replay = Path(replay).expanduser().resolve()
         if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
@@ -130,6 +135,9 @@ def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None
             from .control_preferences import restore_mouse_sensitivity
             if documents := manifest.get('documents'):
                 restore_mouse_sensitivity(documents)
+        if documents := manifest.get('documents'):
+            from .game_language import seed_game_language
+            seed_game_language(documents)
         if auto_login is not None:
             from .login_preferences import configure_automatic_login
             configure_automatic_login(manifest['documents'], auto_login)
@@ -204,7 +212,7 @@ def fetch_profile(url):
     return data
 
 
-def refresh_lan_profile(lab, manifest, selected):
+def refresh_lan_profile(lab, manifest, selected, *, current=None):
     from . import discovery
 
     def endpoint(profile):
@@ -221,7 +229,7 @@ def refresh_lan_profile(lab, manifest, selected):
     identity = selected['server_id']
     candidates = {selected_endpoint: selected}
     if manifest.get('server_id') == identity:
-        active = connection_profile(lab)
+        active = current if current is not None else connection_profile(lab)
         if (active_endpoint := endpoint(active)) is not None:
             candidates[active_endpoint] = active
     offline = None
@@ -250,6 +258,9 @@ def _apply_connection(lab, profile, url):
 
 
 def import_connection(lab, *, profile=None, url=None):
+    if native_macos_client():
+        from .macos_client import connect
+        return connect(lab, profile=profile, url=url)
     with client_configuration_access(lab):
         lab, _ = ensure_lab(lab)
         require_executable_idle(lab/'client/wotblitz.exe')

@@ -21,11 +21,11 @@ class DesktopTests(unittest.TestCase):
         from solbreaker.desktop import Window
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.config = self.root/'preferences.json'
         Settings(state=str(self.root/'state'), client=str(self.root/'client'),
-                 connection=str(self.root/'state/connection.json'), gui_theme='light').save(self.config)
-        self.window = Window(self.config)
+                 connection=str(self.root/'state/connection.json'), gui_theme='light', gui_language='ru').save(self.config)
+        self.window = Window(self.config, macos=False)
         self.window.show()
         self.app.processEvents()
         self.addCleanup(self.window.close)
@@ -33,7 +33,7 @@ class DesktopTests(unittest.TestCase):
     def test_benchmark_settings_reach_the_managed_command(self):
         from dataclasses import replace
         from unittest.mock import patch
-        from solbreaker.desktop import BenchmarkDialog, QFileDialog
+        from solbreaker.desktop import QFileDialog
         from solbreaker.management import command
 
         game = self.root / 'game files'
@@ -44,19 +44,18 @@ class DesktopTests(unittest.TestCase):
         self.window.refresh_status()
         self.assertTrue(self.window.benchmark_button.isEnabled())
 
-        dialog = BenchmarkDialog(self.window)
+        self.window.benchmark_button.click()
+        dialog = self.window.benchmark_dialog
+        self.assertTrue(dialog.isVisible())
         dialog.scenarios.setCurrentIndex(dialog.scenarios.findData('players'))
         dialog.tanks.setCurrentIndex(dialog.tanks.findData('8'))
         dialog.seconds.setValue(20)
         dialog.arenas.setValue(3)
         dialog.maps.setText('rudniki, canal')
-        dialog.accept()
-        self.window.benchmark_dialog = dialog
         target = self.root / 'my report'
-        with (patch.object(dialog, 'exec', return_value=dialog.result()),
-              patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), 'JSON')),
+        with (patch.object(QFileDialog, 'getSaveFileName', return_value=(str(target), 'JSON')),
               patch.object(self.window.manager, 'run') as run):
-            self.window.benchmark_button.click()
+            dialog.report_button.click()
         self.assertEqual(self.window.stack.currentIndex(), 3)
         action, = run.call_args.args
         argv = command(action, self.window.manager.settings, **run.call_args.kwargs)
@@ -64,6 +63,86 @@ class DesktopTests(unittest.TestCase):
                             ('scenarios', 'players'), ('arenas', '3'), ('tanks', '8'),
                             ('seconds', '20'), ('maps', 'rudniki,canal')):
             self.assertEqual(argv[argv.index(f'--{name}')+1], value)
+
+    def test_benchmark_dialog_runs_multiplayer_from_prepared_state_without_a_file_picker(self):
+        from unittest.mock import patch
+        from solbreaker.desktop import QFileDialog, Window
+
+        state = self.root/'state'
+        state.mkdir()
+        (state/'manifest.json').write_text('{}')
+        host = Window(self.config, macos=True, language='en')
+        self.addCleanup(host.close)
+        host.fields['game'].setText(str(self.root/'missing-game'))
+        host.show()
+        host.refresh_status()
+        self.assertTrue(host.benchmark_button.isEnabled())
+
+        with (patch.object(host.manager, 'run') as run,
+              patch.object(QFileDialog, 'getSaveFileName') as picker):
+            host.benchmark_button.click()
+            dialog = host.benchmark_dialog
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(dialog.report_button.isEnabled())
+            for height in (640, 700, 740, 640):
+                host.resize(1120, height)
+                host.manager.notice = 'Test'
+                host.poll()
+                self.app.processEvents()
+                host.manager.notice = 'Готово'
+                host.poll()
+                self.app.processEvents()
+            self.assertEqual(dialog.multiplayer_button.text(), 'Test multiplayer')
+            dialog.multiplayer_button.click()
+        run.assert_called_once_with('multiplayer-check')
+        picker.assert_not_called()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(host.stack.currentIndex(), 3)
+
+    def test_macos_host_prepares_resources_and_preserves_settings_across_language_switch(self):
+        from unittest.mock import patch
+        from solbreaker.desktop import Window
+        from solbreaker.management import Settings
+
+        host = Window(self.config, macos=True)
+        self.addCleanup(host.close)
+        host.show()
+        depot = self.root/'Steam depot'
+        depot.mkdir()
+        (depot/'wotblitz.exe').touch()
+        host.fields['game'].setText(str(depot))
+        host.language_picker.setCurrentIndex(1)
+        self.app.processEvents()
+        self.assertEqual(host.nav[0].text(), 'Game')
+        self.assertEqual(host.fields['game'].text(), str(depot))
+        self.assertFalse(host.play_button.isEnabled())
+        self.assertNotIn('map_lighting', host.fields)
+        self.assertNotIn('proton', host.fields)
+        host.nav[1].setChecked(True)  # Cocoa accessibility activates the checkable navigation button.
+        self.assertEqual(host.stack.currentIndex(), 1)
+        self.assertEqual(host.heading.text(), 'My server')
+        self.assertFalse(host.nav[0].isChecked())
+        with patch.object(host.manager, 'run') as run:
+            host.prepare_host_button.click()
+        run.assert_called_once_with('prepare-server')
+        self.assertEqual(host.stack.currentIndex(), 3)
+        self.assertEqual(Settings.load(self.config).game, str(depot))
+        for ready, action in ((False, 'prepare-client'), (True, 'play')):
+            with (patch.object(host, 'macos_game_status', return_value=(True, ready)),
+                  patch.object(host.manager, 'run') as run):
+                host.refresh_status()
+                self.assertTrue(host.play_button.isEnabled())
+                self.assertEqual(host.play_button.text(), 'Open garage' if ready else 'Prepare game copy')
+                self.assertIn('live battles currently unavailable', host.mac_client_status.text())
+                host.play_button.click()
+                run.assert_called_once_with(action)
+        replay = self.root / 'local.wotbreplay'
+        with (patch.object(host, 'macos_game_status', return_value=(True, True)),
+              patch('solbreaker.desktop.QFileDialog.getOpenFileName', return_value=(str(replay), '')),
+              patch.object(host.manager, 'run') as run):
+            host.refresh_status()
+            host.open_replay_button.click()
+            run.assert_called_once_with('play', replay=str(replay))
 
     def test_benchmark_report_opens_once_after_completion(self):
         from types import SimpleNamespace
@@ -127,13 +206,16 @@ class DesktopTests(unittest.TestCase):
     def test_exact_build_compatibility_caption_in_both_languages(self):
         from PySide6.QtWidgets import QLabel
         from solbreaker.build_info import COMPATIBILITY
+        from solbreaker.desktop import LauncherBanner
         self.assertEqual(COMPATIBILITY, 'Compatible with build 11.21.0.1235_7376187')
         for language in (0, 1):
             self.window.language_picker.setCurrentIndex(language)
             self.app.processEvents()
-            captions = [item for item in self.window.findChildren(QLabel)
-                        if item.text() == COMPATIBILITY]
-            self.assertEqual(len(captions), 2)
+            page = self.window.centralWidget()
+            self.assertIn(COMPATIBILITY, [item.text() for item in page.findChildren(QLabel)])
+            banner = page.findChild(LauncherBanner)
+            self.assertEqual(banner.caption, COMPATIBILITY)
+            self.assertIn(COMPATIBILITY, banner.accessibleName())
     def test_preparation_stage_updates_activity(self):
         import json
         self.window.start_wizard()
@@ -365,7 +447,13 @@ class DesktopTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertLess(banner.geometry().bottom(), self.window.server_choice.geometry().top())
                 self.assertTrue(home.rect().contains(self.window.play_button.parentWidget().geometry()))
-                self.assertEqual(banner.version.isVisible(), height == 700)
+
+        blank = LauncherBanner('')
+        captioned = LauncherBanner('Build 11.22')
+        for height in (76, 92, 190):
+            blank.resize(360, height)
+            captioned.resize(360, height)
+            self.assertEqual(blank.grab().toImage() == captioned.grab().toImage(), height < 92)
 
     def test_small_window_icon_has_a_contrasting_background(self):
         from solbreaker.desktop import application_icon
@@ -456,15 +544,15 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         self.test_home_fits_without_scrolling_and_uses_one_primary_action()
 
-    def test_english_selection_survives_reopening_and_old_config_defaults_to_russian(self):
+    def test_english_selection_survives_reopening_and_new_settings_default_to_english(self):
         from solbreaker.desktop import Window
         from solbreaker.management import Settings
-        self.assertEqual(Settings().gui_language, 'ru')
+        self.assertEqual(Settings().gui_language, 'en')
         with self.assertRaises(ValueError):
             Settings(gui_language='de')
         self.window.language_picker.setCurrentIndex(1)
         self.window.close()
-        reopened = Window(self.config)
+        reopened = Window(self.config, macos=False)
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.play_button.text(), 'Set up game')
         self.assertEqual(reopened.language_picker.currentData(), 'en')
@@ -475,7 +563,7 @@ class DesktopTests(unittest.TestCase):
         from solbreaker.desktop_i18n import ENGLISH, tr
         from solbreaker import desktop
         source = Path(desktop.__file__).parent
-        for filename in ('desktop.py', 'desktop_depot.py'):
+        for filename in ('desktop.py', 'desktop_depot.py', 'terminal.py'):
             tree = ast.parse((source/filename).read_text(encoding='utf-8'))
             strings = {node.value for node in ast.walk(tree)
                        if isinstance(node, ast.Constant) and isinstance(node.value, str)

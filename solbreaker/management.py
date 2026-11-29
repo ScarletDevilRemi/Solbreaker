@@ -1,6 +1,6 @@
 """Shared commands, settings and owned processes for the desktop and terminal UI."""
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ import threading
 from .benchmark_report import html_output
 from .connection import atomic_write
 from .client_atmosphere import PRESETS
+from .platform_runtime import native_macos_client
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -94,13 +95,28 @@ def log_tail(path, *, start=0):
         return ''
 
 
+def default_game():
+    if sys.platform == 'darwin':
+        from .resource_source import resolve_resource_root
+        for applications in (Path('/Applications'), Path.home()/'Applications'):
+            bundle = applications/'World of Tanks Blitz.app'
+            if bundle.is_dir():
+                try:
+                    resolve_resource_root(bundle)
+                except (OSError, ValueError):
+                    continue
+                return str(bundle)
+    return ''
+
+
 @dataclass
 class Settings:
-    game: str = ''
+    game: str = field(default_factory=default_game)
     state: str = str(PROJECT/'data')
     client: str = str(PROJECT/'lab-client')
     proton: str = ''
-    steam: str = str(Path.home()/'.local/share/Steam')
+    steam: str = str(Path.home()/('Library/Application Support/Steam' if sys.platform == 'darwin'
+                                  else '.local/share/Steam'))
     connection: str = ''
     server_url: str = ''
     network: str = ''
@@ -112,7 +128,7 @@ class Settings:
     reuse_native: bool = False
     play_mode: str = 'auto'
     gui_theme: str = 'dark'
-    gui_language: str = 'ru'
+    gui_language: str = 'en'
     remember_login: bool = True
     server_name: str = 'Solbreaker'
     sandbox: bool = False
@@ -160,8 +176,9 @@ class Settings:
                 and Path(self.connection).expanduser().resolve() == self.local_profile_path.resolve())
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, language=None):
         path = Path(path)
+        values = {}
         if path.exists():
             if path.stat().st_size > 65536:
                 raise ValueError('Файл настроек слишком большой')
@@ -170,16 +187,23 @@ class Settings:
                 values.pop('sunset_intensity', None)
             if not isinstance(values, dict) or set(values)-set(cls.__dataclass_fields__):
                 raise ValueError('Неизвестные поля в файле настроек')
-            return cls(**values)
-        result = cls()
-        manifest = Path(result.state)/'manifest.json'
-        if manifest.is_file():
-            data = json.loads(manifest.read_text())
-            result.game = data.get('game', '')
-            result.http_port = data.get('http_port', 18080)
-            result.login_port = data.get('login_port', 20016)
-        result.connection = str(Path(result.state)/'connection.json')
-        result.network = str(Path(result.state)/'network.toml')
+            result = cls(**values)
+        else:
+            result = cls()
+            manifest = Path(result.state)/'manifest.json'
+            if manifest.is_file():
+                data = json.loads(manifest.read_text())
+                result.game = data.get('game', '')
+                result.http_port = data.get('http_port', 18080)
+                result.login_port = data.get('login_port', 20016)
+            result.connection = str(Path(result.state)/'connection.json')
+            result.network = str(Path(result.state)/'network.toml')
+        if not result.game:
+            result.game = default_game()
+        if language is not None:
+            return replace(result, gui_language=language)
+        if 'gui_language' not in values and os.environ.get('SOLBREAKER_LANGUAGE') in ('en', 'ru'):
+            result.gui_language = os.environ['SOLBREAKER_LANGUAGE']
         return result
 
     def save(self, path):
@@ -194,14 +218,37 @@ def required(value, label):
     return str(Path(value).expanduser().absolute())
 
 
+def macos_client_status(game, client, connection):
+    """Return prepare/launch availability using small metadata files only."""
+    from .build_info import MACOS_BUILD_SHA256, MACOS_VERSION
+    from .connection import read_connection_profile
+    from .resource_source import resolve_resource_root
+    try:
+        profile = read_connection_profile(connection)
+        if (not isinstance(profile, dict) or profile.get('game_version') != MACOS_VERSION
+                or profile.get('exe_sha256') != MACOS_BUILD_SHA256):
+            return False, False
+    except (OSError, ValueError):
+        return False, False
+    from .macos_client import is_prepared
+    prepared = bool(client) and is_prepared(Path(client).expanduser(), connection=connection)
+    try:
+        source = resolve_resource_root(Path(game).expanduser())
+        can_prepare = bool(client) and source.parts[-2:] == ('Contents', 'Resources')
+    except (OSError, ValueError):
+        can_prepare = False
+    return can_prepare, prepared
+
+
 def command(action, settings, *, windows=None, interface=None, replay=None, depot=None, benchmark=None):
     """Build argv without a shell; both UIs use the exact same operations."""
+    macos = windows is None and native_macos_client()
     windows = sys.platform == 'win32' if windows is None else windows
     python = sys.executable
     if windows and Path(python).name.lower() == 'pythonw.exe':
         python = str(Path(python).with_name('python.exe'))
     state = (required(settings.state, 'папку данных сервера')
-             if action in ('prepare-server', 'server', 'network', 'lan', 'server-name', 'export', 'backup') else '')
+             if action in ('prepare-server', 'server', 'network', 'lan', 'server-name', 'export', 'backup', 'multiplayer-check') else '')
     client = required(settings.client, 'папку клиента') if action in ('prepare-client', 'play', 'connect') else ''
     if client:
         if settings.local_connection:
@@ -210,14 +257,33 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
         else:
             connection, server_url = settings.connection.strip(), settings.server_url.strip()
     cli = [python, '-u', '-m', 'solbreaker']
+    if action == 'multiplayer-check':
+        if not (Path(state)/'manifest.json').is_file():
+            raise ValueError('Сначала подготовь локальный сервер.')
+        return cli + ['multiplayer-check', '--state', state, '--output', str(PROJECT/'runtime/multiplayer-check.json')]
+    if macos and client:
+        if not settings.local_connection or not settings.local_profile_path.is_file():
+            raise ValueError('Сначала подготовь локальный сервер из приложения World of Tanks Blitz 11.22.')
+        profile = ['--connection', str(settings.local_profile_path.absolute())]
+        if action == 'prepare-client':
+            from .resource_source import resolve_resource_root
+            source = resolve_resource_root(Path(required(settings.game, 'папку оригинальной игры')))
+            if source.parts[-2:] != ('Contents', 'Resources'):
+                raise ValueError('Выбери приложение World of Tanks Blitz 11.22 для macOS.')
+            return cli + ['prepare-client', '--game', str(source.parent.parent), '--output', client] + profile
+        subcommand = 'launch-client' if action == 'play' else 'import-connection'
+        args = cli + [subcommand, '--lab', client] + profile
+        if action == 'play' and replay is not None:
+            args.extend(['--replay', str(replay)])
+        return args
     if action == 'benchmark':
         output, options = benchmark
         if has_prepared_copy(settings.client):
             source = ['--resource-client', str(Path(settings.client).expanduser().absolute())]
         else:
             game = required(settings.game, 'папку оригинальной игры')
-            if not (Path(game)/'wotblitz.exe').is_file():
-                raise ValueError('Укажи папку совместимой сборки игры в параметрах.')
+            from .resource_source import resolve_resource_root
+            resolve_resource_root(Path(game))
             source = ['--game', game]
         output = Path(output).resolve()
         html = html_output(output)
@@ -259,9 +325,14 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
                 args.append('-SkipBuild')
             return args
         game = required(settings.game, 'папку оригинальной игры')
+        if sys.platform == 'darwin':
+            from .resource_source import resolve_resource_root
+            resolve_resource_root(Path(game))
         args = [python, str(PROJECT/'tools/setup.py'), '--game', game, '--state', state,
                 '--host', settings.host, '--http-port', str(settings.http_port),
-                '--login-port', str(settings.login_port), '--skip-dependencies']
+                '--login-port', str(settings.login_port)]
+        if sys.platform != 'darwin':
+            args.append('--skip-dependencies')
         if Path(state).exists():
             args.append('--resume')
         if settings.reuse_native:
@@ -319,7 +390,7 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
 
 
 class Job:
-    def __init__(self, action, argv, output):
+    def __init__(self, action, argv, output, *, language='en'):
         self.action = action
         self.started = False
         self.returncode = None
@@ -329,7 +400,7 @@ class Job:
         self.progress = {}
         self.process = subprocess.Popen(argv, cwd=PROJECT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
-            env=dict(os.environ, PYTHONUNBUFFERED='1', PYTHONUTF8='1'), bufsize=1,
+            env=dict(os.environ, PYTHONUNBUFFERED='1', PYTHONUTF8='1', SOLBREAKER_LANGUAGE=language), bufsize=1,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
         self.thread = threading.Thread(target=self._read, args=(output,), daemon=True)
         self.thread.start()
@@ -462,16 +533,22 @@ class Manager:
         if action == 'server':
             if self.server is not None and self.server.running:
                 raise ValueError('Сервер уже запущен из этого окна')
-            self.server = Job(action, command(action, self.settings), self.output)
+            self.server = Job(action, command(action, self.settings), self.output, language=self.settings.gui_language)
             self._server_exit_reported = False
             self._map_preparation = None
             self._last_prepared_map = None
             self._battle_failure = ''
         elif action == 'play':
+            argv = command(action, self.settings, replay=replay)
             if self.client is not None and self.client.poll() is None:
                 raise ValueError('Этот клиент уже запущен')
             lab = Path(required(self.settings.client, 'папку клиента'))
-            if not (lab/'manifest.json').is_file() or not (lab/'client/wotblitz.exe').is_file():
+            if native_macos_client():
+                from .macos_client import is_prepared
+                ready = is_prepared(lab, connection=self.settings.local_profile_path)
+            else:
+                ready = (lab/'manifest.json').is_file() and (lab/'client/wotblitz.exe').is_file()
+            if not ready:
                 raise ValueError('Сначала подготовь отдельный игровой клиент')
             local = self.settings.local_connection
             if local and self.server_status() in ('Сервер остановлен', 'Ошибка запуска сервера'):
@@ -488,20 +565,24 @@ class Manager:
             descriptor = open_private_file(private, 'launcher-client.log', create=True, writable=True)
             self._client_log = (private/'launcher-client.log', os.lseek(descriptor, 0, os.SEEK_END))
             with os.fdopen(descriptor, 'a') as log:
-                self.client = subprocess.Popen(command(action, self.settings, replay=replay), cwd=PROJECT,
-                    env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1'), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                self.client = subprocess.Popen(argv, cwd=PROJECT,
+                    env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1', SOLBREAKER_LANGUAGE=self.settings.gui_language),
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
             self.notice = 'Клиент запускается. Журнал в private/launcher-client.log'
         else:
             if self.server is not None and self.server.running and action in ('prepare-server', 'network', 'lan', 'server-name', 'backup'):
                 raise ValueError('Сначала останови локальный сервер')
-            self.job = Job(action, command(action, job_settings, interface=interface, depot=depot,
-                                           benchmark=benchmark), self.output)
+            argv = command(action, job_settings, interface=interface, depot=depot, benchmark=benchmark)
+            if action == 'multiplayer-check':
+                (PROJECT/'runtime').mkdir(mode=0o700, exist_ok=True)
+            self.job = Job(action, argv, self.output, language=job_settings.gui_language)
             if action == 'benchmark':
                 self.benchmark_report = html_output(Path(benchmark[0]).resolve())
         self.notice = {'server': 'Сервер запускается', 'prepare-server': 'Подготовка сервера',
                        'prepare-client': 'Подготовка клиента', 'play': self.notice,
-                       'benchmark': 'Бенчмарк выполняется'}.get(action, 'Операция выполняется')
+                       'benchmark': 'Бенчмарк выполняется',
+                       'multiplayer-check': 'Выполняется проверка совместной игры на сервере…'}.get(action, 'Операция выполняется')
 
     def stop_benchmark(self):
         job = self.job
@@ -558,7 +639,8 @@ class Manager:
                                f'Сервер завершился с ошибкой {self.server.returncode}. Открой журнал')
                 self._server_exit_reported = True
         if self.job is not None and self.job.returncode is not None:
-            success = 'Отчёты HTML и JSON сохранены. Пути указаны в журнале.' if self.job.action == 'benchmark' else 'Готово'
+            success = {'benchmark': 'Отчёты HTML и JSON сохранены. Пути указаны в журнале.',
+                       'multiplayer-check': 'Проверка пройдена. Отчёт сохранён в runtime/multiplayer-check.json.'}.get(self.job.action, 'Готово')
             self.notice = (success if self.job.returncode == 0
                            else self.job.resource_error or self.job.failure_notice or
                            f'Операция завершилась с ошибкой {self.job.returncode}. Подробности в журнале')

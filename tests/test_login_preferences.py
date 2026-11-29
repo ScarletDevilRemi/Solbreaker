@@ -53,6 +53,59 @@ class LoginPreferencesTests(unittest.TestCase):
                 configure_automatic_login(root, False)
             self.assertEqual(primary.read_bytes(), device_archive())
 
+    def test_first_run_language_is_seeded_in_both_caches_and_is_idempotent(self):
+        from solbreaker.game_language import seed_game_language
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            seed_game_language(root)
+            primary = root/'DAVAProject/cache/game_options_application_data.dat'
+            backup = primary.with_suffix('.dat.bk')
+            expected = {'ManuallySelectedLocalization': 'en'}
+            self.assertEqual(Archive(primary.read_bytes()).load(), expected)
+            self.assertEqual(primary.read_bytes(), backup.read_bytes())
+            before = (primary.stat().st_mtime_ns, backup.stat().st_mtime_ns)
+            seed_game_language(root)
+            self.assertEqual((primary.stat().st_mtime_ns, backup.stat().st_mtime_ns), before)
+
+    def test_game_language_recovers_explicit_russian_without_erasing_other_preferences(self):
+        from solbreaker.game_language import seed_game_language
+        from solbreaker.dava_proving_scene import _Table
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cache = root/'DAVAProject/cache'
+            cache.mkdir(parents=True)
+            primary = cache/'game_options_application_data.dat'
+            backup = cache/'game_options_application_data.dat.bk'
+            primary.write_bytes(_Table().encode({'Other': (4, 'keep'), 'Nested': (8, {'Value': (1, b'\x01')})}))
+            saved = b'KA\x01\x00' + struct.pack('<I', 1) + string('ManuallySelectedLocalization') + string('ru')
+            backup.write_bytes(saved)
+            seed_game_language(root)
+            self.assertEqual(backup.read_bytes(), saved)
+            self.assertEqual(Archive(primary.read_bytes()).load(),
+                {'Other': 'keep', 'Nested': {'Value': 1}, 'ManuallySelectedLocalization': 'ru'})
+            # An explicitly empty legacy setting follows the device default.
+            primary.write_bytes(b'KA\x01\x00' + struct.pack('<I', 1) +
+                                string('ManuallySelectedLocalization') + string(''))
+            seed_game_language(root)
+            self.assertEqual(Archive(primary.read_bytes()).load()['ManuallySelectedLocalization'], 'ru')
+            primary.write_bytes(saved)
+            backup.unlink()
+            seed_game_language(root)
+            self.assertEqual(primary.read_bytes(), saved)
+            self.assertEqual(Archive(backup.read_bytes()).load()['ManuallySelectedLocalization'], 'ru')
+
+    def test_game_language_leaves_an_unfamiliar_archive_for_the_client(self):
+        from solbreaker.game_language import seed_game_language
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cache = root/'DAVAProject/cache'
+            cache.mkdir(parents=True)
+            primary = cache/'game_options_application_data.dat'
+            primary.write_bytes(b'unfamiliar archive')
+            seed_game_language(root)
+            self.assertEqual(primary.read_bytes(), b'unfamiliar archive')
+            self.assertFalse(primary.with_suffix('.dat.bk').exists())
+
     def test_mouse_sensitivity_restores_saved_values_into_the_native_cache(self):
         with TemporaryDirectory() as temporary:
             documents = Path(temporary)
@@ -88,13 +141,16 @@ class LoginPreferencesTests(unittest.TestCase):
             self.assertIn('--auto-login' if enabled else '--no-auto-login', args)
 
     def test_legacy_region_identity_and_input_are_preserved(self):
-        original = {'Common': {}, 'Regions': {'Local PoC': {'wgnwn': 'http://127.0.0.1:1'}}}
+        original = {'Common': {'defaultLanguage': 'ru'}, 'Regions': {'Local PoC': {
+            'defaultLanguage': 'ru', 'wgnwn': 'http://127.0.0.1:1'}}}
         network = SimpleNamespace(advertise_http='http://127.0.0.1:18080', advertise_login='127.0.0.1:20016')
         configured = regions_config(original, network)
         self.assertEqual(set(configured['Regions']), {'Local PoC'})
         self.assertEqual(original['Regions']['Local PoC']['wgnwn'], 'http://127.0.0.1:1')
         self.assertEqual(configured['Regions']['Local PoC']['wgextsVersion'], 3)
         self.assertEqual(configured['Common']['wgextsVersion'], 3)
+        self.assertEqual(configured['Common']['defaultLanguage'], 'en')
+        self.assertEqual(configured['Regions']['Local PoC']['defaultLanguage'], 'en')
 
     def test_github_uses_the_unused_community_slot(self):
         urls = {'discord': 'https://example.org/discord'}

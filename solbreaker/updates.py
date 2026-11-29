@@ -30,7 +30,7 @@ RELEASE_FILES = {'.gitignore', 'CHANGELOG.md', 'CONTRIBUTING.md', 'LICENSE',
                  'README.md', 'README.ru.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md',
                  'pyproject.toml', 'release-files.txt', 'setup.ps1', 'setup.sh',
                  'start-server.ps1', 'start-server.sh', 'launch-gui.cmd', 'launch-gui.ps1',
-                 'launch-gui.sh', 'launch-gui.vbs', 'launch-tui.cmd', 'launch-tui.sh'}
+                 'launch-gui.sh', 'launch-gui.command', 'launch-gui.vbs', 'launch-tui.cmd', 'launch-tui.sh'}
 
 
 @dataclass(frozen=True)
@@ -239,7 +239,7 @@ def unpack(archive, payload, kind, *, progress=None):
                         last = now
             if digest.hexdigest() != expected:
                 raise ValueError(f'Invalid SHA-256 for {name}')
-            if name.endswith('.sh') or name == 'tools/depotdownloader/DepotDownloader':
+            if name.endswith(('.sh', '.command')) or name == 'tools/depotdownloader/DepotDownloader':
                 target.chmod(0o755)
         if progress:
             progress('Распаковываем и проверяем файлы…', total, total)
