@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from solbreaker import bot_replay_evaluation as evaluation
 
@@ -29,10 +29,11 @@ class MatchedReplayTests(unittest.TestCase):
         targets = {i: SimpleNamespace(nation='game', model=f'v{i}', installed=True) for i in range(14)}
         slots = {'2': [dict(nation='game', vehicle=f'v{i}', survived=True, shots=3, hits=2,
                             piercings=1, damage=100+i, kills=0) for i in range(7, 14)]}
+        opening = Mock()
         with (patch.object(evaluation, 'catalog', return_value=targets),
               patch.object(evaluation, 'evaluation_map', return_value=nullcontext('resources')) as map_setup,
               patch.object(evaluation, 'run_match', return_value=dict(slots=slots, winner=2, policy={})) as run):
-            row = evaluation._pair('resources', 'weights', ('private-hash', 'test', reference), 9)
+            row = evaluation._pair('resources', 'weights', ('private-hash', 'test', reference), 9, opening)
         self.assertEqual(map_setup.call_args.args[2], [('game', f'v{i}') for i in range(7)])
         self.assertEqual(map_setup.call_args.kwargs['opponents'], [('game', f'v{i}') for i in range(7, 14)])
         stock, learned = run.call_args_list
@@ -40,6 +41,12 @@ class MatchedReplayTests(unittest.TestCase):
         self.assertEqual(learned.args[5], 2)
         self.assertEqual(learned.kwargs['learned_slot'], 3)
         self.assertNotIn('learned_slot', stock.kwargs)
+        director = SimpleNamespace(movement=SimpleNamespace(entities=frozenset([42])))
+        learned.kwargs['configure'](director, 2)
+        opening.attach.assert_called_once_with(director, 2, entities=frozenset([42]))
+        director.movement.entities = None
+        with self.assertRaisesRegex(ValueError, 'one recorder seat'):
+            learned.kwargs['configure'](director, 2)
         self.assertEqual(row['learned']['damage'], 110)
         summary = evaluation.aggregate([row, dict(row, partition='train')])
         self.assertEqual(summary['test']['fresh_simulations'], 2)

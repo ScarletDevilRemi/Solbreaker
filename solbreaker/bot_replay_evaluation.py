@@ -49,7 +49,7 @@ def _slot_stats(result, team, slot, vehicle):
                 kills=row['kills'])
 
 
-def _pair(game, model, case, seed):
+def _pair(game, model, case, seed, opening=None):
     group, partition, reference = case
     tanks = catalog(game)
     teams = []
@@ -66,13 +66,19 @@ def _pair(game, model, case, seed):
     # Both fresh rooms use identical map/seed/side/slot/vehicle models. Only
     # the nominated slot can load the fitted movement policy in the second run.
     game_seed = int.from_bytes(sha256(f'{seed}/{group}'.encode()).digest()[:4], 'big')
+    def configure_opening(director, side):
+        entities = director.movement.entities
+        if entities is None or len(entities) != 1:
+            raise ValueError('The matched opening requires exactly one recorder seat')
+        opening.attach(director, side, entities=entities)
+
     with evaluation_map(game, reference['map'], teams[0], opponents=teams[1], exact_models=True) as resources:
         baseline = run_match(game, resources, game_seed, 7, per_slot=True, validate_mirror=False)
         learned = run_match(game, resources, game_seed, 7, model, team, learned_slot=slot,
-                            per_slot=True, validate_mirror=False)
+                            per_slot=True, validate_mirror=False, configure=configure_opening if opening else None)
     return dict(partition=partition, human=reference['owner_stats'],
                 stock=_slot_stats(baseline, team, slot, selected), learned=_slot_stats(learned, team, slot, selected),
-                policy=learned['policy'])
+                policy=learned['policy'], opening=learned.get('opening_policy', {}))
 
 
 def aggregate(rows):
@@ -83,15 +89,18 @@ def aggregate(rows):
             continue
         totals = {arm: {key: sum(row[arm][key] for row in included) for key in COUNTERS}
                   for arm in ('human', 'stock', 'learned')}
-        policy = Counter()
+        policy, openings = Counter(), Counter()
         for row in included:
             policy.update(row['policy'])
+            openings.update(row.get('opening', {}))
         totals.update(matches=len(included), fresh_simulations=2 * len(included), policy=dict(policy))
+        if openings:
+            totals['opening_activity'] = dict(openings)
         summary[label] = totals
     return summary
 
 
-def evaluate(game, model, paths, split, *, partition='test', seed=271828, jobs=1, progress=None):
+def evaluate(game, model, paths, split, *, partition='test', seed=271828, jobs=1, progress=None, opening=None):
     if partition not in ('train', 'test', 'tune', 'development', 'all') or jobs < 1:
         raise ValueError('Invalid partition or job count')
     cases = [case for case in _prepare(paths, split)
@@ -107,16 +116,16 @@ def evaluate(game, model, paths, split, *, partition='test', seed=271828, jobs=1
 
     if jobs == 1:
         for case in cases:
-            record(_pair(game, model, case, seed))
+            record(_pair(game, model, case, seed, opening))
     else:
         with ProcessPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
-            futures = [pool.submit(_pair, game, model, case, seed) for case in cases]
+            futures = [pool.submit(_pair, game, model, case, seed, opening) for case in cases]
             for future in as_completed(futures):
                 record(future.result())
     return dict(schema=1, seed=seed, partition=partition, room_minutes=7, summary=aggregate(done),
                 scope='Historical player scorecards and fresh normal-difficulty 7v7 Encounter simulations. '
                       'Same map, sides and vehicle models. Stock configurations, standard map spawns and AI opponents. '
-                      'Only the recorder slot changes movement controller between simulations. Stock bots use default armor states '
+                      'Only the recorder slot changes controller between simulations. Stock bots use default armor states '
                       'and do not operate player-triggered armor equipment.')
 
 
@@ -145,6 +154,7 @@ def main(argv=None):
     parser.add_argument('--inputs', required=True, type=Path, help='Private JSON array of explicit replays')
     parser.add_argument('--report', required=True, type=Path, help='Training report with frozen match split')
     parser.add_argument('--model', required=True, type=Path, help='Frozen fitted movement model')
+    parser.add_argument('--opening-policy', type=Path, help='also apply a frozen opening to the same recorder seat')
     parser.add_argument('--game', required=True, type=Path, help='Pinned game resources')
     parser.add_argument('--output', required=True, type=Path, help='Aggregate private JSON result')
     parser.add_argument('--partition', choices=('test', 'tune', 'train', 'development', 'all'), default='test')
@@ -156,11 +166,21 @@ def main(argv=None):
     except (ValueError, KeyError) as exc:
         parser.error(str(exc))
     game = resolve_resource_root(args.game)
-    if args.output.resolve() in {Path(p).resolve() for p in [args.inputs, args.report, args.model, *paths]}:
+    if args.output.resolve() in {Path(p).resolve() for p in [args.inputs, args.report, args.model, args.opening_policy, *paths] if p}:
         parser.error('Output must be separate from inputs')
+    opening = None
+    if args.opening_policy:
+        from .bot_opening import OpeningPolicy
+        with args.opening_policy.open('rb') as f:
+            data = f.read(4097)
+        opening = OpeningPolicy.from_bytes(data)
+        opening_digest = sha256(data).hexdigest()
     result = evaluate(game, model, paths, split, partition=args.partition, seed=args.seed, jobs=args.jobs,
+                      opening=opening,
                       progress=lambda current, total: print(f'Completed {current}/{total} matched pairs.', flush=True))
     result['model_sha256'] = digest
+    if opening:
+        result['opening_sha256'] = opening_digest
     args.output.parent.mkdir(parents=True, exist_ok=True)
     tmp = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=args.output.parent, delete=False)
     try:

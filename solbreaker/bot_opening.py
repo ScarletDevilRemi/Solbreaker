@@ -41,7 +41,10 @@ class OpeningPolicy:
     @classmethod
     def load(cls, path):
         with Path(path).open('rb') as stream:
-            raw = stream.read(4097)
+            return cls.from_bytes(stream.read(4097))
+
+    @classmethod
+    def from_bytes(cls, raw):
         if len(raw) > 4096:
             raise ValueError('Opening policy exceeds its size limit')
         try:

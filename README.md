@@ -195,6 +195,7 @@ It compares five controllers in paired development games. Pass the resulting
 serving or evaluating. For a comparison with historical player scores, run
 `.venv/bin/python -m solbreaker.bot_replay_evaluation --help`. This compares
 the recorder’s seat on the same map and vehicle lineups with fresh AI matches.
+Its `--opening-policy` option applies a trained opening to that seat only.
 
 `bot-train-opening` fits the first patrol destination against full headless
 match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
