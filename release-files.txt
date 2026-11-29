@@ -375,6 +375,7 @@ solbreaker/bot_stream_battles.py
 solbreaker/bot_stream_reference.py
 solbreaker/bot_target_policy.py
 solbreaker/bot_team_focus.py
+solbreaker/bot_win_seeking.py
 solbreaker/bot_team_openings.py
 solbreaker/bot_traffic.py
 solbreaker/bot_training_cli.py
@@ -605,6 +606,7 @@ tests/test_bot_stream_battles.py
 tests/test_bot_stream_reference.py
 tests/test_bot_target_policy.py
 tests/test_bot_team_focus.py
+tests/test_bot_win_seeking.py
 tests/test_bot_team_openings.py
 tests/test_bot_training_cli.py
 tests/test_bot_training_output.py

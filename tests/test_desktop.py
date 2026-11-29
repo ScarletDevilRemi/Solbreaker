@@ -8,6 +8,21 @@ import unittest
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Install the GUI extra to exercise Qt')
 class DesktopTests(unittest.TestCase):
+    def test_bot_strategy_round_trips_and_reaches_the_server(self):
+        from solbreaker.management import Settings, command
+        box = self.window.fields['bot_match_strategy']
+        self.assertEqual(box.currentData(), '')
+        box.setCurrentIndex(box.findData('win-seeking-pilot'))
+        settings = self.window.collect_settings()
+        settings.save(self.config)
+        restored = Settings.load(self.config)
+        self.assertEqual(restored.bot_match_strategy, 'win-seeking-pilot')
+        for windows, flag in ((False, '--bot-match-strategy'), (True, '-BotMatchStrategy')):
+            args = command('server', restored, windows=windows)
+            self.assertEqual(args[args.index(flag)+1], 'win-seeking-pilot')
+        box.setCurrentIndex(box.findData(''))
+        self.assertNotIn('--bot-match-strategy', command('server', self.window.collect_settings(), windows=False))
+
     def test_model_picker_supplies_optional_server_argument_and_can_be_cleared(self):
         from solbreaker.management import command
         field = self.window.fields['movement_policy']

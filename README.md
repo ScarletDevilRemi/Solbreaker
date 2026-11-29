@@ -216,7 +216,9 @@ countdown observation. Opponents keep their module-derived HP. The default
 uses module-derived HP for both teams.
 
 `bot-train-opening` fits the first patrol destination against full headless
-match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
+match outcomes. It prefers the most outright wins, then the most draws when
+the win counts tie. Use `--training-objective elo-score` to select by chess
+points. It takes `--game`, `--output-dir` and `--workers`. Supply its
 `opening-policy.json` to `serve` or `bot-evaluate` with `--opening-policy`.
 In **My server**, the **Bot opening model** field can be used alone or together
 with **Bot movement model**.
@@ -327,6 +329,23 @@ elimination score and clock to decide when to send teammates to the base.
 `objective-pilot` also checks which spawn positions can reach the circle
 through the ordinary map planner. Up to two volunteers can use a finer
 game route when the planner cannot connect their spawn to the capture area.
+
+In **My server**, choose **Win-seeking** under **Bot strategy** to use
+`win-seeking-pilot`. It presses the Encounter circle with up to three assigned
+teammates if 90 seconds have elapsed and neither eliminations nor friendly
+flag progress have advanced for 45 seconds. An opposing flag counter of 20
+or the halfway point on the clock also triggers a push.
+They keep approaching during visible contact and hold an
+uncontested circle. If the remaining time rules out a flag win, they resume
+ordinary engagements. A severely outnumbered team can still deny a possible
+enemy capture. The strategy uses the public match clock, scoreboard and flag
+counter together with friendly positions.
+
+To measure the tradeoff in matched games, run
+`.venv/bin/python -m solbreaker.bot_elo_series compare BASELINE/series.json CHALLENGER/series.json --output changes.json`.
+The output counts all nine win/draw/loss transitions and checks the opponent,
+map, roster, equipment and starting positions. Elo continues to count a draw
+as half a point.
 
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares

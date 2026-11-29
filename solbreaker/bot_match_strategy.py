@@ -39,12 +39,14 @@ class MatchStrategy:
     CORRIDOR = 'capture-corridor'
     CORRIDOR_PILOT = 'corridor-pilot'
     OBJECTIVE_PILOT = 'objective-pilot'
-    CORRIDOR_VARIANTS = (CORRIDOR, CORRIDOR_PILOT, OBJECTIVE_PILOT)
+    WIN_SEEKING = 'win-seeking-pilot'
+    ACCESS_VARIANTS = (OBJECTIVE_PILOT, WIN_SEEKING)
+    CORRIDOR_VARIANTS = (CORRIDOR, CORRIDOR_PILOT, *ACCESS_VARIANTS)
     SUPPORT_FOCUS = 'capture-support-focus'
     SUPPORT_PILOT = 'capture-support-pilot'
     COMBAT_PILOT = 'combat-pilot'
     SCOREBOARD_PILOT = 'scoreboard-pilot'
-    PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT, CORRIDOR_PILOT, OBJECTIVE_PILOT)
+    PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT, CORRIDOR_PILOT, *ACCESS_VARIANTS)
     FOCUS_VARIANTS = (FOCUS, SUPPORT_FOCUS, *PILOT_VARIANTS)
     VARIANTS = (VARIANT, PRESSURE, ROUTE, CORRIDOR, *FOCUS_VARIANTS)
     # Lateral and depth offsets in units of the capture radius, ordered from
@@ -68,7 +70,9 @@ class MatchStrategy:
         self.corridors = None
         # Mixed teams keep distinct assignment boards for reachable ordinary
         # cappers and fine-route volunteers, whose lane numbers range to six.
-        self.volunteer_boards = {team: _Side() for team, name in sides.items() if name == self.OBJECTIVE_PILOT}
+        self.volunteer_boards = {team: _Side() for team, name in sides.items() if name in self.ACCESS_VARIANTS}
+        from .bot_win_seeking import WinSeeking
+        self.win_seeking = {team: WinSeeking() for team, name in sides.items() if name == self.WIN_SEEKING}
         self.unreachable_at_spawn = set()
         if any(name in self.CORRIDOR_VARIANTS for name in sides.values()):
             from .bot_capture_corridor import CaptureCorridors
@@ -114,7 +118,8 @@ class MatchStrategy:
         board.rested_until = {e:at for e,at in board.rested_until.items() if e in friends and at > now}
         progress, contested = capture.view()
         remaining = arena.battle_seconds - (now - arena.started)
-        capacity = 3 if contested or any(progress) or remaining <= 180. else 2
+        pressing = team in self.win_seeking and self.win_seeking[team].mode == 'press'
+        capacity = 3 if pressing or contested or any(progress) or remaining <= 180. else 2
         capacity = min(capacity,len(friends))
         for eid, role in old.items():
             if eid not in friends:
@@ -261,14 +266,31 @@ class MatchStrategy:
             self._recovery_item(bot,now)
             apply_combat_supplies(self.director,bot,ai,now,self.stats[bot.team])
         variant = self.variants[bot.team]
+        pressing = False
+        if variant == self.WIN_SEEKING:
+            mode = self.win_seeking[bot.team].review(arena, bot.team, now, self.stats[bot.team])
+            if mode in ('finish', 'deny'):
+                capture = arena.base_capture
+                progress, contested = capture.view()
+                enemy = progress[2-bot.team]
+                remaining = arena.battle_seconds - (now - arena.started)
+                if (mode == 'deny' and enemy > 0 and not contested
+                        and enemy + 1. + remaining * capture.point.max_points_per_second >= capture.TARGET):
+                    self.stats[bot.team]['win_seeking_denial_orders'] += 1
+                    return Order('defend', capture.point.position, .5*capture.point.radius)
+                # Visible engagements and public defence remain available when
+                # no possible rate of flag scoring can produce a win in time.
+                return stock if stock is None or stock.kind != 'capture' else None
+            pressing = mode == 'press'
         if variant in self.CORRIDOR_VARIANTS:
             if bot.entity_id in self.corridors.volunteers:
                 return self._pressure_order(bot, now, stock, seen)
-            if variant != self.OBJECTIVE_PILOT or bot.entity_id in self.unreachable_at_spawn:
+            if variant not in self.ACCESS_VARIANTS or bot.entity_id in self.unreachable_at_spawn:
                 return stock
         if variant == self.COMBAT_PILOT:
             return stock
-        if variant in (self.SCOREBOARD_PILOT, self.OBJECTIVE_PILOT) and not self._scoreboard_objective(bot.team, board, now):
+        if (not pressing and variant in (self.SCOREBOARD_PILOT, *self.ACCESS_VARIANTS)
+                and not self._scoreboard_objective(bot.team, board, now)):
             return stock
         if self.variants[bot.team] == self.ROUTE:
             desired = self._pressure_order(bot,now,stock,seen)
@@ -287,9 +309,16 @@ class MatchStrategy:
         scores, contested = capture.view()
         friendly, opponent = scores[bot.team-1], scores[2-bot.team]
         near = _distance(bot.pose.position,point.position) <= 2.5*point.radius
+        if pressing:
+            if inside and contested and seen:
+                return stock
+            if inside:
+                self.stats[bot.team]['win_seeking_hold_orders'] += 1
+                return Order('capture', tuple(bot.pose.position), 2.)
+            self.stats[bot.team]['win_seeking_approach_orders'] += 1
         # Visible contacts outside the circle normally retain ordinary combat.
         # Protect positive uncontested progress or interrupt an imminent capture.
-        if seen and not (inside and friendly and not contested or not inside and near and opponent >= 65):
+        if seen and not pressing and not (inside and friendly and not contested or not inside and near and opponent >= 65):
             return stock
         home = self.director.orders.home_centers[bot.team]
         facing = math.atan2(home[0]-point.position[0],home[2]-point.position[2])

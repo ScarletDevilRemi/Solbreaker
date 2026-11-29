@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Distribution = 'Ubuntu', [string]$State, [switch]$Owned, [switch]$UseWsl, [switch]$Sandbox, [switch]$Version, [string]$ResourceClient, [string]$MovementPolicy, [string]$OpeningPolicy, [string]$PositionPolicy)
+param([string]$Distribution = 'Ubuntu', [string]$State, [switch]$Owned, [switch]$UseWsl, [switch]$Sandbox, [switch]$Version, [string]$ResourceClient, [string]$MovementPolicy, [string]$OpeningPolicy, [string]$PositionPolicy, [string]$BotMatchStrategy)
 $ErrorActionPreference = 'Stop'
 if (-not $State) { $State = Join-Path $PSScriptRoot 'data' }
 if (-not $UseWsl) {
@@ -29,6 +29,7 @@ if (-not $UseWsl) {
     if ($MovementPolicy) { $arguments += @('--movement-policy', $MovementPolicy) }
     if ($OpeningPolicy) { $arguments += @('--opening-policy', $OpeningPolicy) }
     if ($PositionPolicy) { $arguments += @('--position-policy', $PositionPolicy) }
+    if ($BotMatchStrategy) { $arguments += @('--bot-match-strategy', $BotMatchStrategy) }
     & $python @arguments
     exit $LASTEXITCODE
 }
@@ -48,6 +49,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the WSL server address.' }
 & wsl.exe --distribution $Distribution --exec "$linuxProject/.venv/bin/python" "$linuxProject/tools/refresh_wsl_network.py" --state $linuxState --host ($hostAddress.Trim())
 if ($LASTEXITCODE -ne 0) { throw 'Could not update the WSL connection profile.' }
 $arguments = @('bash', "$linuxProject/start-server.sh", '--state', $linuxState, '--log-file', "$linuxState/server.log")
+if ($BotMatchStrategy) { $arguments += @('--bot-match-strategy', $BotMatchStrategy) }
 foreach ($policy in @{ '--movement-policy'=$MovementPolicy; '--opening-policy'=$OpeningPolicy; '--position-policy'=$PositionPolicy }.GetEnumerator()) {
     if (-not $policy.Value) { continue }
     $policyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($policy.Value)

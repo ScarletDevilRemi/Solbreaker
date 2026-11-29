@@ -95,6 +95,24 @@ def match(side, winner):
 
 
 class OpeningBanditTests(unittest.TestCase):
+    def test_an_extra_win_beats_four_draws_only_under_the_win_objective(self):
+        def games(outcomes):
+            rows = []
+            for i, outcome in enumerate(outcomes):
+                side = i % 2 + 1
+                winner = 0 if outcome == 'D' else side if outcome == 'W' else 3-side
+                row = match(side, winner)
+                row['seed'] = i // 2
+                rows.append(row)
+            return rows
+        groups = {arm:games('WWDDDD') for arm in ARMS}
+        groups['circle'] = games('WWWLLL')
+        self.assertEqual(fit_scores(groups, 7)[0].arm, 'circle')
+        self.assertEqual(fit_scores(groups, 7, objective='elo-score')[0].arm, 'stock')
+        groups = {arm:games('LLLLLL') for arm in ARMS}
+        groups['teammate_lane'] = games('DDDDDD')
+        self.assertEqual(fit_scores(groups, 7)[0].arm, 'teammate_lane')
+
     def test_rewards_choose_highest_mean_and_keep_stock_on_exact_tie(self):
         groups = {arm:[match(1,1),match(2,1)] for arm in ARMS}
         groups['teammate_lane'][0]['teams']['1']['damage'] = 1000000

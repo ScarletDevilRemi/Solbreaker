@@ -278,7 +278,8 @@ def fit_opening(args):
     weights = args.output_dir / 'opening-policy.json'
     metrics_file = args.output_dir / 'opening-training.json'
     _check_outputs([weights, metrics_file], [])
-    opening, report = train_opening(resolve_resource_root(args.game), workers=args.workers)
+    opening, report = train_opening(resolve_resource_root(args.game), workers=args.workers,
+                                   objective=args.training_objective)
     opening.save(weights)
     atomic_write(metrics_file, _encode(report))
     return dict(policy=str(weights), report=str(metrics_file))

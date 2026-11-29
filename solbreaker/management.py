@@ -136,6 +136,7 @@ class Settings:
     movement_policy: str = ''
     opening_policy: str = ''
     position_policy: str = ''
+    bot_match_strategy: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -158,6 +159,10 @@ class Settings:
             elif name == 'map_lighting':
                 if value not in PRESETS:
                     raise ValueError('Выбери освещение карт')
+            elif name == 'bot_match_strategy':
+                from .bot_match_strategy import MatchStrategy
+                if value != '' and value not in MatchStrategy.VARIANTS:
+                    raise ValueError('Выбери стратегию ботов')
             elif name == 'server_name':
                 from .server_identity import validate_name
                 validate_name(value)
@@ -245,6 +250,8 @@ def macos_client_status(game, client, connection):
 
 def _bot_model_args(settings, *, powershell=False):
     args = []
+    if settings.bot_match_strategy:
+        args += ['-BotMatchStrategy' if powershell else '--bot-match-strategy', settings.bot_match_strategy]
     for path, flag, parameter in ((settings.movement_policy, '--movement-policy', '-MovementPolicy'),
                                   (settings.opening_policy, '--opening-policy', '-OpeningPolicy'),
                                   (settings.position_policy, '--position-policy', '-PositionPolicy')):

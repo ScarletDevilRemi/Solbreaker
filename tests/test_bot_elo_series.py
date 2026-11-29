@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from solbreaker.bot_elo_series import _checkpoint, _run_lock, ladder, main, plan_openings
+from solbreaker.bot_elo_series import _checkpoint, _run_lock, compare_outcomes, ladder, main, plan_openings
 from solbreaker.bot_opening import OpeningPolicy
 
 
@@ -43,6 +43,26 @@ class SeriesTests(unittest.TestCase):
         original = ladder([report])
         report['matches'][0]['native']['teams'] = {'1': {'damage': 1000000}, '2': {'damage': 0}}
         self.assertEqual(ladder([report]), original)
+
+    def test_paired_draw_transitions_require_the_same_opponent_and_start(self):
+        first = self.series()
+        second = deepcopy(first)
+        for match in first['matches']:
+            match.update(winner=0, candidate_score=.5)
+            match['native']['winner'] = 0
+        report = compare_outcomes(first, second)
+        self.assertEqual(report['transitions']['draw'], dict(win=2, draw=0, loss=2))
+        self.assertEqual(report['baseline']['chess_points'], report['challenger']['chess_points'])
+        self.assertEqual(report['challenger']['win_rate'], .5)
+        for field in ('engine', 'runner'):
+            with self.subTest(field=field):
+                second['protocol'][field] = 'different simulation'
+                with self.assertRaisesRegex(ValueError, 'same opponent'):
+                    compare_outcomes(first, second)
+                del second['protocol'][field]
+        second['protocol']['checkpoints'][1]['version'] = 2
+        with self.assertRaisesRegex(ValueError, 'same opponent'):
+            compare_outcomes(first, second)
 
     def test_cached_games_require_the_frozen_worker_revision_and_matched_kits(self):
         report = self.series()

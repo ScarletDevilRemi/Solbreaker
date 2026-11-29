@@ -57,8 +57,10 @@ def _checkpoint(name, path, strategy, *, opening_bytes=None):
         sources.append('bot_objective_route.py')
     if strategy in MatchStrategy.CORRIDOR_VARIANTS:
         sources.extend(('bot_capture_corridor.py', 'bot_ai.py', 'arena.py'))
-    if strategy == MatchStrategy.OBJECTIVE_PILOT:
+    if strategy in MatchStrategy.ACCESS_VARIANTS:
         sources.append('bot_objective_access.py')
+    if strategy == MatchStrategy.WIN_SEEKING:
+        sources.extend(('bot_win_seeking.py', 'base_capture.py'))
     checkpoint = dict(name=name, position=_digest(path.read_bytes()) if path else None, strategy=strategy)
     if opening_bytes is not None:
         from .bot_opening import OpeningPolicy
@@ -197,6 +199,31 @@ def ladder(reports):
     return rate_ladder(games, anchor='stock', anchor_rating=100.)
 
 
+def compare_outcomes(baseline, challenger):
+    """Count paired W/D/L transitions for different checkpoints facing the same opponent."""
+    reference = _validate_series(baseline)
+    changed = _validate_series(challenger)
+    a, b = baseline['protocol'], challenger['protocol']
+    if a['checkpoints'][1] != b['checkpoints'][1] or any(
+            a.get(k) != b.get(k) for k in ('cases', 'geometry', 'minutes', 'mode', 'team_size', 'engine', 'runner')):
+        raise ValueError('Paired results require the same opponent, rules, geometry and openings')
+    labels = {1.: 'win', .5: 'draw', 0.: 'loss'}
+    transitions = {old: dict.fromkeys(labels.values(), 0) for old in labels.values()}
+    for before, after in zip(reference, changed, strict=True):
+        if before['entry_sha256'] != after['entry_sha256']:
+            raise ValueError('Paired games must use identical starting vehicles, equipment and spawns')
+        transitions[labels[before['candidate_score']]][labels[after['candidate_score']]] += 1
+    def totals(matches, name):
+        scores = [g['candidate_score'] for g in matches]
+        return dict(checkpoint=name, games=len(scores), wins=scores.count(1.), draws=scores.count(.5),
+                    losses=scores.count(0.), win_rate=scores.count(1.) / len(scores),
+                    draw_rate=scores.count(.5) / len(scores), chess_points=sum(scores))
+    return dict(baseline=totals(reference, a['checkpoints'][0]['name']),
+                challenger=totals(changed, b['checkpoints'][0]['name']),
+                opponent=a['checkpoints'][1]['name'], openings=a['blocks'],
+                transitions=transitions)
+
+
 def play(args):
     from .map_catalog import load_map_spec
     from .bot_elo_matches import __file__ as runner_path
@@ -283,6 +310,10 @@ def main(argv=None):
     fit = commands.add_parser('rate', help='Fit connected checkpoint series against stock at 100')
     fit.add_argument('series', nargs='+', type=Path)
     fit.add_argument('--output', required=True, type=Path)
+    compare = commands.add_parser('compare', help='Count paired win/draw/loss changes against a shared opponent')
+    compare.add_argument('baseline', type=Path)
+    compare.add_argument('challenger', type=Path)
+    compare.add_argument('--output', required=True, type=Path)
     args=p.parse_args(argv)
     for env in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','VECLIB_MAXIMUM_THREADS','MKL_NUM_THREADS'):
         os.environ[env]='1'
@@ -290,7 +321,10 @@ def main(argv=None):
     if args.command=='play':
         play(args)
     else:
-        report=ladder([json.loads(path.read_bytes()) for path in args.series])
+        if args.command == 'compare':
+            report = compare_outcomes(json.loads(args.baseline.read_bytes()), json.loads(args.challenger.read_bytes()))
+        else:
+            report = ladder([json.loads(path.read_bytes()) for path in args.series])
         args.output.parent.mkdir(parents=True, exist_ok=True)
         _save(args.output, report)
 

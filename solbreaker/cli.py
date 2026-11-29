@@ -49,6 +49,8 @@ def main(argv=None):
     opening = commands.add_parser('bot-train-opening', help='Compare opening patrol choices in paired headless games')
     opening.add_argument('--game', required=True, type=Path)
     opening.add_argument('--workers', type=int, default=1)
+    opening.add_argument('--training-objective', choices=('win-rate', 'elo-score'), default='win-rate',
+                         help='prefer outright wins or maximize the chess score with half a point for draws')
     opening.add_argument('--output-dir', required=True, type=Path)
     evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches with side-swapped bot policies')
     evaluate.add_argument('--game', required=True, type=Path, help='installed game resources or Mac app')
