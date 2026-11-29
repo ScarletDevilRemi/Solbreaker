@@ -31,8 +31,9 @@ def _errors(sample, policy):
 
 
 def compare(game, model, records, split):
-    groups = {g: p for p in ('train', 'tune', 'test') for g in split[p]}
-    if len(groups) != sum(len(split[p]) for p in ('train', 'tune', 'test')):
+    partitions = ('train', 'tune', 'test', 'independent') if 'independent' in split else ('train', 'tune', 'test')
+    groups = {g: p for p in partitions for g in split[p]}
+    if len(groups) != sum(len(split[p]) for p in partitions):
         raise ValueError('Duplicate replay group in the training split')
     rows = []
     seen = set()
@@ -47,6 +48,8 @@ def compare(game, model, records, split):
             spec = load_map_spec(game, key)
             maps[key] = spec, MapTerrain(game, spec)
         spec, terrain = maps[key]
+        if 'map_id' in record and record['map_id'] != spec.map_id:
+            raise ValueError('Recorded map identity differs from the selected installed geometry')
         board = PublicMap.from_spec(spec, record['team'])
         errors = [_errors(sample, model) for sample in recorded_destinations(record, board, terrain, include_stops=True)]
         columns = None
@@ -56,7 +59,7 @@ def compare(game, model, records, split):
     if seen != set(groups):
         raise ValueError('Missing a recorder trajectory from the frozen split')
     summary = {}
-    for partition in ('train', 'tune', 'test', 'all'):
+    for partition in (*partitions, 'all'):
         subset = [r for r in rows if partition == 'all' or r['partition'] == partition]
         valid = [r for r in subset if r['windows']]
         if valid:

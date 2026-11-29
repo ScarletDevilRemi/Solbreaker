@@ -3,7 +3,7 @@ from dataclasses import replace
 import math
 import struct
 
-from .bot_demonstrations import FRESH_SECONDS, POSITION_STRUCT, _Match, _blob, _check, iter_records
+from .bot_demonstrations import FRESH_SECONDS, POSITION_STRUCT, VERSION, _Match, _blob, _check, iter_records
 from .dava_scene import active_nodes, scene
 from .map_catalog import _LOCAL_SPAWN_ADJUSTMENTS
 
@@ -27,13 +27,13 @@ def _spawn_health(body):
     return struct.unpack_from('<h', props, 9)[0], struct.unpack_from('<h', tail, len(tail)-18)[0]
 
 
-def countdown_observations(meta, data, public, reference, *, public_max_hp=None):
+def countdown_observations(meta, data, public, reference, *, public_max_hp=None, version=VERSION):
     """Resolve countdown poses and, when requested, corroborated full friendly starting HP."""
-    match = _Match(meta)
+    match = _Match(meta, version=version)
     observations = {}
     full_health = {}
     friendly = reference['owner_slot'][0]
-    for kind, now, body in iter_records(data):
+    for kind, now, body in iter_records(data, version=version):
         match.record(kind, now, body)
         if match.start is not None:
             break

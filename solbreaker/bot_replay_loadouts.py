@@ -3,17 +3,17 @@ from dataclasses import replace
 import struct
 
 from .armor import battle_geometry_issue, load_battle_vehicle
-from .bot_demonstrations import _Match, _check, _period, _vehicle_info, iter_records
+from .bot_demonstrations import VERSION, _Match, _check, _period, _vehicle_info, iter_records
 from .progression import descriptor_configuration
 from .tech_tree import lookup_vehicle
 
 
-def recorded_equipment(meta, data, public, reference):
+def recorded_equipment(meta, data, public, reference, *, version=VERSION):
     """Return anonymous, slot-ordered evidence. Ignore shell changes after the countdown."""
-    identity = _Match(meta)
+    identity = _Match(meta, version=version)
     descriptors, rack, selected = {}, {}, None
     periods = []
-    for kind, at, body in iter_records(data):
+    for kind, at, body in iter_records(data, version=version):
         if kind in (0, 1):
             identity.record(kind, at, body)
         elif kind == 5:

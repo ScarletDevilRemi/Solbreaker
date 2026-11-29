@@ -1,6 +1,7 @@
 """Extract anonymous owner movement and causal ally observations from saved Blitz matches.
 
-The supported capture is the 11.22.0_apple Encounter stream. The recorder's
+The default capture is the 11.22.0_apple Encounter stream. The independent
+stream evaluator also selects the packaged 11.22.0 format explicitly. The recorder's
 Avatar, metadata and separately created Vehicle must agree. Only in-period,
 live, contiguous movement can become a demonstration. All combat effects
 reported here are game observations and never imply a particular intended aim.
@@ -24,6 +25,7 @@ from .replay_inspector import (
 )
 
 VERSION = '11.22.0_apple'
+PACKAGED_VERSION = '11.22.0'
 GAP_SECONDS = 0.5
 MAX_METRES_PER_SECOND = 35
 FRESH_SECONDS = 1.0
@@ -119,9 +121,9 @@ def _append_pose(segments, context, nearby, now, x, z, restart):
 
 
 class _Match:
-    def __init__(self, meta):
-        _check(meta.get('version') == VERSION and meta.get('arenaBonusType') == 1,
-               'Expected an 11.22.0_apple Encounter recording')
+    def __init__(self, meta, *, version=VERSION):
+        _check(version in (VERSION, PACKAGED_VERSION) and meta.get('version') == version
+               and meta.get('arenaBonusType') == 1, f'Expected an {version} Encounter recording')
         _check(isinstance(meta.get('mapName'), str) and re.fullmatch('[a-z][a-z0-9_]{0,63}', meta['mapName']),
                'Missing stock map key')
         _check(isinstance(meta.get('playerName'), str) and meta['playerName'], 'Missing recorder in metadata')
@@ -267,13 +269,14 @@ class _Match:
                 }}
 
 
-def iter_records(data):
+def iter_records(data, *, version=VERSION):
     """Yield validated pinned replay envelopes in capture order."""
     stream = io.BytesIO(data)
     header = stream.read(12)
     _check(len(header) == 12 and struct.unpack_from('<I', header)[0] == MAGIC, 'Invalid replay stream header')
     _read_u8_blob(stream)
-    _check(_read_u8_blob(stream) == VERSION.encode() and len(stream.read(1)) == 1, 'Unsupported replay stream version')
+    _check(version in (VERSION, PACKAGED_VERSION) and _read_u8_blob(stream) == version.encode()
+           and len(stream.read(1)) == 1, 'Unsupported replay stream version')
     previous = 0.
     while raw := stream.read(HEADER_STRUCT.size):
         _check(len(raw) == HEADER_STRUCT.size, 'Truncated record header')
@@ -286,9 +289,9 @@ def iter_records(data):
         yield kind, now, payload
 
 
-def _parse(meta, data):
-    match = _Match(meta)
-    for kind, now, payload in iter_records(data):
+def _parse(meta, data, *, version=VERSION):
+    match = _Match(meta, version=version)
+    for kind, now, payload in iter_records(data, version=version):
         match.record(kind, now, payload)
     return match.arena, match.result(hashlib.sha256(data).hexdigest())
 

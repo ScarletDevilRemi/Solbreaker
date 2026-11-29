@@ -297,6 +297,22 @@ view of a game already present in either manifest. Output uses the
 If a model was initialized with another dataset, checking that dataset for
 overlap requires its own records.
 
+For an independent Encounter recording with no final scorecard, use the
+stream comparison. It accepts 11.22.0 packaged replays and 11.22.0_apple
+recordings with a complete battle clock, a verified recorder and both
+seven-vehicle teams. The output compares twelve-second movement forecasts
+with the recorder's route. It also reports corroborated shots, visible HP
+losses attributed to the recorder and any verified terminal result.
+The final scorecard can include damage outside the recorder's visibility.
+For a packaged recording, the reader compares the full vehicle descriptor
+from the roster with every creation of that vehicle. It accepts the known
+five-byte zero extension and checks the resulting configuration against the
+installed modules. Each recorder's starting ammunition has its own check.
+
+```sh
+.venv/bin/python -m solbreaker.bot_stream_reference --game "$game" --inputs replays.json --report "$models/training-report.json" --independent-inputs new-replays.json --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --output "$seat/independent-routes.json"
+```
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.

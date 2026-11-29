@@ -157,6 +157,8 @@ def matched_resources(game, reference, loadouts='stock', spawns='standard', star
                 definition, rack, info = resolve_slot(game, stock, raw,
                                                       rack=evidence['rack'] if owner else None,
                                                       selected=evidence['selected'] if owner else None)
+                if 'descriptor_evidence' in evidence:
+                    info['descriptor_evidence'] = evidence['descriptor_evidence'][side][slot]
                 definitions[slot] = definition
                 details.append(dict(team=side, slot=slot, recorder=owner, **info))
                 if rack is not None:
@@ -369,7 +371,7 @@ def _position_input(path, provenance_path, split_report, split, *, expected_repo
             or manifest['input_sha256'].get('split_report') != report_digest
             or (expected_report_digest is not None and expected_report_digest != report_digest)
             or json.loads(report).get('split') != split):
-        raise ValueError('Position training provenance differs from the supplied model or replay split')
+        raise ValueError('Position training receipt has inconsistent model or replay split provenance')
     return policy, digest, sha256(training).hexdigest()
 
 
