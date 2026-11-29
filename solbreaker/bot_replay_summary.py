@@ -19,6 +19,10 @@ def _settings(report):
         'spawns': report.get('spawns', 'standard'),
         **{key: report.get(key) for key in ('model_sha256', 'opening_sha256', 'position_sha256')},
     }
+    if report.get('starting_hp', 'modules') != 'modules':
+        if report['starting_hp'] != 'recorded-friendly':
+            raise ValueError('Unknown starting HP source')
+        settings['starting_hp'] = report['starting_hp']
     if report.get('partition') == 'independent':
         proof = report['independent_evidence']
         cards = report['scorecards']
@@ -75,6 +79,8 @@ def summarize(reports, partition=None):
         evidence_keys.append('loadout_evidence')
     if settings['spawns'] == 'recorded':
         evidence_keys.append('spawn_evidence')
+    if settings.get('starting_hp') == 'recorded-friendly':
+        evidence_keys.append('starting_hp_evidence')
     evidence = {key: _indexed(reports[0], key, partition) for key in evidence_keys}
     originals = _indexed(reports[0], 'scorecards', partition)
     if not originals or any(rows.keys() != originals.keys() for rows in evidence.values()):
@@ -87,7 +93,7 @@ def summarize(reports, partition=None):
         if _settings(report) != settings:
             raise ValueError('Recorder settings or policy fingerprints differ across evaluations')
         if any(_indexed(report, key, partition) != rows for key, rows in evidence.items()):
-            raise ValueError('Replay equipment or starting-position evidence changed between runs')
+            raise ValueError('Replay equipment, starting HP or starting-position evidence changed between runs')
         cards = _indexed(report, 'scorecards', partition)
         if cards.keys() != originals.keys():
             raise ValueError('Each seed must cover the same original games')

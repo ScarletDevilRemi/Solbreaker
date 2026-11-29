@@ -205,6 +205,11 @@ and hard presets for that seat. The other thirteen bots keep their normal preset
 Add `--spawns recorded` to match countdown positions against authored map
 pads. The evaluator changes a team's starts only when every seat has a
 unique match. Its report identifies which teams kept the standard starts.
+Add `--starting-hp recorded-friendly` to use the original friendly team's
+full starting HP. All seven tanks must have matching pre-battle HP and
+maximum HP in their public vehicle data and final scorecards, and a fresh
+countdown observation. Opponents keep their module-derived HP. The default
+uses module-derived HP for both teams.
 
 `bot-train-opening` fits the first patrol destination against full headless
 match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its

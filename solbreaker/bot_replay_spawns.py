@@ -3,15 +3,36 @@ from dataclasses import replace
 import math
 import struct
 
-from .bot_demonstrations import FRESH_SECONDS, POSITION_STRUCT, _Match, _check, iter_records
+from .bot_demonstrations import FRESH_SECONDS, POSITION_STRUCT, _Match, _blob, _check, iter_records
 from .dava_scene import active_nodes, scene
 from .map_catalog import _LOCAL_SPAWN_ADJUSTMENTS
 
 
 def countdown_positions(meta, data, public, reference):
     """Only poses received during countdown and still active at the period change."""
+    return countdown_observations(meta, data, public, reference)[0]
+
+
+def _spawn_health(body):
+    # Pinned 11.22 Vehicle: _Match already validated the indexed prefix and publicInfo.
+    # The final five fields 13..17 have widths 2, 2, 8, 1 and 1. Decode the fixed
+    # suffix independently of the result value and the intervening variable fields.
+    props = body[42:]
+    _, offset = _blob(props, 15)
+    _, offset = _blob(props, offset)
+    tail = props[offset + 5:]
+    _check(props[0] == 18 and len(tail) > 19 and tail[0] == 6
+           and [tail[i] for i in (-19, -16, -13, -4, -2)] == [13, 14, 15, 16, 17],
+           'Unknown 11.22 Vehicle maximum HP layout')
+    return struct.unpack_from('<h', props, 9)[0], struct.unpack_from('<h', tail, len(tail)-18)[0]
+
+
+def countdown_observations(meta, data, public, reference, *, public_max_hp=None):
+    """Resolve countdown poses and, when requested, corroborated full friendly starting HP."""
     match = _Match(meta)
     observations = {}
+    full_health = {}
+    friendly = reference['owner_slot'][0]
     for kind, now, body in iter_records(data):
         match.record(kind, now, body)
         if match.start is not None:
@@ -19,6 +40,17 @@ def countdown_positions(meta, data, public, reference):
         if kind in (4, 5):
             entity, = struct.unpack_from('<I', body)
             observations.pop(entity, None)
+            full_health.pop(entity, None)
+            if public_max_hp is not None and kind == 5 and match.teams.get(entity) == friendly and entity in match.active:
+                _check(public.get(entity) == (friendly, match.models[entity]), 'Friendly HP vehicle differs from scorecard')
+                current, maximum = _spawn_health(body)
+                _check(0 < current == maximum == public_max_hp.get(entity), 'Friendly starting HP differs from scorecard')
+                full_health[entity] = maximum
+        elif public_max_hp is not None and kind == 7:
+            entity, index, size = struct.unpack_from('<III', body)
+            if entity in full_health and index in (3, 13):
+                _check(size == 2 and struct.unpack_from('<h', body, 12)[0] == full_health[entity],
+                       'Friendly HP changed before battle')
         elif kind == 10 and match.periods == [1, 2]:
             entity, _, _, x, _, z, *_ = POSITION_STRUCT.unpack(body)
             if entity in match.active:
@@ -39,7 +71,13 @@ def countdown_positions(meta, data, public, reference):
                 if 0 <= age <= FRESH_SECONDS:
                     sample = (age, x, z)
             result[side].append(sample)
-    return result
+    if public_max_hp is None:
+        return result, None
+    _check(match.owner_confirmed and len(seats[friendly]) == 7 and all(result[friendly])
+           and all(e in full_health for e in seats[friendly]), 'Incomplete live countdown evidence for friendly starting HP')
+    health = [dict(team=friendly, slot=i, compact=match.models[e], max_hp=full_health[e],
+                   last_pose_age_seconds=result[friendly][i][0]) for i, e in enumerate(seats[friendly])]
+    return result, health
 
 
 def scene_pads(spec):

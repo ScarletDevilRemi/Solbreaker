@@ -61,6 +61,7 @@ class EquippedMatch:
     # Only independently verified starting racks, keyed by simulator team/slot.
     ammunition: dict
     spawn_evidence: dict | None = None
+    starting_health: dict | None = None  # Verified friendly slot -> (compact vehicle ID, full HP).
 
 
 @contextmanager
@@ -92,8 +93,10 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
     if difficulty not in ('normal', 'hard'):
         raise ValueError('Unknown room difficulty')
     racks = {}
+    starting_health = None
     if isinstance(resources, EquippedMatch):
         racks = resources.ammunition
+        starting_health = resources.starting_health
         resources = resources.resources
     spec, terrain, scene, bots = resources
     identity = sha256(f'solbreaker-bot-evaluation/{spec.key}/{seed}'.encode()).hexdigest()[:32]
@@ -132,6 +135,16 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
             configure(director, learned_team)
         while not arena.advance_build():
             pass
+        if starting_health is not None:
+            # Incremental construction has now applied the ordinary modules to every tank.
+            # Set the proven initial HP before the first tick, retaining normal damage rules.
+            seats = {seat: arena.vehicles[eid] for eid, seat in arena.spawn_slots.items()}
+            for seat, (compact, hp) in starting_health.items():
+                tank = seats[seat]
+                if (int.from_bytes(tank.descriptor[:2], 'little') != compact or type(hp) is not int
+                        or not 0 < hp <= 32767 or tank.health != tank.max_health):
+                    raise ValueError('Friendly starting HP does not match the initialized game seat')
+                tank.health = tank.max_health = hp
         for seat, (pairs, selected) in racks.items():
             # The incremental world builder initializes every net vehicle a
             # second time. Verify what the controller enters the live arena with.

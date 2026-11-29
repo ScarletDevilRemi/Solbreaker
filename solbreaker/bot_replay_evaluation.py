@@ -1,7 +1,7 @@
 """Compare one AI seat against the aggregate scorecards on replay-matched 7v7 rosters."""
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import partial
 from hashlib import sha256
@@ -15,7 +15,7 @@ from .bot_demonstrations import _Match, iter_records, read_capture
 from .bot_policy_evaluation import EquippedMatch, _load_team, evaluation_definitions, evaluation_map, run_match
 from .bot_reference import _validated_roster, damage_context, reference_roster
 from .bot_replay_loadouts import recorded_equipment, resolve_slot
-from .bot_replay_spawns import countdown_positions, match_spawns
+from .bot_replay_spawns import countdown_observations, countdown_positions, match_spawns
 from .map_catalog import load_map_spec
 from .bot_training_output import stable_training_sources
 from .learned_bot import MAX_MODEL_BYTES, MovementPolicy
@@ -37,36 +37,48 @@ def _partition_groups(split):
     return by_group
 
 
-def _reference(path, meta, data, loadouts, spawns):
-    if loadouts == 'stock' and spawns == 'standard':
+def _reference(path, meta, data, loadouts, spawns, starting_hp='modules'):
+    if loadouts == 'stock' and spawns == 'standard' and starting_hp == 'modules':
         return reference_roster(path)
-    public, reference = _validated_roster(path)
+    maxima = {} if starting_hp == 'recorded-friendly' else None
+    public, reference = _validated_roster(path, public_max_hp=maxima)
     if loadouts == 'recorded':
         reference['equipment'] = recorded_equipment(meta, data, public, reference)
-    if spawns == 'recorded':
+    if maxima is not None:
+        positions, reference['friendly_health'] = countdown_observations(meta, data, public, reference, public_max_hp=maxima)
+        if spawns == 'recorded':
+            reference['countdown'] = positions
+    elif spawns == 'recorded':
         reference['countdown'] = countdown_positions(meta, data, public, reference)
     return reference
 
 
-def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_paths=None):
+def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_paths=None, starting_hp='modules',
+             partitions=None):
     if spawns not in ('standard', 'recorded') or loadouts not in ('stock', 'recorded'):
         raise ValueError('Unknown spawn or loadout source')
+    if starting_hp not in ('modules', 'recorded-friendly'):
+        raise ValueError('Unknown starting HP source')
     by_group = _partition_groups(split)
     cases, seen = [], set()
     arenas = set()
     for path in paths:
-        meta, data = read_capture(path)
-        group = sha256(data).hexdigest()
-        if group in seen or group not in by_group:
-            raise ValueError('Duplicate replay or mismatch with the frozen training split')
-        seen.add(group)
-        if independent_paths is None:
-            cases.append((group, by_group[group], _reference(path, meta, data, loadouts, spawns)))
-        else:
-            arena = _arena_identity(meta, data)
-            if arena in arenas:
-                raise ValueError('Original training split contains multiple recordings of the same arena')
-            arenas.add(arena)
+        # Keep the source inode fixed when comparing the stream's HP with the result member.
+        source = Path(path).open('rb') if starting_hp == 'recorded-friendly' else nullcontext(path)
+        with source as archive:
+            meta, data = read_capture(archive)
+            group = sha256(data).hexdigest()
+            if group in seen or group not in by_group:
+                raise ValueError('Duplicate replay or mismatch with the frozen training split')
+            seen.add(group)
+            if independent_paths is None:
+                if partitions is None or by_group[group] in partitions:
+                    cases.append((group, by_group[group], _reference(archive, meta, data, loadouts, spawns, starting_hp)))
+            else:
+                arena = _arena_identity(meta, data)
+                if arena in arenas:
+                    raise ValueError('Original training split contains multiple recordings of the same arena')
+                arenas.add(arena)
     if set(by_group) != seen:
         raise ValueError('Supply every replay used in the frozen training split')
     if independent_paths is not None:
@@ -84,7 +96,7 @@ def _prepare(paths, split, loadouts='stock', spawns='standard', *, independent_p
                     raise ValueError('Independent arena overlaps the original dataset or another independent input')
                 seen.add(group)
                 arenas.add(arena)
-                cases.append((group, 'independent', _reference(archive, meta, data, loadouts, spawns)))
+                cases.append((group, 'independent', _reference(archive, meta, data, loadouts, spawns, starting_hp)))
     return sorted(cases)
 
 
@@ -124,9 +136,9 @@ def _team_models(game, reference):
 
 
 @contextmanager
-def matched_resources(game, reference, loadouts='stock', spawns='standard'):
+def matched_resources(game, reference, loadouts='stock', spawns='standard', starting_hp='modules'):
     teams = _team_models(game, reference)
-    if loadouts == 'stock' and spawns == 'standard':
+    if loadouts == 'stock' and spawns == 'standard' and starting_hp == 'modules':
         with evaluation_map(game, reference['map'], teams[0], opponents=teams[1], exact_models=True) as resources:
             yield resources, []
         return
@@ -151,12 +163,24 @@ def matched_resources(game, reference, loadouts='stock', spawns='standard'):
                     racks[side, slot] = rack
     elif loadouts != 'stock':
         raise ValueError('Recorded loadouts require verified replay evidence')
+    health = None
+    if starting_hp == 'recorded-friendly':
+        side = reference['owner_slot'][0]
+        observed = reference.get('friendly_health', [])
+        roster = reference['teams'][side]
+        if (len(observed) != len(roster) or len(roster) != 7
+                or any((r['team'], r['slot'], r['compact']) != (side, i, compact)
+                       for i, (r, compact) in enumerate(zip(observed, roster)))):
+            raise ValueError('Recorded friendly health does not match the game roster')
+        health = {(side, r['slot']): (r['compact'], r['max_hp']) for r in observed}
+    elif starting_hp != 'modules':
+        raise ValueError('Unknown starting HP source')
     with evaluation_definitions(game, reference['map'], first, second, spec=spec) as resources:
-        yield EquippedMatch(resources, racks, spawn_evidence), details
+        yield EquippedMatch(resources, racks, spawn_evidence, health), details
 
 
 def _pair(game, model, case, seed, opening=None, loadouts='stock', position=None,
-          difficulty='normal', candidate_difficulty=None, spawns='standard'):
+          difficulty='normal', candidate_difficulty=None, spawns='standard', starting_hp='modules'):
     group, partition, reference = case
     team, slot = reference['owner_slot']
     target = catalog(game)[reference['teams'][team][slot]]
@@ -171,7 +195,7 @@ def _pair(game, model, case, seed, opening=None, loadouts='stock', position=None
         for policy in policies:
             policy.attach(director, side, entities=entities)
 
-    with matched_resources(game, reference, loadouts, spawns) as (resources, details):
+    with matched_resources(game, reference, loadouts, spawns, starting_hp) as (resources, details):
         base_config = (dict(learned_team=team, learned_slot=slot, configure=partial(configure, preset=difficulty))
                        if difficulty != 'normal' else {})
         baseline = run_match(game, resources, game_seed, 7, per_slot=True, validate_mirror=False, **base_config)
@@ -184,7 +208,11 @@ def _pair(game, model, case, seed, opening=None, loadouts='stock', position=None
     for name, result in (('stock', baseline), ('learned', learned)):
         scores = [v['damage'] for v in result['slots'][str(team)]]
         contexts[name] = damage_context(scores[slot], scores)
+        if starting_hp == 'recorded-friendly' and (
+                [r['max_health'] for r in result['slots'][str(team)]] != [r['max_hp'] for r in reference['friendly_health']]):
+            raise RuntimeError('Native starting HP differs from the recorded friendly lineup')
     return dict(spawn_detail=getattr(resources, 'spawn_evidence', None), partition=partition, map=reference['map'], loadout_detail=details, group=group,
+                starting_hp_detail=reference.get('friendly_health'),
                 team_context=contexts, human=reference['owner_stats'],
                 finish_reasons=dict(human=reference.get('finish_reason') or 'unknown',
                                     stock=baseline.get('finish_reason') or 'unknown',
@@ -222,7 +250,7 @@ def aggregate(rows):
 
 def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, progress=None, opening=None,
              loadouts='stock', position=None, difficulty='normal', candidate_difficulty=None, spawns='standard',
-             independent_paths=None):
+             independent_paths=None, starting_hp='modules'):
     if partition is None:
         partition = 'independent' if independent_paths is not None else 'test'
     if (independent_paths is not None) != (partition == 'independent'):
@@ -231,8 +259,12 @@ def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, 
         raise ValueError('Invalid partition or job count')
     if difficulty not in ('normal', 'hard') or candidate_difficulty not in (None, 'normal', 'hard'):
         raise ValueError('Unknown recorder difficulty')
-    cases = [case for case in _prepare(paths, split, loadouts=loadouts, spawns=spawns, independent_paths=independent_paths)
-             if partition == 'all' or case[1] == partition or (partition == 'development' and case[1] != 'test')]
+    partitions = {'train', 'tune'} if partition == 'development' else {partition}
+    required = partitions if starting_hp == 'recorded-friendly' and partition != 'all' else None
+    cases = _prepare(paths, split, loadouts=loadouts, spawns=spawns, independent_paths=independent_paths,
+                     starting_hp=starting_hp, partitions=required)
+    if partition != 'all':
+        cases = [case for case in cases if case[1] in partitions]
     if not cases:
         raise ValueError('Empty evaluation partition')
     done = []
@@ -243,7 +275,7 @@ def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, 
             progress(len(done), len(cases))
 
     pair = partial(_pair, opening=opening, loadouts=loadouts, spawns=spawns, position=position, difficulty=difficulty,
-                   candidate_difficulty=candidate_difficulty)
+                   candidate_difficulty=candidate_difficulty, starting_hp=starting_hp)
     if jobs == 1:
         for case in cases:
             record(pair(game, model, case, seed))
@@ -275,6 +307,12 @@ def evaluate(game, model, paths, split, *, partition=None, seed=271828, jobs=1, 
                             'Other ammunition, later player shell switches, equipment and consumables are unmatched.')
     else:
         report['scope'] += ' Every vehicle uses its stock modules and default ammunition.'
+    if starting_hp == 'recorded-friendly':
+        report['starting_hp'] = starting_hp
+        report['starting_hp_evidence'] = [dict(group=r['group'], partition=r['partition'], slots=r['starting_hp_detail'])
+                                          for r in sorted(done, key=lambda row: row['group'])]
+        report['scope'] += (' All seven friendly tanks use full HP verified before battle against the public '
+                            'scorecard. Opposing tanks keep module-derived HP.')
     if partition == 'independent':
         groups = {k: sorted(split[k]) for k in ('train', 'tune', 'test')}
         report['independent_evidence'] = dict(
@@ -354,6 +392,8 @@ def main(argv=None):
                         help='Use standard starts or unique game pads verified in the countdown')
     parser.add_argument('--loadouts', choices=('stock', 'recorded'), default='stock',
                         help='Use stock equipment or verified replay modules and the recorder starting rack')
+    parser.add_argument('--starting-hp', choices=('modules', 'recorded-friendly'), default='modules',
+                        help='Use module-derived HP or require corroborated pre-battle HP for every friendly seat')
     parser.add_argument('--seed', type=int, default=271828)
     parser.add_argument('--jobs', type=int, default=1)
     args = parser.parse_args(argv)
@@ -394,7 +434,7 @@ def main(argv=None):
     try:
         result = evaluate(game, model, paths, split, partition=args.partition, seed=args.seed, jobs=args.jobs,
                           opening=opening, loadouts=args.loadouts, spawns=args.spawns, position=position, difficulty=args.difficulty,
-                          candidate_difficulty=args.candidate_difficulty, independent_paths=independent,
+                          candidate_difficulty=args.candidate_difficulty, independent_paths=independent, starting_hp=args.starting_hp,
                           progress=lambda current, total: print(f'Completed {current}/{total} matched pairs.', flush=True))
     except (OSError, KeyError, ValueError, ReplayError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))

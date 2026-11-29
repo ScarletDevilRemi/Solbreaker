@@ -69,7 +69,7 @@ def _result_payload(data, arena_id):
     return memoryview(data)[start:start+size]
 
 
-def _decode_result(path):
+def _decode_result(path, public_max_hp=None):
     with zipfile.ZipFile(path) as archive:
         for name in ('meta.json', 'battle_results.dat'):
             if archive.namelist().count(name) != 1:
@@ -84,7 +84,15 @@ def _decode_result(path):
     for key, value in _fields(_result_payload(raw, int(meta['arenaUniqueId']))):
         if key == 301:
             row = dict(_fields(value))
-            participant = {k: v for k, v in _fields(row[2]) if k in (8, 101, 102, 103)}
+            participant = {}
+            for k, v in _fields(row[2]):
+                if k in (8, 101, 102, 103):
+                    participant[k] = v
+                elif public_max_hp is not None and k == 125:
+                    # A missing or ambiguous value cannot corroborate a friendly spawn.
+                    # Other teams' values are unused by the recorded-friendly mode.
+                    valid = row[1] not in public_max_hp and type(v) is int and 0 < v <= 32767
+                    public_max_hp[row[1]] = v if valid else None
             vehicles.append((row[1], participant[101], participant[102], participant[103]))
             amount = participant.get(8, 0)
             if type(amount) is not int:
@@ -113,9 +121,9 @@ def _decode_result(path):
     return meta, stats, vehicles, public_damage, _FINISH_REASONS.get(reason, 'unknown')
 
 
-def _read_result(path):
+def _read_result(path, public_max_hp=None):
     try:
-        return _decode_result(path)
+        return _decode_result(path, public_max_hp)
     except (KeyError, TypeError, zipfile.BadZipFile, ReplayError) as exc:
         raise ValueError('Incomplete or malformed native battle results') from exc
 
@@ -132,8 +140,8 @@ def damage_context(damage, scores):
                 team_damage_share=damage / total if total else None)
 
 
-def _validated_roster(path):
-    meta, stats, vehicles, public_damage, finish_reason = _read_result(path)
+def _validated_roster(path, *, public_max_hp=None):
+    meta, stats, vehicles, public_damage, finish_reason = _read_result(path, public_max_hp)
     teams = {1: [], 2: []}
     owner = None
     public = {}

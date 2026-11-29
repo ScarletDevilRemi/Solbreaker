@@ -21,6 +21,23 @@ def example(seed, learned_damage):
 
 
 class RepeatedScorecardTests(unittest.TestCase):
+    def test_recorded_hp_requires_matching_mode_and_evidence_across_seeds(self):
+        a, b = example(9,100), example(12,200)
+        for run in (a,b):
+            run.update(starting_hp='recorded-friendly', starting_hp_evidence=deepcopy(run['loadout_evidence']))
+        self.assertEqual(summarize([a,b])['settings']['starting_hp'], 'recorded-friendly')
+        for mode in ('modules', None):
+            other = deepcopy(b)
+            if mode:
+                other['starting_hp'] = mode
+            else:
+                del other['starting_hp']
+            with self.assertRaisesRegex(ValueError,'settings'):
+                summarize([a,other])
+        b['starting_hp_evidence'][0]['slots'][0] = 999
+        with self.assertRaisesRegex(ValueError,'evidence'):
+            summarize([a,b])
+
     def test_independent_seeds_pool_only_with_matching_original_provenance(self):
         reports = [example(5, 100), example(9, 400)]
         groups = sorted(row['group'] for row in reports[0]['scorecards'])
