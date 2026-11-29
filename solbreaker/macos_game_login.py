@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from . import client_registration, dvpl
-from .build_info import LEGACY_SERVER_NAME, SERVER_NAME
+from .build_info import LEGACY_SERVER_NAME, MACOS_VERSION, SERVER_NAME, graphical_battle_blocked
 from .connection import atomic_write
 
 EN = {
@@ -30,7 +30,7 @@ RU = {
 def _server_labels(russian):
     from .client_battle_settings import STRINGS
     from .client_ui import BOT_QUEUE_STRINGS, LOCAL_MODE_STRINGS, STRINGS_EN, STRINGS_RU
-    from .localization import LABELS, login_error_labels
+    from .localization import BATTLE_REFUSAL_LABEL, LABELS, MACOS_BATTLE_NOTICE, login_error_labels
     from .profile import TRAINING_RETURN
 
     relative, locale, index = (STRINGS_RU, 'ru', 0) if russian else (STRINGS_EN, 'en', 1)
@@ -38,6 +38,8 @@ def _server_labels(russian):
         **LOCAL_MODE_STRINGS[relative],
         **BOT_QUEUE_STRINGS[relative],
         TRAINING_RETURN: STRINGS[locale]['ReturnToBattle'],
+        **({BATTLE_REFUSAL_LABEL: MACOS_BATTLE_NOTICE[index]}
+           if graphical_battle_blocked({'version': MACOS_VERSION}) else {}),
         **{key: values[index] for key, values in LABELS.items() if key.startswith('Local/')},
         **login_error_labels(index),
     }

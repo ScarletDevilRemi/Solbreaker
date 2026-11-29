@@ -11,7 +11,7 @@ import struct
 import time
 
 from . import big_boss
-from .account import account_method, command_response, pickle_document, resource_response
+from .account import account_method, command_response, join_failure, pickle_document, resource_response
 from .battle_settings_wire import GET_TITLE, GET_TITLE_V2, GET_TITLE_V3, SETUP_RESPONSE, ROOM_FORM_PREFIX, ROOM_OPTIONS_PREFIX
 from .battle_setup import ROOM_MARKER, ROOM_HEADER, RoomLineup, split_room_lineup
 from .mercury import packed_blob
@@ -593,6 +593,9 @@ class NativeRooms:
                 if command==411:
                     # Native UI locally latches TEAM_STATES while starting.
                     self.send(client,update(6,pickle_document((0,0))))
+                    from .base import GraphicalBattleUnavailable
+                    if request == NO_RESPONSE and isinstance(exc, GraphicalBattleUnavailable):
+                        self.send(client, join_failure(self.endpoint.JOIN_WRONG_ARENA_STATE))
             self.endpoint.server.event('native_room_rejected',account_id=client.account_id,
                                        command=command,reason=str(exc))
         return True

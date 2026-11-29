@@ -14,3 +14,8 @@ MACOS_CLIENT_MESSAGE = (
 )
 SERVER_NAME = 'Solbreaker'
 LEGACY_SERVER_NAME = 'Local PoC'
+
+
+def graphical_battle_blocked(manifest):
+    """11.22 Account login works; the graphical Avatar bootstrap is incompatible."""
+    return manifest.get('version') == MACOS_VERSION

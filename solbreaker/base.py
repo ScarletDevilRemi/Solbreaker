@@ -19,7 +19,9 @@ from .mercury import parse_packet, base_elements, encode_reply, encode_packet, R
 from .account import create_account, show_gui, account_method, pickle_document, command_header, command_response, local_http_response, resource_response
 from .account import spa_token_response
 from .account import CLIENT_OPTIONS_SAVE, client_options_loaded, client_options_saved
-from .account import random_queue_message
+from .build_info import graphical_battle_blocked
+from .localization import MACOS_BATTLE_NOTICE
+from .account import join_failure, random_queue_message
 from .account import account_update, account_sync_response
 from .mercury import packed_blob, read_blob
 from .profile import account_snapshot, game_mode_descriptions
@@ -43,6 +45,10 @@ from .motion import UPDATE_HZ, SIMULATION_INTERVAL, game_tick, motion_packet_bod
 
 class BattleRefused(ValueError):
     """The selected vehicle or arena cannot be prepared for a battle request."""
+
+
+class GraphicalBattleUnavailable(BattleRefused):
+    """This graphical build cannot safely enter the server's battle protocol."""
 
 
 class ChannelOverflow(ValueError):
@@ -91,6 +97,7 @@ class ClientSession:
     ammo_operation_serial: int = 0
     ammo_last_request: tuple | None = None
     reconnect_replay: bool = False
+    blocked_battle_reconnect: bool = False
     training_swap_refresh_at: float = 0.
     training_hangar_sync: bool = False
     training_reentry_at: float = 0.
@@ -800,6 +807,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         lease = self._reconnects().get(client.account_id)
         if lease is None:
             return False
+        if self.graphical_battle_blocked:
+            # Release the old seat through its normal owner/room cleanup path.
+            # Account UI cannot receive a join failure before it has initialized.
+            self._expire_reconnects(now, only_account=client.account_id)
+            client.blocked_battle_reconnect = True
+            return False
         if now >= lease.expires_at:
             self._expire_reconnects(now, only_account=client.account_id)
             return False
@@ -1476,8 +1489,19 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         if len(occupied) >= limit:
             raise BattleRefused('Server arena capacity reached')
 
+    @property
+    def graphical_battle_blocked(self):
+        return graphical_battle_blocked(getattr(getattr(self, 'server', None), 'manifest', {}))
+
+    def _reject_graphical_battle(self, addr, client):
+        self.server.event('battle_request_refused', account_id=client.account_id, reason=MACOS_BATTLE_NOTICE[1])
+        self.send_join_failure(addr, client, self.JOIN_WRONG_ARENA_STATE)
+
     def start_battle(self, addr, client, inventory_id=None, map_id=None, *, game_mode=None,
                      training=None):
+        if self.graphical_battle_blocked:
+            self._reject_graphical_battle(addr, client)
+            return
         if not getattr(self, 'matchmaking_enabled', False):
             return self._prepare_battle(addr, client, inventory_id, map_id,
                                         game_mode=game_mode, training=training)
@@ -1667,11 +1691,13 @@ class BaseEndpoint(asyncio.DatagramProtocol):
     JOIN_WRONG_VEHICLE, JOIN_WRONG_ARENA_STATE = 4, 8
 
     def send_join_failure(self, addr, client, reason):
-        self.send(addr, client, b"\x13" + account_method(24, bytes([reason]) + packed_blob(b"")))
+        self.send(addr, client, b"\x13" + join_failure(reason))
 
     def start_shared(self, account_ids, teams=(1,2), map_id=None, *, bot_counts=(0, 0),
                      room_mode='encounter', room_settings=None, room_lineup=None):
         """Attach independent sessions to one authoritative world."""
+        if self.graphical_battle_blocked:
+            raise GraphicalBattleUnavailable(MACOS_BATTLE_NOTICE[1])
         self.require_arena_capacity()
         from .roster import validate_teams
         from .rooms import room_bot_counts
@@ -2205,6 +2231,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
         lease = self._reconnects().get(client.account_id)
         if not lease or not lease.choose_tank:
             return False
+        if self.graphical_battle_blocked:
+            self._expire_reconnects(time.monotonic(), only_account=client.account_id)
+            self._reject_graphical_battle(addr, client)
+            return True
         if client.training_swap_pending:
             return True
         now = time.monotonic()
@@ -2667,6 +2697,10 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                         self.send(addr, client, b"\x13" + response)
                         # The map-download report follows native hangar initialization.
                         # Fullsync100 alone is too early to replace this Account.
+                        if (command_id == 11210 and getattr(client, 'blocked_battle_reconnect', False)
+                                and client.phase == 'account' and client.account_revision is not None):
+                            client.blocked_battle_reconnect = False
+                            self._reject_graphical_battle(addr, client)
                         if (command_id == 11210 and client.reconnect_replay
                                 and client.phase == 'account' and client.account_revision is not None):
                             client.phase = 'battle_pending'

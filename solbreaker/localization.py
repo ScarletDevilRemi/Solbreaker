@@ -1,6 +1,12 @@
 """Small additional server labels; the client already loads packaged strings."""
 import yaml
 
+MACOS_BATTLE_NOTICE = (
+    'Бои для клиента macOS 11.22 пока недоступны. Используйте ангар или откройте реплей в лаунчере Solbreaker.',
+    'Live battles are unavailable for macOS client 11.22. Use the garage or open a replay in the Solbreaker launcher.',
+)
+BATTLE_REFUSAL_LABEL = 'JOIN_FAILURE_WRONG_ARENA_STATE'
+
 LOGIN_ERROR_LABELS = {
     '#wgn:APIErrors/invalid_grant': (
         'Неверная почта или пароль. Проверь данные аккаунта на этом сервере.',
@@ -47,9 +53,11 @@ LABELS={
 }
 
 
-def additional_labels(locale, server_name='Solbreaker'):
+def additional_labels(locale, server_name='Solbreaker', *, battle_blocked=False):
     language=0 if locale.split('_')[0].split('-')[0].lower()=='ru' else 1
     labels = {k:v[language] for k,v in LABELS.items()}
     labels.update(login_error_labels(language))
+    if battle_blocked:
+        labels[BATTLE_REFUSAL_LABEL] = MACOS_BATTLE_NOTICE[language]
     labels.update({'Local PoC': server_name, 'Solbreaker': server_name})
     return yaml.safe_dump(labels,allow_unicode=True).encode()

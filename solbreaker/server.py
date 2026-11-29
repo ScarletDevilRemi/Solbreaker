@@ -25,6 +25,7 @@ from .auth import LocalAccounts
 from .resource_source import validate_snapshot
 from .cipher import crypt
 from .base import BaseEndpoint
+from .build_info import graphical_battle_blocked
 from .localization import additional_labels
 from .market import market_response
 from .network import load_network
@@ -244,7 +245,8 @@ class LocalServer:
                 payload = json.dumps(document).encode()
             elif method in ("GET", "HEAD") and re.fullmatch(r"/localizations/[A-Za-z_-]+\.yaml", path):
                 locale = path.rsplit('/',1)[1][:-5]
-                status, payload, mime = 200, additional_labels(locale, self.server_name), "application/yaml"
+                status, payload, mime = 200, additional_labels(
+                    locale, self.server_name, battle_blocked=graphical_battle_blocked(self.manifest)), "application/yaml"
             elif auth_response is not None:
                 status, document, response_headers = auth_response
                 payload = json.dumps(document).encode()
