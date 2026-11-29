@@ -1,11 +1,13 @@
 """Validate the resource build used by this headless server."""
 import hashlib
 from pathlib import Path
+import plistlib
 import re
 import stat
 from xml.etree import ElementTree as ET
+from xml.parsers.expat import ExpatError
 
-from .build_info import BUILD_SHA256, VERSION
+from .build_info import BUILD_ID, BUILD_SHA256, STEAM_DEPOT, VERSION
 
 _VEHICLES = Path('Data/XML/item_defs/vehicles')
 _NAME = re.compile(r'[A-Za-z0-9_-]+')
@@ -48,10 +50,31 @@ def validate_vehicle_catalog(game):
                 raise VehicleCatalogError(path, unreadable=True)
 
 
+def require_depot_folder(game):
+    """Give a useful diagnostic for a game app selected in place of the Steam depot."""
+    if (game / 'wotblitz.exe').is_file():
+        return
+    bundle = next((path for path in (game, *game.parents) if path.suffix.lower() == '.app'), None)
+    description = 'The selected folder'
+    if bundle is not None:
+        description = 'The selected macOS app'
+        try:
+            with (bundle / 'Contents/Info.plist').open('rb') as stream:
+                info = plistlib.loads(stream.read(1 << 20))
+            build = info.get('CFBundleVersion') if isinstance(info, dict) else None
+            if isinstance(build, str) and re.fullmatch(r'[0-9.]{1,40}', build):
+                description += f' (build {build})'
+        except (OSError, ValueError, ExpatError, plistlib.InvalidFileException):
+            pass
+    raise ValueError(f'{description} does not contain wotblitz.exe. '
+                     f'Select the Steam depot {STEAM_DEPOT} folder for Blitz build {BUILD_ID}.')
+
+
 def inspect_game(game):
     from . import dvpl
 
     game = Path(game).expanduser().resolve(strict=True)
+    require_depot_folder(game)
     with (game / 'wotblitz.exe').open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     version = dvpl.read(game / 'Data/version.txt.dvpl').decode().strip()

@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import plistlib
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
@@ -70,7 +71,8 @@ class ManagementTests(unittest.TestCase):
             manager = Manager(Settings(client=str(client), play_mode='local'))
             replay = str(Path(temporary)/'Пример & бой.wotbreplay')
             server = Mock(running=True, started=False)
-            with (patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
+            with (patch('solbreaker.platform_runtime._platform', return_value='linux'),
+                  patch.object(manager, 'server_status', return_value='Сервер остановлен') as status,
                   patch('solbreaker.management.Job', return_value=server),
                   patch('solbreaker.management.subprocess.Popen') as play):
                 manager.run('play', replay=replay)
@@ -205,6 +207,44 @@ class ManagementTests(unittest.TestCase):
     def test_server_command_does_not_require_a_client_directory(self):
         args = command('server', Settings(client=''), windows=False)
         self.assertIn('--stop-on-stdin', args)
+
+    def test_mac_server_accepts_pinned_resources_without_a_game_client(self):
+        with TemporaryDirectory() as folder, patch('solbreaker.management.sys.platform', 'darwin'):
+            game = Path(folder) / 'Steam depot'
+            game.mkdir()
+            (game / 'wotblitz.exe').touch()
+            settings = Settings(game=str(game), client='')
+            args = command('prepare-server', settings)
+            self.assertEqual(args[args.index('--game') + 1], settings.game)
+            self.assertNotIn('--proton', args)
+            self.assertNotIn('--skip-dependencies', args)
+            self.assertIn('--stop-on-stdin', command('server', settings))
+
+    def test_macos_client_actions_stop_before_starting_a_server_or_changing_files(self):
+        from solbreaker.client_setup import prepare
+        from solbreaker.management_tasks import import_connection, launch_client
+        with TemporaryDirectory() as folder, patch('solbreaker.platform_runtime._platform', return_value='darwin'):
+            lab = Path(folder) / 'client'
+            manager = Manager(Settings(client=str(lab), play_mode='local'))
+            for action in ('play', 'prepare-client', 'connect'):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'native macOS game client'):
+                    manager.run(action)
+            for operation in (launch_client, import_connection, lambda lab: prepare(lab, lab, lab)):
+                with self.assertRaisesRegex(ValueError, 'native macOS game client'):
+                    operation(lab)
+            self.assertIsNone(manager.server)
+            self.assertFalse(lab.exists())
+
+    def test_mac_bundle_diagnostic_names_installed_build_and_required_depot(self):
+        from solbreaker.resource_source import inspect_game
+        with TemporaryDirectory() as folder:
+            app = Path(folder) / 'World of Tanks Blitz.app'
+            resources = app / 'Contents/Resources'
+            resources.mkdir(parents=True)
+            (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleVersion': '11.22.189'}))
+            for selection in (app, resources):
+                with self.assertRaisesRegex(ValueError, r'11\.22\.189.*Steam depot 444202'):
+                    inspect_game(selection)
 
     def test_benchmark_can_stop_before_the_measured_phase(self):
         job = Job.__new__(Job)

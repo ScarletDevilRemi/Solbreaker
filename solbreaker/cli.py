@@ -123,6 +123,10 @@ def main(argv=None):
     if args.command == 'camouflage' and args.vehicles and (args.set is not None or args.clear):
         camouflage.error('--vehicles cannot be combined with --set or --clear')
     try:
+        if args.command in ('prepare-client', 'prepare-client-registration', 'launch-client',
+                            'connect-client', 'import-connection', 'restore-t49-textures'):
+            from .platform_runtime import require_game_client
+            require_game_client()
         if args.command in ('gui', 'tui'):
             try:
                 if args.command == 'gui':

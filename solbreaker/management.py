@@ -12,6 +12,7 @@ import threading
 from .benchmark_report import html_output
 from .connection import atomic_write
 from .client_atmosphere import PRESETS
+from .platform_runtime import require_game_client
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -100,7 +101,8 @@ class Settings:
     state: str = str(PROJECT/'data')
     client: str = str(PROJECT/'lab-client')
     proton: str = ''
-    steam: str = str(Path.home()/'.local/share/Steam')
+    steam: str = str(Path.home()/('Library/Application Support/Steam' if sys.platform == 'darwin'
+                                  else '.local/share/Steam'))
     connection: str = ''
     server_url: str = ''
     network: str = ''
@@ -196,6 +198,8 @@ def required(value, label):
 
 def command(action, settings, *, windows=None, interface=None, replay=None, depot=None, benchmark=None):
     """Build argv without a shell; both UIs use the exact same operations."""
+    if windows is None and action in ('prepare-client', 'connect', 'play'):
+        require_game_client()
     windows = sys.platform == 'win32' if windows is None else windows
     python = sys.executable
     if windows and Path(python).name.lower() == 'pythonw.exe':
@@ -216,8 +220,8 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
             source = ['--resource-client', str(Path(settings.client).expanduser().absolute())]
         else:
             game = required(settings.game, 'папку оригинальной игры')
-            if not (Path(game)/'wotblitz.exe').is_file():
-                raise ValueError('Укажи папку совместимой сборки игры в параметрах.')
+            from .resource_source import require_depot_folder
+            require_depot_folder(Path(game))
             source = ['--game', game]
         output = Path(output).resolve()
         html = html_output(output)
@@ -259,9 +263,14 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
                 args.append('-SkipBuild')
             return args
         game = required(settings.game, 'папку оригинальной игры')
+        if sys.platform == 'darwin':
+            from .resource_source import require_depot_folder
+            require_depot_folder(Path(game))
         args = [python, str(PROJECT/'tools/setup.py'), '--game', game, '--state', state,
                 '--host', settings.host, '--http-port', str(settings.http_port),
-                '--login-port', str(settings.login_port), '--skip-dependencies']
+                '--login-port', str(settings.login_port)]
+        if sys.platform != 'darwin':
+            args.append('--skip-dependencies')
         if Path(state).exists():
             args.append('--resume')
         if settings.reuse_native:
@@ -468,6 +477,7 @@ class Manager:
             self._last_prepared_map = None
             self._battle_failure = ''
         elif action == 'play':
+            argv = command(action, self.settings, replay=replay)
             if self.client is not None and self.client.poll() is None:
                 raise ValueError('Этот клиент уже запущен')
             lab = Path(required(self.settings.client, 'папку клиента'))
@@ -488,7 +498,7 @@ class Manager:
             descriptor = open_private_file(private, 'launcher-client.log', create=True, writable=True)
             self._client_log = (private/'launcher-client.log', os.lseek(descriptor, 0, os.SEEK_END))
             with os.fdopen(descriptor, 'a') as log:
-                self.client = subprocess.Popen(command(action, self.settings, replay=replay), cwd=PROJECT,
+                self.client = subprocess.Popen(argv, cwd=PROJECT,
                     env=dict(os.environ, PYTHONUTF8='1', PYTHONUNBUFFERED='1'), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0)
             self.notice = 'Клиент запускается. Журнал в private/launcher-client.log'

@@ -8,12 +8,14 @@ import tempfile
 
 from .connection import REGIONS, atomic_write, connect_client
 from .managed_depot import MARKER, is_managed_source
+from .platform_runtime import require_game_client
 from .resource_copy import activate_no_replace, copy_resource_tree, resource_tree_facts
 from .resource_source import inspect_game
 from .setup_progress import report, report_copy
 
 
 def prepare(game, destination, profile, *, windows=False, proton=None, steam=None):
+    require_game_client()
     report('Проверяем версию и файлы игры…')
     facts = inspect_game(game)
     game = Path(facts['game'])

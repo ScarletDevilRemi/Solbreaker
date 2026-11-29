@@ -5,5 +5,9 @@ VERSION = BUILD_ID + " release/11.21.0 WOTB_Win7"
 STEAM_APP = 444200
 STEAM_DEPOT = 444202
 STEAM_MANIFEST = 7369903689024228557
+MACOS_CLIENT_MESSAGE = (
+    'The native macOS game client requires a separate compatibility adapter. '
+    'Host on this Mac using the pinned Steam resources and play from a supported Windows or Linux client.'
+)
 SERVER_NAME = 'Solbreaker'
 LEGACY_SERVER_NAME = 'Local PoC'
