@@ -13,18 +13,20 @@ def main():
     parser.add_argument('--build-tools',type=Path,help='Optional directory containing Cython and setuptools')
     parser.add_argument('--within-scope',action='store_true',help=argparse.SUPPRESS)
     args=parser.parse_args()
-    if not args.within_scope:
+    if not args.within_scope and sys.platform != 'darwin':
         if not sys.platform.startswith('linux'):
-            raise SystemExit('This optional builder currently requires Linux/systemd; Python fallback remains available')
+            raise SystemExit('This optional builder currently requires macOS or Linux/systemd; Python fallback remains available')
         command=['systemd-run','--user','--scope','--quiet','-p','MemoryMax=2G',
                  '-p','MemoryHigh=1536M','-p','MemorySwapMax=0','-p','TasksMax=64',
                  'timeout','300',sys.executable,str(Path(__file__).resolve()),'--within-scope']
         if args.build_tools:command+=['--build-tools',str(args.build_tools.resolve())]
         raise SystemExit(subprocess.run(command).returncode)
-    group=Path('/sys/fs/cgroup')/Path('/proc/self/cgroup').read_text().split('::',1)[1].strip().lstrip('/')
-    expected={'memory.max':'2147483648','memory.high':'1610612736','memory.swap.max':'0','pids.max':'64'}
-    actual={key:(group/key).read_text().strip() for key in expected}
-    if actual!=expected:raise SystemExit('Required build cgroup limits unavailable')
+    actual={}
+    if sys.platform != 'darwin':
+        group=Path('/sys/fs/cgroup')/Path('/proc/self/cgroup').read_text().split('::',1)[1].strip().lstrip('/')
+        expected={'memory.max':'2147483648','memory.high':'1610612736','memory.swap.max':'0','pids.max':'64'}
+        actual={key:(group/key).read_text().strip() for key in expected}
+        if actual!=expected:raise SystemExit('Required build cgroup limits unavailable')
     if args.build_tools:sys.path.insert(0,str(args.build_tools.resolve()))
     try:
         from Cython.Build import cythonize

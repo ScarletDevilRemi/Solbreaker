@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import subprocess
@@ -11,6 +10,8 @@ import sys
 import venv
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from solbreaker.native_platform import supported_host
 
 
 def parser():
@@ -38,8 +39,8 @@ def run(command):
 
 
 def install(args):
-    if sys.platform not in ('linux', 'win32') or platform.machine().lower() not in ('x86_64', 'amd64'):
-        raise ValueError('Run setup.sh on Linux x86-64 or setup.ps1 on Windows x86-64')
+    if not supported_host():
+        raise ValueError('Run setup.sh on macOS (Apple Silicon/Intel) or Linux x86-64, or setup.ps1 on Windows x86-64')
     if sys.version_info < (3, 11):
         raise ValueError('Python 3.11 or newer is required')
     if args.game is not None:
@@ -51,6 +52,9 @@ def install(args):
         args.client = args.client.expanduser().absolute()
         if args.client.exists() or args.client.is_symlink():
             raise ValueError('Client directory already exists. Choose a new directory')
+        if sys.platform == 'darwin':
+            from solbreaker.build_info import MACOS_CLIENT_MESSAGE
+            raise ValueError(MACOS_CLIENT_MESSAGE)
         if not args.windows_client and (args.proton is None or args.steam is None):
             raise ValueError('Linux client requires --proton and --steam')
     if args.windows_client and args.client is None:
@@ -64,7 +68,7 @@ def install(args):
     if bundled:
         args.skip_build = True
     if not args.skip_build:
-        tools = ('cargo', 'rustc', 'cc') if sys.platform == 'linux' else ('cargo', 'rustc')
+        tools = ('cargo', 'rustc', 'cc') if sys.platform != 'win32' else ('cargo', 'rustc')
         missing = [name for name in tools if shutil.which(name) is None]
         if missing:
             raise ValueError('Missing build tools: '+', '.join(missing)+'. Install Rust >=1.85 and a C/C++ toolchain')

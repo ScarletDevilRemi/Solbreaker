@@ -10,6 +10,7 @@ import threading
 import numpy as np
 import pybullet as bullet
 
+from .native_platform import library_filename
 from .sim_native import NativePose, NativeMotion
 
 
@@ -86,9 +87,7 @@ def vehicle_fixture(world, entity):
 
 
 def library_path():
-    filename = ('solbreaker_physics_core.dll' if sys.platform == 'win32'
-                else 'libsolbreaker_physics_core.so')
-    return Path(__file__).with_name('native')/'physics_core'/filename
+    return Path(__file__).with_name('native')/'physics_core'/library_filename('physics_core')
 
 
 def load_library():

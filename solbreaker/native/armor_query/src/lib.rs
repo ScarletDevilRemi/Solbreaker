@@ -52,8 +52,11 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn einsum3(a: [f64; 3], b: [f64; 3]) -> f64 {
     let x = a[0] * b[0];
     let y = a[1] * b[1];
-    let z = a[2] * b[2];
-    let lane0 = z + (x + 0.);
+    // NumPy's Apple Silicon SIMD kernel fuses the third product into lane zero.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let lane0 = a[2].mul_add(b[2], x + 0.);
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let lane0 = a[2] * b[2] + (x + 0.);
     let lane1 = 0. + (y + 0.);
     0. + (lane0 + lane1)
 }

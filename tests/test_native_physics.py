@@ -32,8 +32,7 @@ def box(low, high):
 
 FACES = np.asarray(((0,1,3),(0,3,2),(4,6,7),(4,7,5),
     (0,4,5),(0,5,1),(2,3,7),(2,7,6),(0,2,6),(0,6,4),(1,5,7),(1,7,3)), dtype=np.int32)
-LIBRARY = Path(__file__).resolve().parents[1]/'solbreaker/native/physics_core'/(
-    'solbreaker_physics_core.dll' if os.name == 'nt' else 'libsolbreaker_physics_core.so')
+LIBRARY = library_path()
 
 
 class QueryAssets:
@@ -122,6 +121,8 @@ class NativeLibraryTests(unittest.TestCase):
     def test_platform_selection(self):
         with patch('solbreaker.native_physics.sys.platform', 'win32'):
             self.assertEqual(library_path().name, 'solbreaker_physics_core.dll')
+        with patch('solbreaker.native_physics.sys.platform', 'darwin'):
+            self.assertEqual(library_path().name, 'libsolbreaker_physics_core.dylib')
         with patch('solbreaker.native_physics.sys.platform', 'linux'):
             self.assertEqual(library_path().name, 'libsolbreaker_physics_core.so')
 

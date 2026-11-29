@@ -41,7 +41,7 @@ def failing_factory():
 
 class NativeWindowsTests(unittest.TestCase):
     def test_rapier_selects_native_windows_dll(self):
-        with patch('tools.rapier_fixture.sys.platform', 'win32'):
+        with patch('solbreaker.native_platform.sys.platform', 'win32'):
             self.assertEqual(library_path().name, 'tfs_rapier_dynamic.dll')
 
     def test_socket_transport_is_available_on_windows(self):
