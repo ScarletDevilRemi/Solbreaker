@@ -88,6 +88,11 @@ def _play(task):
 _SOURCE = Path(__file__).resolve().parent
 _ARMS = ('incumbent', 'scripted', 'initial', 'trained')
 _HEX = re.compile(r'[a-f0-9]{64}')
+# Freeze physics switches. Local garage/serve policy environment is disabled by run_match.
+_ENGINE_ENV = ('SOLBREAKER_SIM_', 'SOLBREAKER_DRIVE_', 'SOLBREAKER_ROTATION_', 'SOLBREAKER_SUPPORT_',
+               'SOLBREAKER_REPLICA_', 'SOLBREAKER_PHYSICS_', 'SOLBREAKER_NATIVE_', 'SOLBREAKER_EXPERIMENTAL_',
+               'SOLBREAKER_GROUND_', 'SOLBREAKER_SPRUNG_', 'SOLBREAKER_VEHICLE_', 'SOLBREAKER_WALL_',
+               'SOLBREAKER_ADAPTIVE_', 'SOLBREAKER_TIME_STOP', 'SOLBREAKER_TRAINING_BOT')
 
 
 def _digest(document):
@@ -134,9 +139,7 @@ def _engine(names=None):
                 runtime=[platform.system(), platform.machine(), platform.python_version()],
                 packages={name: metadata.version(name) for name in packages},
                 environment={key: sha256(value.encode()).hexdigest() for key, value in os.environ.items()
-                             if key.startswith(('SOLBREAKER_SIM_', 'SOLBREAKER_BOT_', 'SOLBREAKER_DRIVE_',
-                                                'SOLBREAKER_ROTATION_', 'SOLBREAKER_SUPPORT_',
-                                                'SOLBREAKER_REPLICA_', 'SOLBREAKER_PHYSICS_'))})
+                             if key.startswith(_ENGINE_ENV)})
 
 
 def _asset_paths(game, cases):
@@ -227,10 +230,18 @@ def _validate(row, case, arm, rival, model, provenance, entry):
         raise ValueError('Evaluation receipt has invalid opening, physics or finish evidence')
 
 
+def _training_identity(state):
+    # A growing run changes its current model, but its starting weights and settings stay fixed.
+    initial = state.get('initial_model') or state['opponents'][0]
+    return _digest(dict(initial=initial, configuration=state['configuration']))
+
+
 def _bind_inputs(root, output, state, arms):
     from .neural_training import read_checkpoint
     path = output / 'checkpoints.json'
     bound = json.loads(path.read_bytes()) if path.exists() else {}
+    if not isinstance(bound, dict) or set(bound) - {'trained', 'initial', 'position', 'capture_routes'}:
+        raise ValueError('Invalid frozen evaluation checkpoint references')
     result = {}
     for key, suffix in [('position', 'position.json'), ('capture_routes', 'routes.json'),
                         *((arm, 'policy.npz') for arm in arms if arm in ('initial', 'trained'))]:
@@ -322,11 +333,12 @@ def evaluate(
         names = tuple(p.relative_to(game).as_posix() for p in _asset_paths(game, cases))
         assets_hash = _assets_digest(game, names)
         context = dict(schema=1, openings_sha256=_digest(protocol), engine=engine,
-                       game_assets_sha256=assets_hash)
+                       game_assets_sha256=assets_hash, training_identity_sha256=_training_identity(state))
         if pin.exists():
             provenance = json.loads(pin.read_bytes())
-            if not isinstance(provenance, dict) or {k: v for k, v in provenance.items() if k != 'entries'} != context:
-                raise ValueError('Evaluation simulator or game assets differ from the frozen provenance')
+            if (not isinstance(provenance, dict) or
+                    {k: v for k, v in provenance.items() if k != 'entries'} != context):
+                raise ValueError('Evaluation simulator, game assets or source training run differ from the frozen provenance')
             entries = provenance.get('entries')
             if (not isinstance(entries, dict) or set(entries) != {_opening_key(case) for case in cases}
                     or any(not _HEX.fullmatch(str(v)) for v in entries.values())):

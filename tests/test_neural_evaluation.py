@@ -111,9 +111,17 @@ class EvaluationCacheTests(unittest.TestCase):
     def test_reject_changed_engine_even_for_fully_cached_arm(self):
         self.run_eval('scripted')
         self.engine = {'sources': {'arena.py': 'new'}}
-        with self.assertRaisesRegex(ValueError, 'simulator or game assets differ'):
+        with self.assertRaisesRegex(ValueError, 'frozen provenance'):
             self.run_eval('scripted')
         self.assertEqual(self.rooms, 8)
+
+    def test_refuse_first_model_from_another_training_run(self):
+        self.run_eval('scripted')
+        self.state['opponents'] = [self.store(b'other initial', 'policy.npz')]
+        with self.assertRaisesRegex(ValueError, 'source training run'):
+            self.run_eval('scripted', 'initial')
+        self.assertEqual(self.rooms, 8)
+        self.assertNotIn('initial', json.loads((self.output / 'checkpoints.json').read_bytes()))
 
     def test_worker_checks_binaries_and_asset_file_bytes_again(self):
         expected = dict(sources={'arena.py': 'different'})
