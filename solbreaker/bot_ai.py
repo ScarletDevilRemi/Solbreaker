@@ -397,6 +397,18 @@ class BotDirector:
                           combat_blocked=0,combat_corridor_checks=0,
                           firing_repositions=0,finisher_switches=0)
 
+        self.opening_choices = None
+        self.opening_policy_stats = {}
+        opening_path = os.getenv('SOLBREAKER_OPENING_POLICY') if load_local else None
+        if opening_path:
+            from .bot_opening import OpeningPolicy
+            self.set_opening_policy(OpeningPolicy.load(opening_path).arm)
+
+    def set_opening_policy(self, arm, teams=(1, 2)):
+        from .bot_opening import OpeningChoices
+        self.opening_choices = OpeningChoices(self, arm, teams) if arm is not None else None
+        self.opening_policy_stats = self.opening_choices.stats if self.opening_choices is not None else {}
+
     def set_movement_policy(self, policy, teams=(1, 2), *, entities=None):
         from .bot_movement import BotMovement
         self.movement = BotMovement(policy, teams, entities=entities) if policy is not None else None
@@ -408,7 +420,10 @@ class BotDirector:
 
     def patrol_goal(self, bot, ai):
         goals = self.patrols.get(bot.entity_id, ())
-        return goals[ai.patrol_index%len(goals)] if goals else None
+        stock = goals[ai.patrol_index%len(goals)] if goals else None
+        if stock is not None and self.opening_choices is not None:
+            return self.opening_choices.goal(bot.entity_id, ai, stock)
+        return stock
 
     def _visibility_points(self, target):
         world = self.arena.world

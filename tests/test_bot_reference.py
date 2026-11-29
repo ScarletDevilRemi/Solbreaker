@@ -3,10 +3,11 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from solbreaker.battle import pb_blob, pb_int
-from solbreaker.bot_reference import read_scorecard, reference_roster, summarize
+from solbreaker.bot_reference import read_scorecard, reference_roster, replay_vehicles, summarize
 
 
 class ScorecardTests(unittest.TestCase):
@@ -33,9 +34,23 @@ class ScorecardTests(unittest.TestCase):
             self.capture(path)
             info = reference_roster(path)
             self.assertEqual(info['owner_slot'], [1, 0])
+            self.assertEqual(replay_vehicles(path), {i+1: (1+i//7, (75+i)*2) for i in range(14)})
             self.assertEqual(info['teams'][2], list(range(164, 178, 2)))
             self.assertEqual(summarize([path]), dict(matches=1, won=1, draw=0, survived=1,
                 shots=3, hits=2, penetrations=1, damage=99, kills=1))
+
+    def test_both_roster_interfaces_reject_invalid_participants(self):
+        from solbreaker.bot_reference import _read_result
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.wotbreplay'
+            self.capture(path)
+            meta, stats, participants = _read_result(path)
+            for update in ((1, 80, 1, 4), (0, 80, 1, 4), (2, 80, 0, 4), (2, 80, 1, 0x10000)):
+                malformed = [participants[0], update, *participants[2:]]
+                with patch('solbreaker.bot_reference._read_result', return_value=(meta, stats, malformed)):
+                    for read in (replay_vehicles, reference_roster):
+                        with self.subTest(update=update, read=read), self.assertRaises(ValueError):
+                            read(path)
 
     def test_rejects_unrecognized_envelopes_and_invalid_result_identity(self):
         with TemporaryDirectory() as tmp:

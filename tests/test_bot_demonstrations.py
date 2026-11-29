@@ -37,7 +37,7 @@ def position(entity, x, z):
     return POSITION_STRUCT.pack(entity, 0, 0, x, 0, z, 0, 0, 0, 0, 0, 0, 1)
 
 
-def capture(path, observations, *, nickname=b'SyntheticRecorder', owner_team=1, arena=123, gameplay=0):
+def capture(path, observations, *, nickname=b'SyntheticRecorder', owner_team=1, arena=123, gameplay=0, countdown=()):
     name = b'SyntheticRecorder'
     meta = dict(version=VERSION, arenaUniqueId=str(arena), arenaBonusType=1, mapId=4, mapName='sample',
                 playerName=name.decode(), title='Mock private title', dbid=19789)
@@ -48,7 +48,7 @@ def capture(path, observations, *, nickname=b'SyntheticRecorder', owner_team=1, 
             (1, .1, bytes(36) + struct.pack('<I', len(cell)) + cell),
             (8, .1, period(1))]
     rows.extend((5, .2, vehicle(100 + i, name, 1 if i < 7 else 2)) for i, name in enumerate(names))
-    rows += [(8, .5, period(2)), (10, 1, position(100, 0, 0)), (8, 3, period(3))]
+    rows += [(8, .5, period(2)), (10, 1, position(100, 0, 0)), *countdown, (8, 3, period(3))]
     rows += observations
     rows += [(8, 10, period(4)), (10, 11, position(100, 2, 0))]
     stream = struct.pack('<III', MAGIC, 0, 0) + b'\0' + blob(VERSION.encode()) + b'\0'

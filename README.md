@@ -178,7 +178,8 @@ models=runtime/bot-learning
 Each evaluation runs both team assignments with the same map, vehicle models
 and seed. Headless matches advance the normal arena clock without sleeping or
 rendering. The report includes wins, draws, damage, capture activity and
-simulated seconds per wall-clock second. Server bots keep using stock AI until
+simulated seconds per wall-clock second. Set `--workers` to run multiple
+maps concurrently. Server bots keep using stock AI until
 you supply a model. In the desktop launcher, choose **My server → Bot movement
 model**, select `movement-policy.json` and start the server. Clear the field to
 use stock bots again. The optional `--target-policy` flag explicitly enables the
@@ -192,6 +193,14 @@ It compares five controllers in paired development games. Pass the resulting
 serving or evaluating. For a comparison with historical player scores, run
 `.venv/bin/python -m solbreaker.bot_replay_evaluation --help`. This compares
 the recorder’s seat on the same map and vehicle lineups with fresh AI matches.
+
+`bot-train-opening` fits the first patrol destination against full headless
+match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
+`opening-policy.json` to `serve` or `bot-evaluate` with `--opening-policy`.
+For offline 15-second waypoint experiments, add `--save-demonstrations` to
+`bot-train`. It saves anonymous recorder tracks and teammate openings from
+training matches. Run `.venv/bin/python -m solbreaker.train_bot_macro --help`
+for the waypoint training options.
 
 ### Windows x64
 

@@ -87,6 +87,8 @@ def _decode_result(path):
     owner = {k: v for k, v in _fields(header[8]) if isinstance(v, int)}
     if owner.get(101) != int(meta['dbid']) or owner.get(102) not in (1, 2):
         raise ValueError('Result recorder identity differs from replay metadata')
+    if any(account == owner[101] and team != owner[102] for _, account, team, _ in vehicles):
+        raise ValueError('Recorder team differs between roster and personal result')
     winner = header.get(3, 0)
     if winner not in (0, 1, 2):
         raise ValueError('Invalid winning team')
@@ -109,16 +111,19 @@ def read_scorecard(path):
     return _read_result(path)[1]
 
 
-def reference_roster(path):
-    """Replay-comparable team lineups, with a stable slot for the recorder."""
+def _validated_roster(path):
     meta, stats, vehicles = _read_result(path)
     teams = {1: [], 2: []}
     owner = None
-    if len({v[0] for v in vehicles}) != len(vehicles):
-        raise ValueError('Duplicate replay participant')
-    for _, account, team, tank in sorted(vehicles):
-        if team not in teams or type(tank) is not int:
+    public = {}
+    for entity, account, team, tank in vehicles:
+        if (type(entity) is not int or not 0 < entity <= 0xffffffff or type(team) is not int or team not in teams
+                or type(tank) is not int or not 0 < tank <= 0xffff or type(account) is not int):
             raise ValueError('Invalid replay roster')
+        if entity in public:
+            raise ValueError('Duplicate replay participant')
+        public[entity] = (team, tank)
+    for _, account, team, tank in sorted(vehicles):
         if account == int(meta['dbid']):
             if owner is not None or tank != meta['vehicleCompDescriptor']:
                 raise ValueError('Ambiguous recorder in replay roster')
@@ -126,7 +131,17 @@ def reference_roster(path):
         teams[team].append(tank)
     if owner is None or len(teams[1]) != 7 or len(teams[2]) != 7:
         raise ValueError('Expected a 7v7 roster containing the recorder')
-    return dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats)
+    return public, dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats)
+
+
+def replay_vehicles(path):
+    """Game entity to (team, vehicle compact ID) from a validated 7v7 scorecard."""
+    return _validated_roster(path)[0]
+
+
+def reference_roster(path):
+    """Replay-comparable team lineups, with a stable slot for the recorder."""
+    return _validated_roster(path)[1]
 
 
 def summarize(paths):

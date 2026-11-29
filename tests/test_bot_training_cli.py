@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -30,12 +32,40 @@ class BotCommandTests(unittest.TestCase):
             with patch.dict(os.environ, {'SOLBREAKER_TARGET_POLICY': 'original'}, clear=True):
                 with self.assertRaisesRegex(RuntimeError, 'in server'):
                     with cli.serve_policies(target_path=model):
-                        self.assertEqual(os.environ['SOLBREAKER_TARGET_POLICY'], str(model.resolve()))
+                        pinned = Path(os.environ['SOLBREAKER_TARGET_POLICY'])
+                        self.assertNotEqual(pinned, model.resolve())
+                        self.assertEqual(pinned.read_bytes(), model.read_bytes())
+                        model.write_text('invalid replacement')
+                        # A later server child must still see the original model.
+                        compiled = subprocess.check_output([sys.executable, '-c',
+                            "import os; from solbreaker.bot_target_policy import TargetPolicy; "
+                            "print(TargetPolicy.load(os.environ['SOLBREAKER_TARGET_POLICY']).weights)"],
+                            text=True)
+                        self.assertEqual(compiled.strip(), '(1, 0, 0)')
                         raise RuntimeError('in server')
+                self.assertFalse(pinned.exists())
                 self.assertEqual(os.environ['SOLBREAKER_TARGET_POLICY'], 'original')
             with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, 'matching'):
                 with cli.serve_policies(gate_path=model):
                     self.fail('invalid gate reached the server')
+
+    def test_inherited_model_pinned_and_unconfigured_fast_path(self):
+        from solbreaker.bot_target_policy import TargetPolicy
+        with TemporaryDirectory() as tmp:
+            model = Path(tmp) / 'target.json'
+            model.write_text(json.dumps(TargetPolicy((1, 0, 0), False).to_dict()))
+            relative = os.path.relpath(model, start=Path.cwd())
+            with patch.dict(os.environ, {'SOLBREAKER_TARGET_POLICY': relative}, clear=True):
+                with cli.serve_policies():
+                    snapshot = Path(os.environ['SOLBREAKER_TARGET_POLICY'])
+                    self.assertTrue(snapshot.is_absolute())
+                    self.assertEqual(snapshot.read_bytes(), model.read_bytes())
+                self.assertFalse(snapshot.exists())
+                self.assertEqual(os.environ['SOLBREAKER_TARGET_POLICY'], relative)
+        with patch.dict(os.environ, {}, clear=True), patch.object(cli, '_model_snapshots') as snapshot:
+            with cli.serve_policies():
+                self.assertNotIn('SOLBREAKER_BOT_POLICY', os.environ)
+            snapshot.assert_not_called()
 
     def test_manifest_validation(self):
         with TemporaryDirectory() as tmp:

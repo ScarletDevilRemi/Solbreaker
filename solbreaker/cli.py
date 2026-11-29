@@ -30,6 +30,7 @@ def main(argv=None):
     serve.add_argument('--movement-policy', type=Path, help='local learned movement model for training bots')
     serve.add_argument('--movement-gate', type=Path, help='simulator-fitted gate for the matching movement model')
     serve.add_argument('--target-policy', type=Path, help='local learned opponent-choice model for training bots')
+    serve.add_argument('--opening-policy', type=Path, help='simulator-selected opening patrol policy')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
     multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
@@ -39,19 +40,27 @@ def main(argv=None):
     train.add_argument('--inputs', required=True, type=Path, help='JSON array of local .wotbreplay paths')
     train.add_argument('--game', type=Path, help='installed game resources for terrain features')
     train.add_argument('--output-dir', required=True, type=Path, help='destination for models and evaluation reports')
+    train.add_argument('--save-demonstrations', action='store_true',
+                       help='also save anonymous recorder tracks and training-only ally openings for waypoint experiments')
     gate = commands.add_parser('bot-train-gate', help='Fit a movement controller on paired development matches')
     gate.add_argument('--game', required=True, type=Path)
     gate.add_argument('--movement-policy', required=True, type=Path)
     gate.add_argument('--workers', type=int, default=1)
     gate.add_argument('--output-dir', required=True, type=Path)
+    opening = commands.add_parser('bot-train-opening', help='Compare opening patrol choices in paired headless games')
+    opening.add_argument('--game', required=True, type=Path)
+    opening.add_argument('--workers', type=int, default=1)
+    opening.add_argument('--output-dir', required=True, type=Path)
     evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches against the stock training AI')
     evaluate.add_argument('--game', required=True, type=Path, help='installed game resources or Mac app')
     evaluate.add_argument('--movement-policy', type=Path)
     evaluate.add_argument('--movement-gate', type=Path)
     evaluate.add_argument('--target-policy', type=Path)
+    evaluate.add_argument('--opening-policy', type=Path)
     evaluate.add_argument('--maps', nargs='+', metavar='MAP')
     evaluate.add_argument('--seeds', nargs='+', type=int, metavar='SEED')
     evaluate.add_argument('--minutes', type=int, default=7)
+    evaluate.add_argument('--workers', type=int, default=1, help='number of maps to simulate concurrently')
     evaluate.add_argument('--output', type=Path, required=True, help='destination for the complete JSON report')
     benchmark = commands.add_parser('benchmark', help='Measure local server stability under scripted load')
     benchmark_source = benchmark.add_mutually_exclusive_group(required=True)
@@ -162,13 +171,17 @@ def main(argv=None):
             return run(args.config, language=args.language)
         elif args.command == 'bot-train':
             from .bot_training_cli import train_from_replays
-            result = train_from_replays(args.inputs, args.game, args.output_dir)
+            result = train_from_replays(args.inputs, args.game, args.output_dir,
+                                        save_demonstrations=args.save_demonstrations)
         elif args.command == 'bot-evaluate':
             from .bot_training_cli import evaluate_models
             result = evaluate_models(args)
         elif args.command == 'bot-train-gate':
             from .bot_training_cli import fit_gate
             result = fit_gate(args)
+        elif args.command == 'bot-train-opening':
+            from .bot_training_cli import fit_opening
+            result = fit_opening(args)
         elif args.command == 'multiplayer-check':
             from .multiplayer_check import run
             result = asyncio.run(run(args.state))
@@ -267,7 +280,7 @@ def main(argv=None):
                 path = diagnostics.directory(args.state.resolve(), args.diagnostic_log)
                 if path is not None:
                     diagnostics.install(path)
-                with serve_policies(args.movement_policy, args.target_policy, args.movement_gate):
+                with serve_policies(args.movement_policy, args.target_policy, args.movement_gate, args.opening_policy):
                     asyncio.run(serve_cli(args.state.resolve(), stop_on_stdin=args.stop_on_stdin,
                                           sandbox=args.sandbox, resource_client=args.resource_client))
             finally:

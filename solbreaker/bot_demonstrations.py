@@ -47,7 +47,7 @@ def _blob(data, offset):
     return data[offset:offset + size], offset + size
 
 
-def _vehicle(payload):
+def _vehicle_info(payload):
     _check(len(payload) >= 6, 'Truncated entity creation')
     entity, kind = struct.unpack_from('<IH', payload)
     if kind != 2:
@@ -61,10 +61,17 @@ def _vehicle(payload):
     _check(props[0] >= 6 and [props[i] for i in offsets] == list(range(6)),
            'Unknown Vehicle publicInfo layout')
     name, offset = _blob(props, 15)
-    _, offset = _blob(props, offset)
+    descriptor, offset = _blob(props, offset)
+    _check(len(descriptor) >= 2, 'Missing vehicle compact descriptor')
     _check(offset + 5 <= len(props) and props[offset] in (1, 2), 'Unknown vehicle team')
     _check(props[4] in (0, 1), 'Unknown vehicle activity flag')
-    return entity, name, props[offset], bool(props[4]) and struct.unpack_from('<h', props, 9)[0] > 0
+    alive = bool(props[4]) and struct.unpack_from('<h', props, 9)[0] > 0
+    return entity, name, props[offset], alive, struct.unpack_from('<H', descriptor)[0]
+
+
+def _vehicle(payload):
+    info = _vehicle_info(payload)
+    return info[:4] if info else None
 
 
 def _period(data):
@@ -94,6 +101,22 @@ def _ally_context(owner_x, owner_z, now, positions):
             sum(z for _, z in group) / count if count else None, count]
 
 
+def _append_pose(segments, context, nearby, now, x, z, restart):
+    if segments:
+        previous = segments[-1][-1]
+        dt = now - previous[0]
+        if dt == 0 and [x, z] == previous[1:]:
+            return False
+        if dt <= 0 or dt > GAP_SECONDS or math.hypot(x - previous[1], z - previous[2]) > MAX_METRES_PER_SECOND * dt:
+            restart = True
+    if restart or not segments:
+        segments.append([])
+        context.append([])
+    segments[-1].append([now, x, z])
+    context[-1].append(_ally_context(x, z, now, nearby))
+    return True
+
+
 class _Match:
     def __init__(self, meta):
         _check(meta.get('version') == VERSION and meta.get('arenaBonusType') == 1,
@@ -111,6 +134,7 @@ class _Match:
         self.avatar = self.owner = self.team = None
         self.owner_confirmed = False
         self.teams = {}
+        self.models = {}
         self.active = set()
         self.dead = set()
         self.allies = {}
@@ -142,10 +166,11 @@ class _Match:
             self.team, self.owner = struct.unpack_from('<BI', body, 40)
             _check(self.team in (1, 2) and self.owner and self.owner != self.avatar, 'Invalid recorder vehicle')
         elif kind == 5:
-            vehicle = _vehicle(body)
+            vehicle = _vehicle_info(body)
             if vehicle is None:
                 return
-            entity, name, team, alive = vehicle
+            entity, name, team, alive, compact = vehicle
+            _check(compact == self.models.setdefault(entity, compact), 'Vehicle changed model')
             _check(team == self.teams.setdefault(entity, team), 'Vehicle changed team')
             self.allies.pop(entity, None)
             if alive and entity not in self.dead:
@@ -218,19 +243,8 @@ class _Match:
                 self.impacts.add(struct.unpack_from('<I', data)[0])
 
     def position(self, now, x, z):
-        previous = self.segments[-1][-1] if self.segments else None
-        if previous is not None:
-            dt = now - previous[0]
-            if dt == 0 and [x, z] == previous[1:]:
-                return
-            if dt <= 0 or dt > GAP_SECONDS or math.hypot(x - previous[1], z - previous[2]) > MAX_METRES_PER_SECOND * dt:
-                self.new_segment = True
-        if self.new_segment:
-            self.segments.append([])
-            self.context.append([])
+        if _append_pose(self.segments, self.context, self.allies, now, x, z, self.new_segment):
             self.new_segment = False
-        self.segments[-1].append([now, x, z])
-        self.context[-1].append(_ally_context(x, z, now, self.allies))
 
     def result(self, digest):
         _check(self.owner_confirmed and self.periods == [1, 2, 3, 4], 'Incomplete Encounter owner or period sequence')

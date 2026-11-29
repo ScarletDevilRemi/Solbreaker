@@ -114,6 +114,7 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
         start = time.perf_counter()
         peaks = [0., 0.]
         occupation_ticks = Counter()
+        first_shot, first_damage = {}, {}
         intervals = round(arena.battle_seconds / arena.STEP)
         for tick in range(1, intervals + 2):
             arena.step(clock + tick * arena.STEP)
@@ -124,7 +125,11 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
                 occupation_ticks[team] += 1
             peaks[0] = max(peaks[0], capture.totals[0])
             peaks[1] = max(peaks[1], capture.totals[1])
-            arena.drain_events()
+            for event in arena.drain_events():
+                if event.kind == 'shot':
+                    first_shot.setdefault(arena.vehicles[event.actor].team, event.data['at'] - clock)
+                elif event.kind in ('impact', 'splash') and event.data['applied_damage'] > 0:
+                    first_damage.setdefault(arena.vehicles[event.actor].team, event.data['at'] - clock)
             if arena.finished_at:
                 break
         wall = time.perf_counter() - start
@@ -157,6 +162,9 @@ def run_match(game, resources, seed, minutes, policy=None, learned_team=0, confi
                     finish_reason=arena.finish_reason, seconds=round(seconds, 6), ticks=arena.step_count,
                     teams=rows, policy=dict(director.movement.stats) if director.movement else {},
                     target_policy=dict(getattr(director, 'target_policy_stats', {})),
+                    opening_policy=dict(director.opening_policy_stats),
+                    first_shot_seconds={str(t):round(v, 6) for t, v in first_shot.items()},
+                    first_damaging_hit_seconds={str(t):round(v, 6) for t, v in first_damage.items()},
                     setup_wall_seconds=round(start - setup_start, 6), step_wall_seconds=round(wall, 6),
                     simulation_speed=round(seconds/wall, 3), physics=stats['ground_physics'],
                     native_ground_steps=stats['native_physics_steps'], **({'slots': slots} if per_slot else {}))
