@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Distribution = 'Ubuntu', [string]$State, [switch]$Owned, [switch]$UseWsl, [switch]$Sandbox, [switch]$Version, [string]$ResourceClient)
+param([string]$Distribution = 'Ubuntu', [string]$State, [switch]$Owned, [switch]$UseWsl, [switch]$Sandbox, [switch]$Version, [string]$ResourceClient, [string]$MovementPolicy)
 $ErrorActionPreference = 'Stop'
 if (-not $State) { $State = Join-Path $PSScriptRoot 'data' }
 if (-not $UseWsl) {
@@ -26,6 +26,7 @@ if (-not $UseWsl) {
     if ($Owned) { $arguments += '--stop-on-stdin' }
     if ($Sandbox) { $arguments += '--sandbox' }
     if ($ResourceClient) { $arguments += @('--resource-client', $ResourceClient) }
+    if ($MovementPolicy) { $arguments += @('--movement-policy', $MovementPolicy) }
     & $python @arguments
     exit $LASTEXITCODE
 }
@@ -45,6 +46,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the WSL server address.' }
 & wsl.exe --distribution $Distribution --exec "$linuxProject/.venv/bin/python" "$linuxProject/tools/refresh_wsl_network.py" --state $linuxState --host ($hostAddress.Trim())
 if ($LASTEXITCODE -ne 0) { throw 'Could not update the WSL connection profile.' }
 $arguments = @('bash', "$linuxProject/start-server.sh", '--state', $linuxState, '--log-file', "$linuxState/server.log")
+if ($MovementPolicy) {
+    $policyPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MovementPolicy)
+    $linuxPolicy = & wsl.exe --distribution $Distribution --exec wslpath -a -u $policyPath
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot map the movement policy into WSL.' }
+    $arguments += @('--movement-policy', $linuxPolicy.Trim())
+}
 if ($Owned) { $arguments += '--stop-on-stdin' }
 if ($Sandbox) { $arguments += '--sandbox' }
 & wsl.exe --distribution $Distribution --exec @arguments

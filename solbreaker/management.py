@@ -133,6 +133,7 @@ class Settings:
     server_name: str = 'Solbreaker'
     sandbox: bool = False
     map_lighting: str = 'original'
+    movement_policy: str = ''
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -355,9 +356,13 @@ def command(action, settings, *, windows=None, interface=None, replay=None, depo
                     '-State', state, '-Owned']
             if has_prepared_copy(settings.client):
                 args += ['-ResourceClient', str(Path(settings.client).expanduser().absolute())]
+            if settings.movement_policy:
+                args += ['-MovementPolicy', str(Path(settings.movement_policy).expanduser().absolute())]
             return args + (['-Sandbox'] if settings.sandbox else [])
         args = ['bash', str(PROJECT/'start-server.sh'), '--state', state,
                 '--log-file', str(Path(state)/'server.log'), '--stop-on-stdin']
+        if settings.movement_policy:
+            args += ['--movement-policy', str(Path(settings.movement_policy).expanduser().absolute())]
         return args + (['--sandbox'] if settings.sandbox else [])
     if action == 'play':
         args = cli + ['launch-client', '--lab', client]
@@ -476,7 +481,7 @@ class Manager:
             return
         if self.busy and settings != replace(self.settings, gui_theme=settings.gui_theme):
             raise ValueError('Дождись завершения текущей операции')
-        server_fields = ('state', 'host', 'http_port', 'login_port', 'distribution', 'sandbox')
+        server_fields = ('state', 'host', 'http_port', 'login_port', 'distribution', 'sandbox', 'movement_policy')
         if (self.server is not None and self.server.running
                 and any(getattr(settings, key) != getattr(self.settings, key) for key in server_fields)):
             raise ValueError('Останови локальный сервер перед изменением его путей и адресов')

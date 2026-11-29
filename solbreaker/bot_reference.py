@@ -1,0 +1,138 @@
+"""Read a recorder's anonymous scorecard for comparison with simulated matches."""
+import json
+from pathlib import Path
+import struct
+import zipfile
+
+from .replay_inspector import ReplayError, _member
+
+
+def _varint(data, offset):
+    value = 0
+    for shift in range(0, 70, 7):
+        if offset >= len(data):
+            break
+        byte = data[offset]
+        offset += 1
+        if shift == 63 and byte > 1:
+            break
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value, offset
+    raise ValueError('Invalid replay result integer')
+
+
+def _fields(data):
+    offset = 0
+    while offset < len(data):
+        tag, offset = _varint(data, offset)
+        field, wire = tag >> 3, tag & 7
+        if not 0 < field < 2**29:
+            raise ValueError('Invalid replay result field number')
+        if wire == 0:
+            value, offset = _varint(data, offset)
+        else:
+            if wire == 2:
+                size, offset = _varint(data, offset)
+            elif wire in (1, 5):
+                size = 8 if wire == 1 else 4
+            else:
+                raise ValueError('Unsupported replay result wire type')
+            if size > len(data) - offset:
+                raise ValueError('Truncated replay result field')
+            value = data[offset:offset + size]
+            offset += size
+        yield field, value
+
+
+def _result_payload(data, arena_id):
+    # The accepted 11.22 envelope is an inert protocol-2 (arena ID, bytes)
+    # tuple. Read the specific literal form directly without a pickle VM.
+    if len(data) < 14 or data[:3] != b'\x80\x02\x8a':
+        raise ValueError('Unrecognized battle result envelope')
+    width = data[3]
+    index = 4 + width
+    if not 1 <= width <= 9 or index + 5 > len(data) or data[index] != ord('T'):
+        raise ValueError('Invalid battle result tuple')
+    if int.from_bytes(data[4:index], 'little', signed=True) != arena_id:
+        raise ValueError('Battle result belongs to a different replay')
+    size, = struct.unpack_from('<I', data, index+1)
+    start = index+5
+    if data[start+size:] != b'\x86q\x01.':
+        raise ValueError('Invalid battle result tuple ending')
+    return memoryview(data)[start:start+size]
+
+
+def _decode_result(path):
+    with zipfile.ZipFile(path) as archive:
+        for name in ('meta.json', 'battle_results.dat'):
+            if archive.namelist().count(name) != 1:
+                raise ValueError('Expected one metadata and one results member')
+        meta = json.loads(archive.read(_member(archive, 'meta.json', 65536)))
+        if meta['version'] != '11.22.0_apple':
+            raise ValueError('Expected an 11.22 native Mac replay')
+        raw = archive.read(_member(archive, 'battle_results.dat', 4 << 20))
+    header = {}
+    vehicles = []
+    for key, value in _fields(_result_payload(raw, int(meta['arenaUniqueId']))):
+        if key == 301:
+            row = dict(_fields(value))
+            participant = {k: v for k, v in _fields(row[2]) if k in (101, 102, 103)}
+            vehicles.append((row[1], participant[101], participant[102], participant[103]))
+        elif key in (1, 3, 8):
+            header[key] = value
+    if not isinstance(header[1], int) or header[1] & 65535 != meta['mapId']:
+        raise ValueError('Map differs between replay and results')
+    # The project's native result writer uses the same public counter tags.
+    owner = {k: v for k, v in _fields(header[8]) if isinstance(v, int)}
+    if owner.get(101) != int(meta['dbid']) or owner.get(102) not in (1, 2):
+        raise ValueError('Result recorder identity differs from replay metadata')
+    winner = header.get(3, 0)
+    if winner not in (0, 1, 2):
+        raise ValueError('Invalid winning team')
+    hp = owner.get(1, 0) & 0xffffffff
+    stats = dict(won=winner == owner[102], draw=winner == 0, survived=0 < hp < 2**31,
+                 shots=owner.get(4, 0), hits=owner.get(5, 0), penetrations=owner.get(7, 0),
+                 damage=owner.get(8, 0), kills=owner.get(18, 0))
+    return meta, stats, vehicles
+
+
+def _read_result(path):
+    try:
+        return _decode_result(path)
+    except (KeyError, TypeError, zipfile.BadZipFile, ReplayError) as exc:
+        raise ValueError('Incomplete or malformed native battle results') from exc
+
+
+def read_scorecard(path):
+    """Return match counters, never names, account IDs or auxiliary profile data."""
+    return _read_result(path)[1]
+
+
+def reference_roster(path):
+    """Replay-comparable team lineups, with a stable slot for the recorder."""
+    meta, stats, vehicles = _read_result(path)
+    teams = {1: [], 2: []}
+    owner = None
+    if len({v[0] for v in vehicles}) != len(vehicles):
+        raise ValueError('Duplicate replay participant')
+    for _, account, team, tank in sorted(vehicles):
+        if team not in teams or type(tank) is not int:
+            raise ValueError('Invalid replay roster')
+        if account == int(meta['dbid']):
+            if owner is not None or tank != meta['vehicleCompDescriptor']:
+                raise ValueError('Ambiguous recorder in replay roster')
+            owner = [team, len(teams[team])]
+        teams[team].append(tank)
+    if owner is None or len(teams[1]) != 7 or len(teams[2]) != 7:
+        raise ValueError('Expected a 7v7 roster containing the recorder')
+    return dict(map=meta['mapName'], teams=teams, owner_slot=owner, owner_stats=stats)
+
+
+def summarize(paths):
+    """Aggregate complete match outcomes without treating every frame as independent."""
+    rows = [read_scorecard(Path(p)) for p in paths]
+    if not rows:
+        raise ValueError('At least one replay is required')
+    return {'matches': len(rows),
+            **{key: sum(row[key] for row in rows) for key in rows[0]}}

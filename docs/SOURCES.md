@@ -17,6 +17,13 @@ The Titan H-Nd in the Mac 11.22 catalog declares one armor state above half heal
 
 ## Native Mac replays
 
+The local bot trainer reads the recorder’s movement, visible entity updates
+and timestamped game effects from selected native Encounter replays. The
+scorecard reader checks the replay identity and extracts aggregate result
+counters from the recorded battle-results message. The independent reader
+documents the field numbers used for shots, hits, damage and eliminations.
+[Battle results schema](https://github.com/eigenein/wotbreplay-parser/blob/main/src/models/battle_results.rs)
+
 The Mac App Store bundle contained metadata for 32 publisher recordings. Five identified training rooms with `arenaBonusType=2`, on `amigosville`, `canyon`, `neptune`, `pliego` and `port`. Each directory contained only `meta.json.dvpl`. The 20 complete recordings saved by the Mac client on the test machine all had `arenaBonusType=1`, ten from `11.22.0_apple` and ten from `11.19.0_apple`.
 
 The native client played Wargaming's 7×7 training-room recording on Port Bay. Game Center package `11.22.0.6639` supplies both `data.wotreplay.dvpl` and `meta.json.dvpl` under `Data/replays/port.wotbreplay/`. The two members occupied bytes 3,288,273,471 through 3,289,569,562 inclusive in volume five. Both passed the Game Center and DVPL checksum checks. The decoded metadata matched the Mac copy byte for byte. The private test paired the two decoded members in a standard replay ZIP. The 229-second stream identified build `11.22.0` and contained 51,037 position records across 17 moving entities. Its SHA-256 was `bf6ceeb07b04ae2f2889956edc1798ff7e27cdfbb18b7fc5cf4628f0de10a731`. Live battle admission on the private server still requires the build-matched protocol described above. [Publisher package manifest](https://wgus-eu.wargaming.net/api/v1/patches_chain?protocol_version=1.11&client_type=full&lang=en&metadata_version=20250723130540&metadata_protocol_version=7.10&chain_id=f4&game_installation=true&game_id=WOTB.WW.PRODUCTION&client_current_version=0) · [Game Center volume five](https://dl-wotb-gc.wargaming.net/wotb.ww.production/wds_default/patches/11.22.0.6639/wotb_11.22.0.6639_client.wgpkg.005)

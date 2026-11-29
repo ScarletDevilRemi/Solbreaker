@@ -94,10 +94,11 @@ class Arena:
                  bot_enabled=False, training=None, step_budget=None, result_id=None,
                  build_world=True, bot_roster=None, bot_game=None, bot_scene_settings=(), custom_bot_slots=False,
                  prebattle_seconds=0., sandbox_enabled=False,
-                 room_mode='encounter', room_settings=None, scenario_editor_accounts=None):
+                 room_mode='encounter', room_settings=None, scenario_editor_accounts=None, use_local_bot_policy=True):
         if (isinstance(prebattle_seconds, bool) or not isinstance(prebattle_seconds, (int, float))
                 or not math.isfinite(prebattle_seconds) or not 0 <= prebattle_seconds <= 60):
             raise ValueError('Invalid prebattle duration')
+        self.use_local_bot_policy = use_local_bot_policy
         self.prebattle_seconds = float(prebattle_seconds)
         if type(sandbox_enabled) is not bool:
             raise ValueError('Invalid sandbox setting')
@@ -5064,6 +5065,9 @@ class Arena:
                 segment = frames.encode(result.hit.part,result.hit.point,direction,state)
                 if segment is not None:
                     hit_effect = (shell.effect_index,segment)
+        choices = getattr(getattr(self, 'bot_director', None), 'contact_choices', None)
+        if choices is not None and hit_effect is not None and target is not None:
+            choices.observe(self, target, event.at)
         self.emit('impact' if direct else 'splash',event.shooter,target_id or 0,shot=event.shot,point=event.point,
                   result=result,applied_damage=damage,at=event.at,**({'raw_damage':raw} if mitigated else {}),
                   **({'blocked_damage':blocked} if blocked else {}),

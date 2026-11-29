@@ -156,6 +156,43 @@ latest successful report to `runtime/multiplayer-check.json`.
 .venv/bin/python -m solbreaker multiplayer-check --state data
 ```
 
+### Train bots from native Mac replays
+
+`bot-train` fits a short-horizon movement model from the recorder’s own driving
+and nearby teammates. Supply at least five complete 7×7 Encounter replays from
+`11.22.0_apple`. Put the paths in a local JSON array, using absolute paths or
+paths relative to the JSON file. Training holds out whole battles and compares
+the model with a constant-velocity forecast. The output includes a scorecard
+summary and an experimental opponent-choice model trained on identifiable game
+contacts. A contact identifies the tank hit. It does not establish where the
+recorder intended to aim.
+
+```sh
+game='/Applications/World of Tanks Blitz.app'
+models=runtime/bot-learning
+.venv/bin/python -m solbreaker bot-train --inputs replays.json --game "$game" --output-dir "$models"
+.venv/bin/python -m solbreaker bot-evaluate --game "$game" --movement-policy "$models/movement-policy.json" --maps rudniki fort --seeds 61001 61002 --output "$models/evaluation.json"
+.venv/bin/python -m solbreaker serve --state data --movement-policy "$models/movement-policy.json"
+```
+
+Each evaluation runs both team assignments with the same map, vehicle models
+and seed. Headless matches advance the normal arena clock without sleeping or
+rendering. The report includes wins, draws, damage, capture activity and
+simulated seconds per wall-clock second. Server bots keep using stock AI until
+you supply a model. In the desktop launcher, choose **My server → Bot movement
+model**, select `movement-policy.json` and start the server. Clear the field to
+use stock bots again. The optional `--target-policy` flag explicitly enables the
+experimental opponent choice. Native 11.22 live battle admission is still
+unavailable.
+
+To fit when the bot should use learned movement, run `bot-train-gate` with
+`--game`, `--movement-policy`, `--output-dir` and optionally `--workers`.
+It compares five controllers in paired development games. Pass the resulting
+`movement-gate.json` as `--movement-gate` alongside its movement model when
+serving or evaluating. For a comparison with historical player scores, run
+`.venv/bin/python -m solbreaker.bot_replay_evaluation --help`. This compares
+the recorder’s seat on the same map and vehicle lineups with fresh AI matches.
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.

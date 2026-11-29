@@ -8,6 +8,17 @@ import unittest
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Install the GUI extra to exercise Qt')
 class DesktopTests(unittest.TestCase):
+    def test_model_picker_supplies_optional_server_argument_and_can_be_cleared(self):
+        from solbreaker.management import command
+        field = self.window.fields['movement_policy']
+        path = str(self.root / 'local movement.json')
+        field.setText(path)
+        for windows, flag in [(False, '--movement-policy'), (True, '-MovementPolicy')]:
+            args = command('server', self.window.collect_settings(), windows=windows)
+            self.assertEqual(args[args.index(flag) + 1], path)
+        field.clear()
+        self.assertNotIn('--movement-policy', command('server', self.window.collect_settings(), windows=False))
+
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
