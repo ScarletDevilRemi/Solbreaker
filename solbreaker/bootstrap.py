@@ -34,7 +34,12 @@ def initial_regions(game, origin):
     original = yaml.safe_load(dvpl.read(game/'Data/regions_publish.yaml.dvpl'))
     regions = dict(Common=dict(original['Common']), Regions={}, ClanEmblems=original.get('ClanEmblems', {}))
     regions['Common'].update(public='false', useDefaultAccount=False, isWgniV3=False)
-    local = _local_urls(original['Regions']['Europe'], origin)
+    donor_region = original['Regions']['Europe']
+    local = _local_urls(donor_region, origin)
+    # The game opens these publisher documents from the first-run agreement screen.
+    for name in ('eula', 'privacyPolicy'):
+        if name in donor_region:
+            local[name] = donor_region[name]
     local.update(realm='us', flag='us', public='false', isWgniV3=False, isGGMAllowed=False,
                  wgnwn=origin, preferredHost='LOCAL', isVisibleOnMap=True,
                  layoutPosition=dict(x=0.52, y=0.39))
