@@ -11,7 +11,7 @@ import struct
 import xml.etree.ElementTree as ET
 
 from .dvpl import read
-from .vehicle_data import VehicleConfiguration, initial_ammunition, overlay, resolve_gun
+from .vehicle_data import VehicleConfiguration, initial_ammunition, overlay, resolve_gun, shot_parameters
 
 # Vehicle XML section -> (component catalog, slot name used by the API)
 _SECTIONS = (('chassis','chassis','chassis'),('turrets','turrets','turret'),
@@ -130,8 +130,7 @@ def _ammo_layout(game: Path, nation: str, nation_id: int, key: str, vehicle, con
         if shot.find('shell') is not None:
             shell = overlay(shell, shot.find('shell'))
         ids.append((int(shell.findtext('id'))<<8)|(nation_id<<4)|10)
-        merged_shot = gun.find('shots/'+shot.tag)
-        portion = merged_shot.findtext('defaultPortion') if merged_shot is not None else None
+        portion = shot_parameters(shot, shell).findtext('defaultPortion')
         portions.append(float(portion) if portion is not None else None)
         if shot is default:selected_cd = ids[-1]
     capacity = int(float(gun.findtext('maxAmmo')))

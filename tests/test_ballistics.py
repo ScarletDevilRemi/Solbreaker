@@ -55,6 +55,13 @@ class ArmorMaterialTests(TestCase):
                 np.testing.assert_array_equal(materials, [1])
                 np.testing.assert_array_equal(thickness, [50.])
                 np.testing.assert_array_equal(faces[0], [[0., 0., 0.], [0., 0., 1.], [1., 0., 0.]])
+        # Numbered front/rear tracks share a single armor part per side.
+        visual['#hierarchy'] = [entity(name, 0) for name in
+                                ('chassis_track_L_01', 'chassis_track_R_01', 'chassis_track_L_02',
+                                 'chassis_track_R_02', 'chassis_track_crash_R', 'chassis_track_L_lod2')]
+        parts = [part[0] for part in load([-1] * 6).parts]
+        self.assertCountEqual(parts, [hull.geometry, turret.geometry, 'chassis_track_L',
+                                      'chassis_track_R', 'chassis_track_L', 'chassis_track_R'])
         with self.assertRaisesRegex(ValueError, 'No armor definition: gun_06/99'):
             load([1, 1, 1, 99, 99, 99])
         with self.assertRaisesRegex(ValueError, 'Armor triangle crosses material indices'):

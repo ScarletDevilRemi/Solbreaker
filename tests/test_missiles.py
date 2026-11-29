@@ -35,6 +35,7 @@ class MissileTests(unittest.TestCase):
                    return_value=(('normal','shell'),('rocket','atgm'),('torpedo','torpedo'))):
             self.assertEqual(_shell_effect(None,'normal'),0)
             self.assertEqual(_shell_effect(None,'rocket',flight),1)
+            self.assertEqual(_shell_effect(None,'torpedo'),2)
             with self.assertRaises(ValueError):
                 _shell_effect(None,'rocket')
             with self.assertRaises(ValueError):

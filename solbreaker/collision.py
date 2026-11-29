@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from functools import cached_property, partial
 import math
 import os
+import re
 from pathlib import Path
 import struct
 import time
@@ -68,6 +69,14 @@ def batches(comps):
         if pg not in seen:
             seen.add(pg)
             yield value
+
+
+def track_meshes(hierarchy):
+    """Yield the active track sections using the left/right physics part names."""
+    for node, comps in active_nodes(hierarchy):
+        match = re.fullmatch(r'(chassis_track_[LR])(?:_\d{2})?', node['name'])
+        if match is not None:
+            yield match.group(1), comps
 
 
 def turretless(definition, hierarchy):
@@ -334,13 +343,12 @@ class CollisionScene:
         # lower outline supply the support layout and procedural contact prism.
         vs = scene(Path(str(definition.visual_asset)+'.sc2.dvpl'))
         vg = geometry(Path(str(definition.visual_asset)+'.scg.dvpl'))
-        for node, comps in active_nodes(vs['#hierarchy']):
-            if node['name'] not in ('chassis_track_L', 'chassis_track_R'):
-                continue
-            parts = [world_vertices(vg[b['rb.datasource']].vertices,
-                                    comps.get('TransformComponent', {})) for b in batches(comps)]
-            if parts:
-                self.tank_shapes.append((node['name'], np.concatenate(parts)))
+        tracks = {}
+        for name, comps in track_meshes(vs['#hierarchy']):
+            for batch in batches(comps):
+                mesh = vg[batch['rb.datasource']]
+                tracks.setdefault(name, []).append(world_vertices(mesh.vertices, comps.get('TransformComponent', {})))
+        self.tank_shapes.extend((name, np.concatenate(parts)) for name, parts in tracks.items())
         required = {'hull','chassis_track_L','chassis_track_R'}|({self.turret_node} if self.turret_node else set())
         if {name for name,_ in self.tank_shapes} != required:
             raise ValueError('Missing vehicle collision shapes')

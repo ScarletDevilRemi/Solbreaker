@@ -629,7 +629,7 @@ class ArmorModel:
         meshes = geometry(Path(str(definition.collision_asset)+'.scg.dvpl'))
         selected = {c.geometry:c for c in (definition.hull,definition.turret,definition.gun)}
         empty_gun = False
-        from .collision import batches, turretless
+        from .collision import batches, track_meshes, turretless
         # A casemate's turret has no armor surface; its HP and gun pivot remain.
         casemate = turretless(definition,sc['#hierarchy'])
         for node,comps in active_nodes(sc['#hierarchy']):
@@ -656,6 +656,10 @@ class ArmorModel:
                 indexed = ids[:,0] != -1
                 ids = ids[indexed,0]
                 if not ids.size:
+                    # A gun entity may contain only unassigned faces. As in a
+                    # mixed mesh, these triangles contribute no armor surface.
+                    if name == definition.gun.geometry:
+                        empty_gun = True
                     continue
                 thickness, factors = [],[]
                 for ident in ids:
@@ -673,10 +677,7 @@ class ArmorModel:
         # track surfaces as external modules, with armor from the vehicle XML.
         sc = scene(Path(str(definition.visual_asset)+'.sc2.dvpl'))
         meshes = geometry(Path(str(definition.visual_asset)+'.scg.dvpl'))
-        for node,comps in active_nodes(sc['#hierarchy']):
-            name = node['name']
-            if name not in ('chassis_track_L','chassis_track_R'):
-                continue
+        for name, comps in track_meshes(sc['#hierarchy']):
             material = definition.chassis.material('leftTrack' if name.endswith('L') else 'rightTrack')
             if material is None:
                 raise ValueError('Missing track armor')
@@ -688,7 +689,7 @@ class ArmorModel:
                 n = len(triangles)
                 self.parts.append((name,triangles,np.zeros(n,dtype=int),np.full(n,armor),np.zeros(n)))
         required = set(selected)|{'chassis_track_L','chassis_track_R'}
-        if empty_gun:
+        if empty_gun and not any(part[0] == definition.gun.geometry for part in self.parts):
             required.remove(definition.gun.geometry)
         if casemate:
             required.remove(definition.turret.geometry)

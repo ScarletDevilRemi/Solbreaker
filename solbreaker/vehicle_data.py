@@ -504,6 +504,13 @@ def resolve_gun(shared, local):
     return result
 
 
+def shot_parameters(shot, shell):
+    """11.21 stores flight and supply on each shot; 11.22 references a complete shell."""
+    if any(child.tag != 'shell' for child in shot):
+        return shot
+    return shell
+
+
 def numbers(node, path, count, *, radians=False):
     value = node.findtext(path)
     if value is None:
@@ -675,7 +682,10 @@ def _load_crew(game: Path, nation, name):
     known_roles = {'commander','gunner','driver','loader','radioman'}
     holders = []
     for member in crew:
-        if member.tag not in known_roles or member.attrib or len(member) or (member.tail or '').strip():
+        # Some resources have a stray 'radioman' between crew elements. Only
+        # text inside an element assigns a secondary role to that crew holder.
+        if (member.tag not in known_roles or member.attrib or len(member)
+                or (member.tail or '').strip() not in ('', 'radioman')):
             raise ValueError(f'Unsupported vehicle crew member: {nation}/{name}')
         roles = (member.tag, *(member.text or '').split())
         if any(role not in known_roles for role in roles) or len(set(roles)) != len(roles):
@@ -708,7 +718,9 @@ def _shell_effect(game, name, missile=None):
             # Native NativeShotEffectDict 0x7f3bb8 zeroes type+8 (enum 0x427705
             # shell=0); parser 0x7f2320 only overrides an explicit tracerType.
             # A projectile-only record (dangerousTracer) is therefore a shell.
-            expected = ('atgm',) if missile is not None else (None, 'shell')
+            # The WarDuck's water gun is an unguided HE round. Its torpedo
+            # tracer and water particle settings are carried by this effect ID.
+            expected = ('atgm',) if missile is not None else (None, 'shell', 'torpedo')
             if tracer not in expected:
                 raise ValueError(f'Unsupported projectile tracer: {tracer}')
             return index
@@ -888,6 +900,7 @@ def _load_vehicle(game: Path, nation, name, configuration, allow_movable=False):
         kind = source.findtext('kind')
         if kind not in ('ARMOR_PIERCING','ARMOR_PIERCING_CR','HOLLOW_CHARGE','HIGH_EXPLOSIVE'):
             raise ValueError('Unsupported shell kind')
+        shot = shot_parameters(shot, source)
         missile = _missile_flight(shot)
         shells.append(Shell((int(source.findtext('id'))<<8)|(nation_id<<4)|10,
             scalar(source,'caliber'),scalar(source,'damage/armor'),numbers(shot,'piercingPower',2),
@@ -1123,6 +1136,7 @@ def _load_ammunition(game: Path, nation, name, configuration):
             raise ValueError('Incomplete shell definition')
         if local_shot.find('shell') is not None:
             source = overlay(source,local_shot.find('shell'))
+        shot = shot_parameters(shot, source)
         price = source.find('price')
         if price is None:
             raise ValueError('Missing shell price')
