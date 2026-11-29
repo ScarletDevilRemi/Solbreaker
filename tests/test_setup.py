@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -97,13 +98,41 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'setup.ps1'):
                 install(self.options())
 
-    def test_mac_client_request_stops_before_modifying_state(self):
-        with patch('tools.setup.sys.platform', 'darwin'), \
-             patch('solbreaker.native_platform.platform.machine', return_value='arm64'), \
-             self.assertRaisesRegex(ValueError, 'native macOS game client'):
-            install(self.options('--client', str(self.root/'client')))
-        self.assertFalse((self.root/'state').exists())
-        self.assertFalse((self.root/'client').exists())
+    def test_macos_setup_forwards_app_or_resources_and_native_client(self):
+        app = self.root/'World of Tanks Blitz.app'
+        resources = app/'Contents/Resources'
+        resources.mkdir(parents=True)
+        (resources.parent/'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': 'net.wargaming.wotblitz.macos',
+            'CFBundleVersion': '11.22.189', 'CFBundleExecutable': 'World of Tanks Blitz'}))
+        python = self.root/'.venv/bin/python'
+        python.parent.mkdir(parents=True)
+        python.touch()
+        client = self.root/'client'
+        with (patch('tools.setup.ROOT', self.root), patch('tools.setup.sys.platform', 'darwin'),
+              patch('tools.setup.supported_host', return_value=True), patch('tools.setup.run') as run):
+            for source in (app, resources):
+                with self.subTest(source=source):
+                    args = self.options('--client', str(client))
+                    args.game = source
+                    install(args)
+                    command, = run.call_args.args
+                    self.assertEqual(command[:2], [python, self.root/'tools/setup_state.py'])
+                    options = json.loads(command[-1])
+                    self.assertEqual(options['game'], str(source.resolve()))
+                    self.assertEqual(options['client'], str(client))
+                    self.assertFalse(options['windows_client'])
+                    self.assertIsNone(options['proton'])
+                    self.assertIsNone(options['steam'])
+            run.reset_mock()
+            for extra in (('--windows-client',), ('--proton', 'proton'), ('--steam', 'steam')):
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'installed Mac app'):
+                    install(self.options('--client', str(client), *extra))
+            with self.assertRaisesRegex(ValueError, 'outside the original app'):
+                args = self.options('--client', str(app/'client'))
+                args.game = app
+                install(args)
+            run.assert_not_called()
 
     def test_windows_copy_requires_client_destination(self):
         with self.assertRaisesRegex(ValueError, '--windows-client requires --client'):

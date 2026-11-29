@@ -53,9 +53,16 @@ def install(args):
         if args.client.exists() or args.client.is_symlink():
             raise ValueError('Client directory already exists. Choose a new directory')
         if sys.platform == 'darwin':
-            from solbreaker.build_info import MACOS_CLIENT_MESSAGE
-            raise ValueError(MACOS_CLIENT_MESSAGE)
-        if not args.windows_client and (args.proton is None or args.steam is None):
+            from solbreaker.resource_source import resolve_resource_root
+            if args.windows_client or args.proton is not None or args.steam is not None:
+                raise ValueError('The native macOS game client uses the installed Mac app')
+            resources = resolve_resource_root(args.game)
+            if resources.parts[-2:] != ('Contents', 'Resources'):
+                raise ValueError('Select the World of Tanks Blitz 11.22.189 native macOS app')
+            bundle = resources.parent.parent
+            if any(path.resolve().is_relative_to(bundle) for path in (args.state, args.client)):
+                raise ValueError('Choose server state and client directories outside the original app')
+        elif not args.windows_client and (args.proton is None or args.steam is None):
             raise ValueError('Linux client requires --proton and --steam')
     if args.windows_client and args.client is None:
         raise ValueError('--windows-client requires --client')
