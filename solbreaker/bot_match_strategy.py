@@ -36,13 +36,16 @@ class MatchStrategy:
     PRESSURE = 'capture-pressure'
     FOCUS = 'capture-pressure-focus'
     ROUTE = 'capture-pressure-route'
+    CORRIDOR = 'capture-corridor'
+    CORRIDOR_PILOT = 'corridor-pilot'
+    CORRIDOR_VARIANTS = (CORRIDOR, CORRIDOR_PILOT)
     SUPPORT_FOCUS = 'capture-support-focus'
     SUPPORT_PILOT = 'capture-support-pilot'
     COMBAT_PILOT = 'combat-pilot'
     SCOREBOARD_PILOT = 'scoreboard-pilot'
-    PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT)
+    PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT, CORRIDOR_PILOT)
     FOCUS_VARIANTS = (FOCUS, SUPPORT_FOCUS, *PILOT_VARIANTS)
-    VARIANTS = (VARIANT, PRESSURE, ROUTE, *FOCUS_VARIANTS)
+    VARIANTS = (VARIANT, PRESSURE, ROUTE, CORRIDOR, *FOCUS_VARIANTS)
     # Lateral and depth offsets in units of the capture radius, ordered from
     # the team's own left to right as seen looking back toward its spawn.
     LANES = ((-.76,.15),(-.53,-.44),(-.28,.55),(0.,-.10),(.28,.55),(.53,-.44),(.76,.15))
@@ -61,6 +64,10 @@ class MatchStrategy:
         self.sides = {team: _Side() for team in sides}
         self.stats = {team: Counter() for team in sides}
         self.next_item = {}
+        self.corridors = None
+        if any(name in self.CORRIDOR_VARIANTS for name in sides.values()):
+            from .bot_capture_corridor import CaptureCorridors
+            self.corridors = CaptureCorridors()
         if self.ROUTE in sides.values():
             from .bot_objective_route import ObjectiveRoutes
             self.routes = ObjectiveRoutes()
@@ -229,6 +236,10 @@ class MatchStrategy:
             self._recovery_item(bot,now)
             apply_combat_supplies(self.director,bot,ai,now,self.stats[bot.team])
         variant = self.variants[bot.team]
+        if variant in self.CORRIDOR_VARIANTS:
+            if bot.entity_id not in self.corridors.volunteers:
+                return stock
+            return self._pressure_order(bot, now, stock, seen)
         if variant == self.COMBAT_PILOT:
             return stock
         if variant == self.SCOREBOARD_PILOT and not self._scoreboard_objective(bot.team, board, now):

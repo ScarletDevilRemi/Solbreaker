@@ -45,6 +45,9 @@ class RoomEquipmentTests(unittest.TestCase):
         game = self.game()
         raw = _bot_vehicle(game, 'japan', 'ST_B1', TOP)
         rated = _equipped(game, 'japan', 'ST_B1')
+        # A custom room can mirror a human's already-calibrated vehicle.
+        # Deriving the bot recipe must begin from the same raw modules.
+        self.assertEqual(_gear(game, rated.definition), (rated.definition, rated.rack, rated.consumables))
         host = N(definition=raw, armor=N(shell=raw.weapon.shells[0]))
         human_shell = raw.weapon.shells[0].compact_id
         accounts = [dict(id=1, nickname='Test player', team=1, shells=(human_shell, 3))]

@@ -648,7 +648,6 @@ class Arena:
                     self.time_stop_enabled = False
                     self.emit('time_stop_worker_error', reason=str(error))
         if self.training_bots:
-            from .bot_navigation import Navigation
             if self.bot_director is None:self.bot_director=BotDirector(self)
             if self.bot_director.navigation is None:
                 if self._bot_navigation_builder is None:
@@ -656,7 +655,7 @@ class Arena:
                     self._navigation_cpu_ms = 0.
                     goals={eid:self.bot_director.patrol_goal(self.vehicles[eid],self.training_bots[eid])
                            for eid in self.training_bots}
-                    self._bot_navigation_builder=Navigation.build(self.world,self.training_bots,goals)
+                    self._bot_navigation_builder=self.bot_director.build_navigation(goals)
                 cpu = time.thread_time()
                 try:
                     next(self._bot_navigation_builder)

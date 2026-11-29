@@ -446,6 +446,15 @@ class BotDirector:
                                 if policy is not None or opponent_policy is not None else None)
         self.position_policy_stats = self.position_orders.stats if self.position_orders is not None else {}
 
+    def build_navigation(self, goals):
+        from .bot_navigation import Navigation
+        nav = yield from Navigation.build(self.arena.world, self.arena.training_bots, goals)
+        strategy = self.match_strategy
+        if strategy is not None and strategy.corridors is not None:
+            teams = {team for team, name in strategy.variants.items() if name in strategy.CORRIDOR_VARIANTS}
+            yield from strategy.corridors.prepare(self, nav, teams, strategy.stats)
+        return nav
+
     def set_match_strategy(self, sides):
         from .bot_match_strategy import MatchStrategy
         from .bot_team_focus import TeamFocus
@@ -1513,6 +1522,15 @@ class BotDirector:
                 braking_acceleration=braking,align_at_stop=align,
                 stop_distance=stop)
             return
+        strategy = self.match_strategy
+        if strategy is not None and strategy.corridors is not None:
+            course = strategy.corridors.controls(self, bot, ai, now, strategy.stats.get(bot.team))
+            if course is not None:
+                waypoint, flags = course
+                self._reset_maneuver(ai)
+                ai.firing_position = None
+                bot.flags = self._avoid(bot, waypoint, flags, now)
+                return
         escape=self._margin_escape(bot,ai,now)
         if escape is not None:
             self._reset_maneuver(ai)

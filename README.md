@@ -315,7 +315,10 @@ opening seeds for confirmation after choosing a checkpoint on development games.
 To use a strategy in a local Encounter training room, pass
 `--bot-match-strategy capture-support` to `serve` or `multiplayer-check`.
 This enables it for the room's AI teammates and opponents. The Elo runner
-sets each team independently and records its tournament loadout.
+sets each team independently and records its tournament loadout. In ordinary
+strategy-enabled rooms, each bot receives equipment and ammunition compatible
+with its own vehicle, gun and available slots. Human players keep their selected
+garage loadouts.
 
 To measure how closely the model follows recorded driving, run
 `.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares

@@ -343,6 +343,7 @@ solbreaker/big_boss.py
 solbreaker/bootstrap.py
 solbreaker/bot_ai.py
 solbreaker/bot_contacts.py
+solbreaker/bot_capture_corridor.py
 solbreaker/bot_demonstrations.py
 solbreaker/bot_elo.py
 solbreaker/bot_elo_matches.py
@@ -608,6 +609,7 @@ tests/test_bot_training_output.py
 tests/test_camouflage.py
 tests/test_bot_combat.py
 tests/test_bot_contacts.py
+tests/test_bot_capture_corridor.py
 tests/test_bot_demonstrations.py
 tests/test_bot_engagement_tempo.py
 tests/test_bot_policy_evaluation.py

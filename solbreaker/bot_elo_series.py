@@ -55,6 +55,8 @@ def _checkpoint(name, path, strategy):
         sources.append('bot_ai.py')
     if strategy == MatchStrategy.ROUTE:
         sources.append('bot_objective_route.py')
+    if strategy in MatchStrategy.CORRIDOR_VARIANTS:
+        sources.extend(('bot_capture_corridor.py', 'bot_ai.py', 'arena.py'))
     source = _source(sources)
     return dict(name=name, position=_digest(path.read_bytes()) if path else None,
                 strategy=strategy, strategy_sources=source)
