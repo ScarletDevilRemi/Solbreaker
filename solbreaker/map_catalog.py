@@ -197,11 +197,13 @@ class MapSpec:
     capture_point: CapturePoint | None = None
     strategic_points: tuple[StrategicPoint, ...] = ()
     native_strategic_points: tuple[StrategicPoint, ...] | None = None
+    # Optional referee placement. Public map features keep the complete default pad lists.
+    initial_spawn_slots: tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]] | None = None
 
     def spawn(self, team, slot):
         if type(team) is not int or team not in (1, 2):
             raise ValueError("Invalid map spawn team")
-        points = self.team_spawns[team - 1]
+        points = (self.initial_spawn_slots or self.team_spawns)[team - 1]
         if type(slot) is not int or not 0 <= slot < len(points):
             raise ValueError("Map has no spawn for this team slot")
         return points[slot]

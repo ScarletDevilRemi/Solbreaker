@@ -1238,6 +1238,15 @@ class Window(QMainWindow):
                                    'В одиночном бою и владельцу комнаты доступен редактор мишеней.'))
         self.sandbox.setChecked(self.manager.settings.sandbox)
         column.addWidget(self.sandbox)
+        policy_form = QFormLayout()
+        self.bot_model_rows = []
+        for key, title in (('movement_policy', 'Модель движения ботов'), ('opening_policy', 'Модель начала боя'),
+                           ('position_policy', 'Модель выбора позиции')):
+            self.path_field(policy_form, key, tr(title), 'file')
+            self.fields[key].setPlaceholderText(tr('Пустое поле — стандартное поведение'))
+            self.fields[key].setClearButtonEnabled(True)
+            self.bot_model_rows.append(self.fields[key].parentWidget())
+        column.addLayout(policy_form)
         if not self.macos:
             column.addWidget(label(tr('Кнопка «Играть» сама запускает свой сервер. Здесь можно управлять им вручную.'), 'muted'))
         row = QHBoxLayout()
@@ -1889,6 +1898,8 @@ class Window(QMainWindow):
         self.server_label.setText(tr(status))
         owned = self.manager.server is not None and self.manager.server.running
         self.sandbox.setEnabled(not owned and not self.manager.busy)
+        for row in self.bot_model_rows:
+            row.setEnabled(not owned and not self.manager.busy)
         self.benchmark_resources_ready = resources
         prepared_state = (Path(self.fields['state'].text().strip()).expanduser()/'manifest.json').is_file()
         self.benchmark_button.setEnabled(not self.manager.busy and (resources or prepared_state))

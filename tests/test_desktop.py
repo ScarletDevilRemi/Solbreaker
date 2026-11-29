@@ -8,6 +8,29 @@ import unittest
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'Install the GUI extra to exercise Qt')
 class DesktopTests(unittest.TestCase):
+    def test_model_picker_supplies_optional_server_argument_and_can_be_cleared(self):
+        from solbreaker.management import command
+        field = self.window.fields['movement_policy']
+        path = str(self.root / 'local movement.json')
+        field.setText(path)
+        opening = str(self.root / 'local opening.json')
+        self.window.fields['opening_policy'].setText(opening)
+        position = str(self.root / 'local positioning.json')
+        self.window.fields['position_policy'].setText(position)
+        for windows, flag in [(False, '--movement-policy'), (True, '-MovementPolicy')]:
+            args = command('server', self.window.collect_settings(), windows=windows)
+            self.assertEqual(args[args.index(flag) + 1], path)
+            self.assertEqual(args[args.index('-OpeningPolicy' if windows else '--opening-policy') + 1], opening)
+            self.assertEqual(args[args.index('-PositionPolicy' if windows else '--position-policy') + 1], position)
+        (self.root / 'state').mkdir(exist_ok=True)
+        (self.root / 'state/manifest.json').write_text('{}')
+        check = command('multiplayer-check', self.window.collect_settings(), windows=False)
+        self.assertEqual(check[check.index('--movement-policy') + 1], path)
+        self.assertEqual(check[check.index('--opening-policy') + 1], opening)
+        self.assertEqual(check[check.index('--position-policy') + 1], position)
+        field.clear()
+        self.assertNotIn('--movement-policy', command('server', self.window.collect_settings(), windows=False))
+
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

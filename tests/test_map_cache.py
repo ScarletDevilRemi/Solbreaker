@@ -18,6 +18,23 @@ from solbreaker.mesh_files import MeshFiles
 from solbreaker.terrain import MapTerrain
 
 
+class MeshSerializationTests(unittest.TestCase):
+    def test_batches_preserve_scene_coordinates_and_obj_face_indices(self):
+        rng = np.random.default_rng(927)
+        vertices = rng.uniform(-1200., 1200., size=(4100, 3))
+        vertices[0] = (-0., 1e-307, np.nextafter(1., 2.))
+        faces = rng.integers(0, len(vertices), size=(4130, 3), dtype=np.int32)
+        faces[-1] = (0, 1, np.iinfo(np.int32).max)
+        expected = (''.join('v ' + ' '.join(format(float(v), '.17g') for v in row) + '\n' for row in vertices)
+                  + ''.join('f ' + ' '.join(str(int(i) + 1) for i in row) + '\n' for row in faces))
+        with tempfile.TemporaryDirectory() as directory:
+            files = MeshFiles(directory)
+            filename, created = files.mesh_with_creation_status(vertices, faces)
+            self.assertTrue(created)
+            self.assertEqual(Path(filename).read_text(), expected)
+            self.assertEqual(files.mesh_with_creation_status(vertices, faces), (filename, False))
+
+
 def fixture(root, map_id=6):
     base = root / str(map_id)
     base.mkdir()
@@ -62,11 +79,53 @@ class SlowStore(TestCacheStore):
         return super()._write(stage, key, spec, terrain)
 
 
-def acquire(cache, spec, gate, queue):
-    gate.wait(10)
+def _cache_worker(pipe, action, args):
+    with pipe:
+        pipe.send('ready')
+        if not pipe.poll(10) or pipe.recv() != 'start':
+            raise TimeoutError('Cache worker did not receive its start signal')
+        pipe.send(action(*args))
+
+
+def concurrent_cache_results(action, *args):
+    """Release two spawned cache owners together and collect both results."""
+    context = mp.get_context('spawn')
+    workers = []
+    try:
+        for _ in range(2):
+            parent, child = context.Pipe()
+            worker = context.Process(target=_cache_worker, args=(child, action, args))
+            workers.append((worker, parent))
+            with child:
+                worker.start()
+        for _, pipe in workers:
+            if not pipe.poll(10) or pipe.recv() != 'ready':
+                raise TimeoutError('Cache worker did not reach the start barrier')
+        for _, pipe in workers:
+            pipe.send('start')
+        results = []
+        for _, pipe in workers:
+            if not pipe.poll(15):
+                raise TimeoutError('Cache worker did not return its result')
+            results.append(pipe.recv())
+        for worker, _ in workers:
+            worker.join(2)
+            if worker.exitcode != 0:
+                raise AssertionError(f'Cache worker did not exit cleanly: {worker.exitcode}')
+        return results
+    finally:
+        for worker, pipe in workers:
+            pipe.close()
+            if worker.pid is not None and worker.is_alive():
+                worker.terminate()
+                worker.join(2)
+            worker.close()
+
+
+def acquire(cache, spec):
     prepared, metrics = cache.acquire(spec, MapTerrain(spec.map_root, spec))
     try:
-        queue.put(metrics['cache'])
+        return metrics['cache']
     finally:
         prepared.close()
 
@@ -164,25 +223,8 @@ class MapCacheTests(unittest.TestCase):
         self.assertTrue(path.exists())
 
     def test_two_processes_share_one_builder(self):
-        context = mp.get_context('spawn')
-        gate, queue = context.Event(), context.Queue()
-        children = [context.Process(target=acquire, args=(self.cache, self.spec, gate, queue))
-                    for _ in range(2)]
-        try:
-            for child in children:
-                child.start()
-            gate.set()
-            self.assertCountEqual((queue.get(timeout=15), queue.get(timeout=15)), ('cache_miss', 'cache_hit'))
-        finally:
-            for child in children:
-                if child.pid is None:
-                    continue
-                child.join(2)
-                if child.is_alive():
-                    child.terminate()
-                    child.join(2)
-                child.close()
-            queue.close()
+        results = concurrent_cache_results(acquire, self.cache, self.spec)
+        self.assertCountEqual(results, ('cache_miss', 'cache_hit'))
         self.assertEqual((self.cache.root / 'builds').read_text().splitlines(), ['6'])
 
 

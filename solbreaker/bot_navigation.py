@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 from .mobility import engine_acceleration, rolling_acceleration
+from .navigation_failures import UnreachableRegions
 from .navigation_cache import NavigationCache, sample_coordinates
 
 
@@ -58,6 +59,17 @@ class Search:
     effort_back: list = field(default_factory=list)
     climb_costs: bytes | None = None
     landmark_terms: tuple = ()
+    origin_generation: int = -1
+    origin_terrain: object = None
+
+
+@dataclass
+class _CaptureDestination:
+    key: tuple
+    node: int | None
+    goal: tuple | None
+    alternatives: list | None = None
+    previous_failure: Search | None = None
 
 
 class Navigation:
@@ -105,20 +117,23 @@ class Navigation:
         self.breakables = {}
         self.footprints = {}
         self.actor_slopes = {}
-        # Retained for explicit legacy callers; an engine estimate is never
-        # installed as a hard gate by build(). XML/static slope stays hard.
+        # XML chassis limits restrict individual actors. Engine traction is a
+        # separate soft path cost and never makes an otherwise legal edge impassable.
+        self.actor_terrain_cells = {}
         self.actor_climb_edges = {}
         self.actor_climb_costs = {}
         self.removed = set()
         self.generation = 0
         self.searches = {}
+        self._capture_destinations = {}
         self.queue = deque()
+        self._unreachable = UnreachableRegions()
         self.routes = OrderedDict()
         self._landmark_fields = {}
         self._edges = np.zeros(self.nx*self.nz,dtype=np.uint8)
         self._offsets = tuple(dz*self.nx+dx for dx,dz,_ in self.NEIGHBOURS)
         self._update_edges()
-        self.stats = dict(expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0,
+        self.stats = dict(expanded=0, max_expanded_per_step=0, requests=0, completed=0, failed=0, reused_failures=0,
                           path_work=0,max_work_per_step=0,reused=0,waypoint_probes=0)
 
     @classmethod
@@ -155,7 +170,8 @@ class Navigation:
                 half_length=max(half_length,float(max(abs(low[2]),abs(high[2]))))
             footprints[entity]=(half_width+.3,half_length+.3)
         radius += .3
-        slope = min(s.max_slope for s in assets)*.85
+        slope_limits = tuple(scene.max_slope * .85 for scene in assets)
+        slope = max(slope_limits)
         bounds = world.assets.bounds
         cell,nx,nz = cls.dimensions(bounds)
         radius=max(radius,cell*.72)
@@ -193,12 +209,38 @@ class Navigation:
         nav.walkable=~nav.base&(nav.counts==0)
         nav._update_edges()
         nav.footprints=footprints
+        # Restrict the shared obstacle grid by each stricter chassis' XML grade.
+        # Use the same full clearance footprint, diagonal corner and slope rules
+        # as an independently built grid. Destructibles still use the live grid.
+        profiles = {}
+        for entity, limit in zip(entities, slope_limits):
+            if limit == slope:
+                continue
+            if limit not in profiles:
+                def build_profile():
+                    blocked = yield from cls._terrain_blocked(
+                        world, bounds, cell, nx, nz, radius, limit, heights)
+                    cells = ~blocked.ravel()
+                    edges = nav._edge_masks(np.arange(nx * nz), cells, limit)
+                    return {'cells': cells, 'edges': edges}
+
+                if cache is None:
+                    profile = yield from build_profile()
+                else:
+                    key = cache.key('chassis_terrain', cell, nx, nz, radius, limit)
+                    profile = yield from cache.get(key, build_profile)
+                for values in profile.values():
+                    values.flags.writeable = False
+                profiles[limit] = profile
+            nav.actor_terrain_cells[entity] = profiles[limit]['cells']
+            nav.actor_climb_edges[entity] = profiles[limit]['edges']
         climb_costs={}
-        for entity,scene in zip(entities,assets):
+        for entity, scene, chassis_limit in zip(entities, assets, slope_limits):
             angle=nav._configured_uphill_slope(getattr(scene,'definition',None))
             if angle is None:continue
+            angle = min(angle, chassis_limit)
             nav.actor_slopes[entity]=angle
-            if angle<nav.slope:
+            if angle < chassis_limit:
                 if angle not in climb_costs:
                     if cache is None:
                         climb_costs[angle]=nav._uphill_costs(angle)
@@ -232,7 +274,7 @@ class Navigation:
         return nav
 
     @staticmethod
-    def _raster(world, bounds, cell, nx, nz, radius, height, slope, heights):
+    def _terrain_blocked(world, bounds, cell, nx, nz, radius, slope, heights):
         x0,z0,x1,z1 = bounds
         xs,zs = sample_coordinates(bounds, cell, nx, nz)
         blocked = np.zeros((nz,nx),bool)
@@ -244,6 +286,12 @@ class Navigation:
             blocked |= np.abs(other-heights) > math.tan(slope)*math.hypot(dx,dz)
             yield
         blocked |= (xs<x0+radius)|(xs>x1-radius)|(zs<z0+radius)|(zs>z1-radius)
+        return blocked
+
+    @staticmethod
+    def _raster(world, bounds, cell, nx, nz, radius, height, slope, heights):
+        x0, z0 = bounds[:2]
+        blocked = yield from Navigation._terrain_blocked(world, bounds, cell, nx, nz, radius, slope, heights)
         keys, object_offsets, all_indices = [], [0], []
         objects = [(None,world.assets.vertices,world.assets.triangles)]
         objects += [(key,obj.vertices,obj.triangles) for key,obj in world.assets.destructibles.items()]
@@ -440,6 +488,7 @@ class Navigation:
         # losing its entire frontier whenever another prop is destroyed.
         previous = self.generation
         self.generation+=1
+        self._unreachable.clear()
         for search in self.searches.values():
             if not search.done and search.generation == previous:
                 search.generation = self.generation
@@ -460,10 +509,13 @@ class Navigation:
         cells and their neighbours, not a full-map rebuild in a battle tick.
         """
         nodes=np.arange(self.nx*self.nz) if nodes is None else nodes
+        self._edges[nodes] = self._edge_masks(nodes, self.walkable.ravel(), self.slope)
+
+    def _edge_masks(self, nodes, flat, slope):
         z,x=np.divmod(nodes,self.nx)
-        flat=self.walkable.ravel();height=self.heights.ravel()
+        height=self.heights.ravel()
         masks=np.zeros(len(nodes),dtype=np.uint8)
-        limit=math.tan(self.slope)*self.cell
+        limit=math.tan(slope)*self.cell
         for bit,(dx,dz,length) in enumerate(self.NEIGHBOURS):
             xx,zz=x+dx,z+dz
             valid=(xx>=0)&(xx<self.nx)&(zz>=0)&(zz<self.nz)
@@ -478,7 +530,7 @@ class Navigation:
                     &(np.abs(height[target]-height[horizontal])<=limit)
                     &(np.abs(height[target]-height[vertical])<=limit))
             masks |= allowed.astype(np.uint8)<<bit
-        self._edges[nodes]=masks
+        return masks
 
     def _configured_uphill_slope(self, definition):
         """A healthy at-rest traction estimate, not a moving tank's hard limit."""
@@ -561,7 +613,13 @@ class Navigation:
         z=math.floor((position[2]-self.bounds[1])/self.cell)
         return z*self.nx+x if 0<=x<self.nx and 0<=z<self.nz else None
 
-    def nearest(self, position, rings=6, *, blocked=()):
+    def actor_walkable(self, entity, node):
+        if node is None or not self.walkable.ravel()[node]:
+            return False
+        cells = self.actor_terrain_cells.get(entity)
+        return cells is None or bool(cells[node])
+
+    def nearest(self, position, rings=6, *, blocked=(), entity=None):
         node=self.node(position)
         if node is None:return None
         z,x=divmod(node,self.nx)
@@ -571,13 +629,62 @@ class Navigation:
                 for dx in range(-r,r+1):
                     if max(abs(dx),abs(dz))!=r:continue
                     xx,zz=x+dx,z+dz
-                    if 0<=xx<self.nx and 0<=zz<self.nz and self.walkable[zz,xx]:
+                    if 0<=xx<self.nx and 0<=zz<self.nz:
                         candidate=zz*self.nx+xx
-                        if candidate in blocked:continue
+                        if candidate in blocked or not self.actor_walkable(entity, candidate):continue
                         rank=((self.point(candidate)[0]-position[0])**2+(self.point(candidate)[2]-position[2])**2,candidate)
                         if best is None or rank<best:best=rank
             if best is not None:return best[1]
         return None
+
+    def capture_goal(self, entity, preferred, circle, stop, blocked=(), failed=None):
+        """Resolve one Encounter order. A* still owns reachability and its tick budget."""
+        key = (self.generation, preferred, circle.position, circle.radius, stop, blocked)
+        state = self._capture_destinations.get(entity)
+        if state is None or state.key != key:
+            node = self.nearest(preferred, blocked=blocked, entity=entity)
+            usable = node is not None and circle.contains(self.point(node))
+            state = _CaptureDestination(key, node, preferred if usable else None)
+            self._capture_destinations[entity] = state
+            # An old task's exhausted search cannot reject a fresh assignment.
+            if not usable and failed is not None and failed.done and not failed.path:
+                state.previous_failure = failed
+        if state.goal is not None:
+            # Preserve the ordinary planner's retry behavior for a legal
+            # preferred endpoint. Only replacement cells advance after failure.
+            if state.alternatives is None:
+                return state.goal
+            if (failed is None or failed is state.previous_failure or not failed.done or failed.path or failed.goal != state.node
+                    or failed.generation != self.generation or failed.blocked != blocked):
+                return state.goal
+        if state.alternatives is None:
+            # Enumerate within the clipped capture rectangle once per actor,
+            # geometry generation and exclusion set. Leave room to brake inside.
+            cx, _, cz = circle.position
+            radius = max(0., circle.radius - stop)
+            x0, z0 = self.bounds[:2]
+            columns = range(max(0, math.ceil((cx-radius-x0)/self.cell-.5)),
+                            min(self.nx, math.floor((cx+radius-x0)/self.cell-.5)+1))
+            rows = range(max(0, math.ceil((cz-radius-z0)/self.cell-.5)),
+                         min(self.nz, math.floor((cz+radius-z0)/self.cell-.5)+1))
+            candidates = []
+            for z in rows:
+                for x in columns:
+                    node = z*self.nx+x
+                    if node == state.node or node in blocked or not self.actor_walkable(entity, node):
+                        continue
+                    px, _, pz = self.point(node)
+                    if (px-cx)**2 + (pz-cz)**2 <= radius**2:
+                        candidates.append(((px-preferred[0])**2 + (pz-preferred[2])**2, node))
+            state.alternatives = sorted(candidates, reverse=True)
+        # Try each endpoint at most once. An empty list leaves only the driver's
+        # existing short, clearance-checked approach until the graph changes.
+        if state.alternatives:
+            _, state.node = state.alternatives.pop()
+            state.goal = self.point(state.node)
+        else:
+            state.node = state.goal = None
+        return state.goal
 
     def traversable(self, a, b, *, blocked=(), climb_edges=None):
         az,ax=divmod(a,self.nx);bz,bx=divmod(b,self.nx)
@@ -607,6 +714,8 @@ class Navigation:
         count=max(1,math.ceil(distance/(self.cell*.25)))
         previous=self.node(start)
         if previous is None or not self.walkable.ravel()[previous]:return None
+        if climb_edges is not None and not climb_edges[previous]:
+            return None
         escaping=allow_blocked_start and previous in blocked
         if previous in blocked and not escaping:return None
         if escaping:
@@ -653,7 +762,8 @@ class Navigation:
         Explicit restart reconnects from the live position to a compatible tail.
         """
         blocked=self._blocked_snapshot(blocked)
-        a,b=self.nearest(start,blocked=blocked),self.nearest(goal,blocked=blocked)
+        a = self.nearest(start, blocked=blocked, entity=entity)
+        b = self.nearest(goal, blocked=blocked, entity=entity)
         if a is None or b is None:
             self.cancel(entity)
             return None
@@ -668,7 +778,8 @@ class Navigation:
         terms=tuple((forward,reverse,forward[b],reverse[b]) for forward,reverse in fields)
         search=Search(a,b,self.generation,[(self._estimate(a,b,terms),0.,a)],{a:0.},
                       blocked=blocked,climb_edges=climb_edges,climb_costs=climb_costs,
-                      landmark_terms=terms)
+                      landmark_terms=terms, origin_generation=self.generation,
+                      origin_terrain=self.actor_terrain_cells.get(entity))
         previous_tail=None
         if (old is not None and old.goal==b and old.route is not None
                 and old.climb_edges is climb_edges and old.climb_costs is climb_costs):
@@ -731,7 +842,9 @@ class Navigation:
         return value
 
     def step(self, budget=EXPANSIONS_PER_STEP):
-        expanded=work=0
+        expanded = work = 0
+        if self._unreachable.pending is not None and budget > 0:
+            work = self._unreachable.compact(budget, busy=bool(self.queue))
         # Count heap pops too: stale entries must not evade the frame budget.
         while self.queue and work<budget:
             entity=self.queue.popleft();s=self.searches.get(entity)
@@ -739,6 +852,18 @@ class Navigation:
             if s.generation!=self.generation:
                 # Leave a completed fallback available until the director
                 # requests a fresh search from the vehicle's live position.
+                continue
+            if (not s.expanded and self._unreachable.regions
+                    and self._unreachable.rejects(self, entity, s)):
+                # The request stays pending until its ordinary scheduler turn.
+                # Charge a unit so even a queue of known failures remains bounded.
+                s.done = True
+                s.frontier.clear()
+                s.costs.clear()
+                s.parents.clear()
+                self.stats['failed'] += 1
+                self.stats['reused_failures'] += 1
+                work += 1
                 continue
             if s.tracing:
                 # Reconstruct/cache one vertex per work unit. Long paths do
@@ -789,6 +914,7 @@ class Navigation:
                 else:self.queue.append(entity)
                 continue
             if not s.frontier or s.expanded>=self.MAX_SEARCH_NODES:
+                self._unreachable.remember(self, entity, s)
                 s.done=True;s.frontier.clear();s.costs.clear();s.parents.clear()
                 self.stats['failed']+=1;continue
             _,cost,node=heapq.heappop(s.frontier)

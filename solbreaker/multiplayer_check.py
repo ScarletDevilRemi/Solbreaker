@@ -142,11 +142,21 @@ async def check_room(lobby, players):
         require(report and report['account_id'] == account, 'a player has no saved battle report')
     lobby.rooms.sync()
     require(room.battles_count == 1, 'the room did not record exactly one completed battle')
-    return {'players': 2, 'bots': 1, 'map': arena.map_spec.key, 'steps': arena.step_count,
+    details = {'players': 2, 'bots': 1, 'map': arena.map_spec.key, 'steps': arena.step_count,
             'finish_reason': arena.finish_reason, 'player_shots': shots,
             'damage_to_opponent': list(duel_damage.values()),
             'bot_displacement_m': round(bot_distance, 2),
             'bot_shots': bot.shots, 'saved_player_reports': 2, 'room_battles': room.battles_count}
+    director = arena.bot_director
+    if director.movement is not None:
+        details['movement_policy'] = dict(director.movement.stats)
+    if director.contact_choices is not None:
+        details['opponent_choice'] = dict(director.target_policy_stats)
+    if director.opening_choices is not None:
+        details['opening_policy'] = dict(director.opening_policy_stats)
+    if director.position_orders is not None:
+        details['position_policy'] = dict(director.position_policy_stats)
+    return details
 
 
 async def run(state: Path):

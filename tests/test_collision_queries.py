@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pybullet as bullet
 
 from solbreaker.collision import CollisionWorld, Pose
 from solbreaker.battle import destructible_state
@@ -19,6 +20,18 @@ class StaticRayBatchTests(unittest.TestCase):
         self.world.cid = 17
         self.world._ray_threads = 2
 
+    def test_macos_bulk_rays_avoid_pybullet_named_semaphores(self):
+        starts = [(0., 1., 0.)] * 128
+        ends = [(0., 0., 0.)] * len(starts)
+        for platform, expected in (('darwin', 1), ('linux', 2), ('win32', 2)):
+            with (self.subTest(platform=platform), patch('solbreaker.collision.sys.platform', platform),
+                  patch('solbreaker.collision.os.sched_getaffinity', return_value={0, 1}, create=True),
+                  patch('solbreaker.collision.bullet.rayTestBatch') as batch):
+                world = CollisionWorld(None, None, incremental=True)
+                self.addCleanup(world.close)
+                world._static_rays(starts, ends)
+                self.assertEqual(batch.call_args.kwargs['numThreads'], expected)
+
     def test_only_large_batches_use_two_workers_and_preserve_results(self):
         for count, workers in ((1, 1), (127, 1), (128, 2), (512, 2)):
             with self.subTest(count=count):
@@ -29,6 +42,20 @@ class StaticRayBatchTests(unittest.TestCase):
                     self.assertIs(self.world._static_rays(starts, ends), expected)
                 batch.assert_called_once_with(starts, ends, collisionFilterMask=8,
                                               numThreads=workers, physicsClientId=17)
+
+    def test_native_single_thread_bulk_preserves_order_and_exact_hits(self):
+        cid = bullet.connect(bullet.DIRECT)
+        self.addCleanup(bullet.disconnect, cid)
+        shape = bullet.createCollisionShape(bullet.GEOM_BOX, halfExtents=(1., 1., 1.), physicsClientId=cid)
+        box = bullet.createMultiBody(baseCollisionShapeIndex=shape, physicsClientId=cid)
+        bullet.setCollisionFilterGroupMask(box, -1, 8, -1, physicsClientId=cid)
+        self.world.cid = cid
+        self.world._ray_threads = 1
+        starts = [(i / 50. - 1.5, 2., .25) for i in range(150)]
+        ends = [(x, -2., z) for x, _, z in starts]
+        hits = tuple(self.world._static_rays(starts, ends))
+        self.assertEqual({h[0] for h in hits}, {box, -1})
+        self.assertEqual(hits, tuple(self.world._static_ray(a, b) for a, b in zip(starts, ends)))
 
     def test_single_ray_retains_the_scalar_entry_point(self):
         start, end = (0., 1., 0.), (0., 0., 0.)

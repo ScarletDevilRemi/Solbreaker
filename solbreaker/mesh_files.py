@@ -14,6 +14,8 @@ import tempfile
 
 import numpy as np
 
+_OBJ_BATCH_ROWS = 4096
+
 
 def _short_windows_path(path):
     import ctypes
@@ -123,10 +125,16 @@ class MeshFiles:
         created = not path.exists()
         if created:
             with path.open('x') as stream:
-                for vertex in vertices:
-                    stream.write('v '+' '.join(format(float(v),'.17g') for v in vertex)+'\n')
-                for face in triangles:
-                    stream.write('f '+' '.join(str(int(v)+1) for v in face)+'\n')
+                vertex_line = 'v ' + ' '.join(['%.17g'] * vertices.shape[-1]) + '\n'
+                face_line = 'f ' + ' '.join(['%d'] * triangles.shape[-1]) + '\n'
+                for start in range(0, len(vertices), _OBJ_BATCH_ROWS):
+                    rows = vertices[start:start + _OBJ_BATCH_ROWS].tolist()
+                    stream.writelines(vertex_line % tuple(row) for row in rows)
+                for start in range(0, len(triangles), _OBJ_BATCH_ROWS):
+                    # OBJ indices start at one. Widen before adding to preserve
+                    # the original integer conversion at the edge of int32.
+                    rows = np.add(triangles[start:start + _OBJ_BATCH_ROWS], 1, dtype=np.int64).tolist()
+                    stream.writelines(face_line % tuple(row) for row in rows)
         return str(path), created
 
     def partition(self, vertices, triangles):

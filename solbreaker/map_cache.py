@@ -30,9 +30,9 @@ MAX_DERIVED_BYTES = 64 << 20
 INVALID = (OSError, ValueError, KeyError, TypeError, OverflowError, EOFError, zipfile.BadZipFile)
 
 
-def _try_lock(path, *, shared=False):
+def _try_lock(path, *, shared=False, existing_readonly=False):
     """Return an open file holding an OS lock, or None on contention."""
-    stream = path.open('a+b')
+    stream = path.open('rb' if existing_readonly else 'a+b')
     try:
         if os.name == 'nt':
             from .map_cache_lock_win import try_lock

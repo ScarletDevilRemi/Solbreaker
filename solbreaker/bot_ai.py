@@ -331,8 +331,26 @@ class BotDirector:
     FINISHER_RETRY_SECONDS = 8.
     FINISHER_FOCUS_SECONDS = 5.
 
-    def __init__(self, arena):
+    def __init__(self, arena, *, use_local_policy=True):
         self.arena = arena
+        self.movement = None
+        self.contact_choices = None
+        self.target_policy_stats = {}
+        load_local = use_local_policy and getattr(arena, 'use_local_bot_policy', True)
+        model_path = os.getenv('SOLBREAKER_BOT_POLICY') if load_local else None
+        gate_path = os.getenv('SOLBREAKER_BOT_GATE') if load_local else None
+        if gate_path and not model_path:
+            raise ValueError('SOLBREAKER_BOT_GATE requires SOLBREAKER_BOT_POLICY')
+        if model_path:
+            from .learned_bot import MovementPolicy
+            self.set_movement_policy(MovementPolicy.load(model_path))
+            if gate_path:
+                from .bot_gate import MovementGate
+                self.movement.gate = MovementGate.load(gate_path, self.movement.policy)
+        target_path = os.getenv('SOLBREAKER_TARGET_POLICY') if load_local else None
+        if target_path:
+            from .bot_target_policy import TargetPolicy
+            self.set_target_policy(TargetPolicy.load(target_path))
         self.navigation = None
         self.traffic = TrafficController(self)
         self.orders = BotOrders(self)
@@ -379,9 +397,45 @@ class BotDirector:
                           combat_blocked=0,combat_corridor_checks=0,
                           firing_repositions=0,finisher_switches=0)
 
+        self.position_orders = None
+        self.position_policy_stats = {}
+        self.opening_choices = None
+        self.opening_policy_stats = {}
+        opening_path = os.getenv('SOLBREAKER_OPENING_POLICY') if load_local else None
+        if opening_path:
+            from .bot_opening import OpeningPolicy
+            self.set_opening_policy(OpeningPolicy.load(opening_path).arm)
+        position_path = os.getenv('SOLBREAKER_POSITION_POLICY') if load_local else None
+        if position_path:
+            from .bot_position_policy import PositionPolicy
+            self.set_position_policy(PositionPolicy.load(position_path))
+
+    def set_position_policy(self, policy, teams=(1, 2), *, entities=None, opponent_policy=None):
+        from .bot_position_policy import PositionOrders
+        self.position_orders = (PositionOrders(self, policy, teams, entities, opponent_policy=opponent_policy)
+                                if policy is not None or opponent_policy is not None else None)
+        self.position_policy_stats = self.position_orders.stats if self.position_orders is not None else {}
+
+    def set_opening_policy(self, arm, teams=(1, 2), *, entities=None):
+        from .bot_opening import OpeningChoices
+        self.opening_choices = OpeningChoices(self, arm, teams, entities=entities) if arm is not None else None
+        self.opening_policy_stats = self.opening_choices.stats if self.opening_choices is not None else {}
+
+    def set_movement_policy(self, policy, teams=(1, 2), *, entities=None):
+        from .bot_movement import BotMovement
+        self.movement = BotMovement(policy, teams, entities=entities) if policy is not None else None
+
+    def set_target_policy(self, policy, teams=(1, 2)):
+        from .bot_contacts import ContactChoices
+        self.contact_choices = ContactChoices(policy, teams) if policy is not None else None
+        self.target_policy_stats = self.contact_choices.stats if self.contact_choices else {}
+
     def patrol_goal(self, bot, ai):
         goals = self.patrols.get(bot.entity_id, ())
-        return goals[ai.patrol_index%len(goals)] if goals else None
+        stock = goals[ai.patrol_index%len(goals)] if goals else None
+        if stock is not None and self.opening_choices is not None:
+            return self.opening_choices.goal(bot.entity_id, ai, stock)
+        return stock
 
     def _visibility_points(self, target):
         world = self.arena.world
@@ -498,6 +552,8 @@ class BotDirector:
                         ai.visible_points[target.entity_id]=point
         for eid in due:
             ai=a.training_bots[eid]
+            if self.contact_choices is not None:
+                self.contact_choices.clear_unseen(eid, ai.visible)
             if ai.target_id not in ai.visible:ai.sighted=None
 
     def _cover(self, bot, ai, threat, now):
@@ -599,6 +655,8 @@ class BotDirector:
             climb_edges=nav.actor_climb_edges.get(bot.entity_id))
 
     def observe_shot(self, shooter, now):
+        if self.contact_choices is not None:
+            self.contact_choices.observe(self.arena, shooter, now)
         if self.navigation is None:
             return
         for entity, ai in self.arena.training_bots.items():
@@ -971,7 +1029,7 @@ class BotDirector:
             # real geometry; the normal drivetrain still validates each move.
             node=nav.node(bot.pose.position)
             rays=getattr(self.arena.world,'_static_rays',None)
-            if (node is None or nav.walkable.ravel()[node]
+            if (node is None or nav.actor_walkable(bot.entity_id, node)
                     or nav.node(end) is None or rays is None):return False
             width=self._traffic_size(bot)[0]
             offsets=(-width,0.,width)
@@ -993,7 +1051,7 @@ class BotDirector:
     def _margin_escape(self, bot, ai, now):
         """Leave a conservative disc margin along the hull's current heading."""
         nav=self.navigation;node=nav.node(bot.pose.position)
-        if node is None or nav.walkable.ravel()[node]:
+        if node is None or nav.actor_walkable(bot.entity_id, node):
             ai.margin_goal=None
             return None
         x,y,z=bot.pose.position
@@ -1010,7 +1068,7 @@ class BotDirector:
         # Check two finite distances; never steer through an unavailable A*.
         for distance in (nav.radius*2.,nav.radius*3.):
             end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
-            if target is None or not nav.walkable.ravel()[target]:continue
+            if not nav.actor_walkable(bot.entity_id, target):continue
             end=(end[0],nav.point(target)[1],end[2])
             if not self._traffic_corridor_clear(bot,end):continue
             hits=rays([(x+dz*d,y+.8,z-dx*d) for d in offsets],
@@ -1264,6 +1322,7 @@ class BotDirector:
 
     def _drive(self, bot, ai, now):
         a=self.arena;nav=self.navigation
+        capture_without_endpoint=False
         ai.route_watch_obstacle=None
         ai.route_watch_entity=None
         patrol_changed=False
@@ -1287,6 +1346,8 @@ class BotDirector:
                 candidates = capturers
         previous_target=ai.target_id
         chosen=ai.choose_target(bot.pose.position,candidates)
+        if self.contact_choices is not None:
+            chosen=self.contact_choices.select(a, bot, ai, candidates, chosen, now)
         chosen=ai.target_id=self._finisher_target(bot,ai,candidates,chosen,now)
         push = self.team_pushes.get(bot.team)
         if push is not None and bot.entity_id in push.goals and push.target in ai.visible:
@@ -1309,6 +1370,8 @@ class BotDirector:
                 self.orders.abandon(bot,now)
                 nav.cancel(bot.entity_id)
                 order=self.orders.select(bot,ai,now,chosen)
+        if not seen and self.position_orders is not None:
+            order = self.position_orders.order(bot, ai, now, order)
         kind='combat' if seen else order.kind if order is not None else 'patrol'
         if kind!=ai.order_kind:
             ai.approach_ground=None;ai.next_approach_check=0.
@@ -1341,6 +1404,16 @@ class BotDirector:
             goal=ai.known[chosen][0];self._cover(bot,ai,goal,now)
         elif order is not None:
             goal=order.goal
+            if nav is not None and kind=='capture' and capture is not None:
+                blocked=frozenset(n for n,until in ai.route_bad_cells.items() if until>now)
+                search=nav.searches.get(bot.entity_id) if ai.route_kind==kind else None
+                destination=nav.capture_goal(bot.entity_id,goal,capture.point,order.stop_distance,blocked,search)
+                capture_without_endpoint=destination is None
+                if destination is not None:
+                    goal=destination
+                if ai.route_kind==kind and goal!=ai.order_goal:
+                    ai.route_kind=None
+                    ai.next_plan=0.
         else:
             goal=self.patrol_goal(bot,ai)
             if goal is None:
@@ -1448,7 +1521,10 @@ class BotDirector:
         self._prune_route_obstacles(bot,ai,now)
         blocked=frozenset(ai.route_bad_cells)
         search=nav.searches.get(bot.entity_id)
-        if now>=ai.next_plan:
+        if capture_without_endpoint:
+            if search is not None:nav.cancel(bot.entity_id)
+            search=None
+        elif now>=ai.next_plan:
             plan_goal = nav.point(search.goal) if search is not None else goal
             moved = math.hypot(plan_goal[0] - goal[0], plan_goal[2] - goal[2]) > 8.
             retry=search is not None and search.done and not search.path
@@ -1477,7 +1553,7 @@ class BotDirector:
                 # physical geometry corridor check; never chase the enemy
                 # directly through an unavailable route.
                 entry=nav.point(search.start)
-                if (node is not None and not nav.walkable.ravel()[node]
+                if (node is not None and not nav.actor_walkable(bot.entity_id, node)
                         and math.dist(entry,bot.pose.position)<=nav.radius*2.):
                     x,y,z=bot.pose.position;ex,ey,ez=entry
                     distance=math.hypot(ex-x,ez-z)
@@ -1537,8 +1613,14 @@ class BotDirector:
                     if self._drive_route_exit(bot,ai,now):return
         # Route distance, not distance to the next tiny grid segment, governs
         # braking. The normal drivetrain still determines actual acceleration.
+        coast = False
+        if self.movement is not None:
+            waypoint, coast = self.movement.travel(bot, waypoint, nav, search)
         flags=ai.controls(bot.pose,waypoint,now,closing_speed=abs(bot.speed),
             braking_acceleration=braking,stop_distance=stop,remaining_distance=remaining)
+        if coast and flags & ai.FORWARD:
+            flags &= ~ai.FORWARD
+            self.movement.stats['throttle_releases'] += 1
         bot.flags=self._avoid(bot,waypoint,flags,now)
         if self._watch_route(bot,ai,goal,waypoint,remaining,now,
                              attempted_forward=bool(flags&ai.FORWARD)):
@@ -1547,6 +1629,8 @@ class BotDirector:
     def step(self, now):
         a=self.arena;nav=self.navigation
         disabled = getattr(a, 'disabled_training_bots', ())
+        if self.movement is not None:
+            self.movement.sample(a, disabled)
         if nav:
             nav.refresh(a.world.destroyed)
             nav.step()

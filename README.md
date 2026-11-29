@@ -156,6 +156,209 @@ latest successful report to `runtime/multiplayer-check.json`.
 .venv/bin/python -m solbreaker multiplayer-check --state data
 ```
 
+### Train bots from native Mac replays
+
+`bot-train` fits a short-horizon movement model from the recorder’s own driving
+and nearby teammates. Supply at least five complete 7×7 Encounter replays from
+`11.22.0_apple`. Put the paths in a local JSON array, using absolute paths or
+paths relative to the JSON file. Training holds out whole battles and compares
+the model with a constant-velocity forecast. The output includes a scorecard
+summary and an experimental opponent-choice model trained on identifiable game
+contacts. A contact identifies the tank hit. It does not establish where the
+recorder intended to aim.
+
+```sh
+game='/Applications/World of Tanks Blitz.app'
+models=runtime/bot-learning
+.venv/bin/python -m solbreaker bot-train --inputs replays.json --game "$game" --output-dir "$models"
+.venv/bin/python -m solbreaker bot-evaluate --game "$game" --movement-policy "$models/movement-policy.json" --maps rudniki fort --seeds 61001 61002 --output "$models/evaluation.json"
+.venv/bin/python -m solbreaker serve --state data --movement-policy "$models/movement-policy.json"
+```
+
+Each evaluation runs both team assignments with the same map, vehicle models
+and seed. Headless matches advance the normal arena clock without sleeping or
+rendering. The report includes wins, draws, damage, capture activity and
+simulated seconds per wall-clock second. Set `--workers` to run multiple
+maps concurrently. Server bots keep using stock AI until
+you supply a model. In the desktop launcher, choose **My server → Bot movement
+model**, select `movement-policy.json` and start the server. Clear the field to
+use stock bots again. **Server benchmark → Test multiplayer** uses the selected
+model in its disposable training room and reports its decision counts.
+The optional `--target-policy` flag explicitly enables the
+experimental opponent choice. Native 11.22 live battle admission is still
+unavailable.
+
+To fit when the bot should use learned movement, run `bot-train-gate` with
+`--game`, `--movement-policy`, `--output-dir` and optionally `--workers`.
+It compares five controllers in paired development games. Pass the resulting
+`movement-gate.json` as `--movement-gate` alongside its movement model when
+serving or evaluating. For a comparison with historical player scores, run
+`.venv/bin/python -m solbreaker.bot_replay_evaluation --help`. This compares
+the recorder’s seat on the same map and vehicle lineups with fresh AI matches.
+Its `--opening-policy` option applies a trained opening to that seat only.
+Use `--loadouts recorded` to equip both teams with the vehicle modules the
+replay identifies and give the recorder its verified starting ammunition.
+The report lists any fallback to stock equipment. It includes per-match
+damage, rank within the team, share of team damage, direct hits and damaging
+hits. Each recorder score also includes its damage percentile against the other
+thirteen participants in the archived game. Ties count half. The HP-adjusted
+percentile uses the starting maximum HP of each vehicle and is available when
+all compared values are known. Partition summaries weight each match equally.
+The simulated recorder plays a separate battle with the same lineup. Run with `--candidate-difficulty hard` to compare the built-in normal
+and hard presets for that seat. The other thirteen bots keep their normal preset.
+Add `--spawns recorded` to match countdown positions against authored map
+pads. The evaluator changes a team's starts only when every seat has a
+unique match. Its report identifies which teams kept the standard starts.
+Add `--starting-hp recorded-friendly` to use the original friendly team's
+full starting HP. All seven tanks must have matching pre-battle HP and
+maximum HP in their public vehicle data and final scorecards, and a fresh
+countdown observation. Opponents keep their module-derived HP. The default
+uses module-derived HP for both teams.
+
+`bot-train-opening` fits the first patrol destination against full headless
+match outcomes. It takes `--game`, `--output-dir` and `--workers`. Supply its
+`opening-policy.json` to `serve` or `bot-evaluate` with `--opening-policy`.
+In **My server**, the **Bot opening model** field can be used alone or together
+with **Bot movement model**.
+For offline 15-second waypoint experiments, add `--save-demonstrations` to
+`bot-train`. It saves anonymous recorder tracks and teammate openings from
+training matches. Run `.venv/bin/python -m solbreaker.train_bot_macro --help`
+for the waypoint training options.
+
+The minimap positioning model learns from recorded movement and the results
+of headless matches. It periodically chooses a destination on the game navigation grid using
+the bot's location, recent motion, nearby teammates, game clock and map.
+To fit it, save the training-team activity along with the recorder tracks.
+
+```sh
+.venv/bin/python -m solbreaker bot-train --inputs replays.json --game "$game" --output-dir "$models" --save-demonstrations --save-team-activity
+.venv/bin/python -m solbreaker.train_bot_position --game "$game" --trajectories "$models/trajectories.json" --team-activity "$models/team-activity.json" --report "$models/training-report.json" --output-dir "$models" --workers 3
+.venv/bin/python -m solbreaker.bot_replay_evaluation --inputs replays.json --report "$models/training-report.json" --game "$game" --position-policy "$models/position-policy.json" --position-report "$models/position-training.json" --loadouts recorded --spawns recorded --partition test --jobs 2 --output "$models/position-seats.json"
+```
+
+Select `position-policy.json` under **My server → Bot positioning model** to
+try it in a local training room. The `serve`, `multiplayer-check` and
+`bot-evaluate` commands accept the same file through `--position-policy`.
+
+To train from the recorder's own path, use the trajectories saved by
+`--save-demonstrations`. This experimental model ranks minimap destinations
+by how closely they follow the player's movement at four, eight and twelve
+seconds. Training uses continuous windows with at least five metres of net
+movement at twelve seconds. Stops and loops that finish near their starting
+point fall outside that training sample. It uses the same launcher field.
+
+```sh
+.venv/bin/python -m solbreaker.train_bot_path --game "$game" --trajectories "$models/trajectories.json" --split-report "$models/training-report.json" --output "$models/path-policy.json"
+```
+
+The split report selects the original training games. For a fresh fit on
+other maps, replace `--split-report` and its path with `--hold-out-map` and
+the map keys to exclude. Maps that share the same geometry stay together.
+`--all-games` fits the deployment model on every supplied trajectory.
+`--label endpoint` uses the twelve-second destination alone for comparison.
+The command prints the model fingerprint and the number of training windows
+from each included game.
+
+For a list that mixes Mac `11.22.0_apple` recordings and unsuffixed
+`11.22.0` Encounter recordings, extract a separate trajectory file first.
+The extractor verifies each recorder and matches the build in the archive
+metadata to its stream header. This example fits a deployment model from
+the training games listed in `replays.json`.
+
+```sh
+.venv/bin/python -m solbreaker.bot_demonstrations --inputs replays.json --include-unsuffixed --output "$models/mixed-trajectories.json"
+.venv/bin/python -m solbreaker.train_bot_path --game "$game" --trajectories "$models/mixed-trajectories.json" --all-games --output "$models/mixed-path-policy.json"
+```
+
+For a team comparison against harder opposition, add `--room-difficulty hard`
+to `bot-evaluate`. Both teams receive the same difficulty in both side assignments.
+To compare two local positioning models, pass both paths to the same command.
+Each map and seed runs twice, with the models swapping teams. In the JSON
+report, `learned` uses `--position-policy` and `baseline` uses
+`--opponent-position-policy`. The report records both model fingerprints
+and each model's decision counts per match. Additional movement, opening
+or target policies apply to the `learned` team.
+With `--opponent-position-policy` alone, the `learned` team uses stock positioning.
+
+```sh
+.venv/bin/python -m solbreaker bot-evaluate --game "$game" --position-policy "$models/position-policy.json" --opponent-position-policy ./second-fit/position-policy.json --maps rudniki --seeds 61001 --output "$models/position-comparison.json"
+```
+
+To measure how closely the model follows recorded driving, run
+`.venv/bin/python -m solbreaker.bot_position_agreement --help`. It compares
+12-second movement forecasts with continuing at the recorder's previous
+velocity and staying still. It reports the average error per battle and
+verifies the trajectory, model and split fingerprints against the training report.
+
+To train just the recorder's seat, start with the files from the positioning
+run above. Each match equips both teams from its replay and uses recorded
+starting pads where the replay identifies every friendly slot. The recorder
+uses the hard preset. The other thirteen slots use normal stock bots.
+
+```sh
+seat="$models/seat-position"
+.venv/bin/python -m solbreaker.train_bot_seat_position --game "$game" --inputs replays.json --report "$models/training-report.json" --reference "$models/position-policy.json" --reference-report "$models/position-training.json" --trajectories "$models/trajectories.json" --team-activity "$models/team-activity.json" --output-dir "$seat" --workers 3
+.venv/bin/python -m solbreaker.bot_replay_evaluation --game "$game" --inputs replays.json --report "$models/training-report.json" --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --loadouts recorded --spawns recorded --difficulty hard --partition test --jobs 2 --output "$seat/held-out-replays.json"
+.venv/bin/python -m solbreaker.bot_position_agreement --game "$game" --model "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --prior-position-report "$models/position-training.json" --trajectories "$models/trajectories.json" --report "$models/training-report.json" --output "$seat/recorded-driving.json"
+```
+
+Training, model selection and confirmation use different simulator seeds on
+the training lineups. To continue an interrupted fit, repeat the trainer
+command with `--resume`. It verifies completed phases before reusing them.
+The second command evaluates the frozen policy on the
+historical test lineups. The third compares its 12-second forecasts with recorded movement
+using the original trajectories and the two linked training reports.
+Add `--transfer-only` to the trainer command to
+test those training rosters on three other Encounter maps with their standard
+starts. The generated `seat-position-policy.json` also works in the launcher's
+**Bot positioning model** field.
+
+When repeating the recorder-seat evaluation with other `--seed` values, use
+`.venv/bin/python -m solbreaker.bot_replay_summary run1.json run2.json --output pooled.json`.
+It averages seeds within each held-out game, counts each human game once and
+checks that all runs used the same lineups, available replay evidence and models.
+
+To evaluate a frozen model on new human games, put their replay paths in a
+second JSON array. Keep the original training manifest in `--inputs`.
+
+```sh
+.venv/bin/python -m solbreaker.bot_replay_evaluation --game "$game" --inputs replays.json --independent-inputs new-replays.json --report "$models/training-report.json" --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --loadouts recorded --spawns recorded --difficulty hard --output "$seat/independent.json"
+```
+
+The evaluator verifies every original stream against the frozen split. It checks
+each game's arena identity in the native recording and rejects another player's
+view of a game already present in either manifest. Output uses the
+`independent` partition. The repeated-seed summary recognizes it automatically.
+If a model was initialized with another dataset, checking that dataset for
+overlap requires its own records.
+
+For an independent Encounter recording with no final scorecard, use the
+stream comparison. It accepts 11.22.0 packaged replays and 11.22.0_apple
+recordings with a complete battle clock, a verified recorder and both
+seven-vehicle teams. The output compares twelve-second movement forecasts
+with the recorder's route. It also reports corroborated shots, visible HP
+losses attributed to the recorder and any verified terminal result.
+The final scorecard can include damage outside the recorder's visibility.
+For a packaged recording, the reader compares the full vehicle descriptor
+from the roster with every creation of that vehicle. It accepts the known
+five-byte zero extension and checks the resulting configuration against the
+installed modules. Each recorder's starting ammunition has its own check.
+
+```sh
+.venv/bin/python -m solbreaker.bot_stream_reference --game "$game" --inputs replays.json --report "$models/training-report.json" --independent-inputs new-replays.json --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --output "$seat/independent-routes.json"
+```
+
+To play each of those lineups headlessly, run the native comparison. Each
+pair gives the recorder seat hard difficulty and uses normal difficulty for
+the other thirteen seats. The model controls the recorder in the second
+room. The report includes the actual starting vehicles and ammunition,
+damage, shots, team results and route error over the time all compared
+vehicles were alive. Verified friendly start pads are required for route error.
+
+```sh
+.venv/bin/python -m solbreaker.bot_stream_battles --game "$game" --inputs replays.json --report "$models/training-report.json" --independent-inputs new-replays.json --position-policy "$seat/seat-position-policy.json" --position-report "$seat/seat-position-report.json" --seed 95021 --jobs 2 --output "$seat/independent-battles.json"
+```
+
 ### Windows x64
 
 1. Download `Solbreaker-<version>-windows-x64.zip` from the release page.

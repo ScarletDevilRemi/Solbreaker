@@ -612,6 +612,43 @@ class NativePhysicsTests(unittest.TestCase):
         self.assertEqual(world._native_physics.steps, 160)
         self.assertLess(world.poses[200].position[2], 3.)
 
+    def test_native_step_preserves_every_result_vector_and_rejects_nonfinite_recoil(self):
+        world = self.world(self.assets('flat'))
+        native = world._native_physics
+        state = world.motion[200]
+        output = StepOutput()
+        output.pose = (1., 2., 3., 4., 5., 6.)
+        output.road = (7., 8., 9., 10., 11., 12.)
+        output.motion.velocity[:] = (13., 14., 15.)
+        output.motion.suspension[:] = (16., 17., 18.)
+        output.motion.angular[:] = (19., 20.)
+        output.lean[:] = (21., 22., 23., 24.)
+        output.rest = 25.
+        output.spin[:] = (26., 27., 28.)
+        output.recoil[:] = (29., 30., 31., 32., 33., 34., 35.)
+        output.moved = output.has_recoil = 1
+
+        def step(handle, command, target):
+            C.memmove(target, C.byref(output), C.sizeof(output))
+            return 0
+
+        with (patch.object(native.library, 'solbreaker_physics_step', side_effect=step),
+              patch.object(world, '_begin_fall')):
+            result = native.move(world, 200, 0., 0., 1/60, state, None)
+            self.assertEqual(result, (Pose((1., 2., 3.), 4., 5., 6.), True, 25.))
+            self.assertEqual(world._road_poses[200], Pose((7., 8., 9.), 10., 11., 12.))
+            self.assertEqual(state.velocity, (13., 14., 15.))
+            self.assertEqual(state.suspension_velocity, (16., 17., 18.))
+            self.assertEqual(state.support_angular_rates, (19., 20.))
+            self.assertEqual(world._lean_states[200], (21., 22., 23., 24.))
+            self.assertEqual(world.short_flight_spins[200], (26., 27., 28.))
+            self.assertEqual(world.last_wall_recoil, dict(entity=200, normal=(29., 30.), closing_speed=31.,
+                                                         rebound_speed=32., velocity=(33., 34., 35.)))
+            output.has_recoil = 0
+            output.recoil[-1] = float('nan')
+            with self.assertRaisesRegex(RuntimeError, 'Nonfinite native physics result'):
+                native.move(world, 200, 0., 0., 1/60, state, None)
+
     def test_oblique_wall_contact_turns_and_keeps_tangent_motion(self):
         assets = self.assets('wall')
         assets.vertices = box((-30.,0.,4.), (30.,3.,4.25))
