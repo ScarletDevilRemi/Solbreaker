@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import shlex
 import subprocess
@@ -44,7 +45,8 @@ def main():
                     *('/I'+str(folder.resolve()) for folder in includes), str(source),
                     '/link', str(library.resolve()), '/OUT:'+str(artifact)]
             else:
-                link_mode = ['-bundle', '-undefined', 'dynamic_lookup'] if args.platform == 'darwin' else ['-shared']
+                link_mode = (['-arch', platform.machine(), '-bundle', '-undefined', 'dynamic_lookup']
+                             if args.platform == 'darwin' else ['-shared'])
                 command = [*compiler, '-O2', '-g0', *link_mode, '-fno-fast-math', '-ffp-contract=off',
                     *(['-static-libgcc'] if windows else ['-fPIC']),
                     *('-I'+str(folder.resolve()) for folder in includes), str(source),

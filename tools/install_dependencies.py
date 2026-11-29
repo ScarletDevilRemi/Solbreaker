@@ -105,6 +105,9 @@ def project_matches(stamp):
 def pip_command(arguments, *, python=None, cppflags=()):
     environment = {k: v for k, v in os.environ.items() if not k.startswith('PIP_')}
     environment['PIP_CONFIG_FILE'] = os.devnull
+    if python is not None:
+        # PEP 517 backends may spawn an executable installed next to this interpreter.
+        environment['PATH'] = os.pathsep.join([str(Path(python).parent), *os.get_exec_path(environment)])
     if cppflags:
         environment['CPPFLAGS'] = ' '.join([environment.get('CPPFLAGS', ''), *cppflags]).strip()
     subprocess.run([str(python or sys.executable), '-m', 'pip', '--isolated', '--disable-pip-version-check',
