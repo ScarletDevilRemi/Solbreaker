@@ -22,6 +22,7 @@ docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
 examples/network-public.toml
 launch-gui.cmd
+launch-gui.command
 launch-gui.ps1
 launch-gui.sh
 launch-gui.vbs
@@ -459,6 +460,7 @@ solbreaker/native/sim_core/src/support_slice.rs
 solbreaker/native/support_checks/_support_checks.pyx
 solbreaker/native/windows_profile.S
 solbreaker/native_physics.py
+solbreaker/native_platform.py
 solbreaker/native_rooms.py
 solbreaker/navigation_cache.py
 solbreaker/network.py
@@ -589,6 +591,7 @@ tools/build_support_checks.py
 tools/create-shortcut.vbs
 tools/install_dependencies.py
 tools/launch_gui.pyw
+tools/launcher-python.sh
 tools/package_source.py
 tools/rapier_fixture.py
 tools/refresh_wsl_network.py
