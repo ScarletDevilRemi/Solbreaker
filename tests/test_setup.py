@@ -1,6 +1,9 @@
 """Installer preflight and resumable setup regressions."""
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import plistlib
 from tempfile import TemporaryDirectory
@@ -21,6 +24,37 @@ class SetupTests(unittest.TestCase):
     def options(self, *extra):
         return parser().parse_args(['--game', str(self.game), '--state', str(self.root/'state'),
                                     '--skip-build', '--skip-dependencies', *extra])
+
+    def test_setup_output_uses_english_by_default_and_honors_russian(self):
+        from solbreaker.cli import main
+        from solbreaker.resource_source import VehicleCatalogError
+        from solbreaker.setup_progress import report_copy
+
+        missing = Path('техника/missing.xml.dvpl')
+        for language, progress, diagnostic in (
+            (None, 'Copying game resources — 1 of 2 MiB',
+             'The selected game build is missing this vehicle catalog file: '),
+            ('ru', 'Копируем ресурсы игры — 1 из 2 МиБ',
+             'В выбранной сборке отсутствует файл каталога техники '),
+        ):
+            with self.subTest(language=language), patch.dict(os.environ):
+                if language is None:
+                    os.environ.pop('SOLBREAKER_LANGUAGE', None)
+                else:
+                    os.environ['SOLBREAKER_LANGUAGE'] = language
+                out, err = io.StringIO(), io.StringIO()
+                with (redirect_stdout(out), redirect_stderr(err),
+                      patch('solbreaker.bootstrap.prepare', side_effect=VehicleCatalogError(missing))):
+                    report_copy(1 << 20, 2 << 20)
+                    with self.assertRaises(SystemExit) as exit_status:
+                        main(['init', '--game', str(self.game)])
+                self.assertEqual(exit_status.exception.code, 1)
+                stage, failure = map(json.loads, out.getvalue().splitlines())
+                self.assertEqual(stage, dict(event='setup_progress', message=progress,
+                                             completed=1 << 20, total=2 << 20))
+                self.assertEqual(failure, dict(event='vehicle_catalog_error',
+                                               message=diagnostic + missing.as_posix()))
+                self.assertIn(failure['message'], err.getvalue())
 
     def test_additional_client_locales_keep_stock_labels_and_get_solbreaker_keys(self):
         import yaml

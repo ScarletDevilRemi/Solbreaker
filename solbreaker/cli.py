@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__
 from .resource_source import VehicleCatalogError
-from .setup_progress import report_catalog_error
+from .setup_progress import cli_text, report_catalog_error
 
 
 def main(argv=None):
@@ -77,7 +77,7 @@ def main(argv=None):
     prepare_client.add_argument('--windows', action='store_true')
     prepare_client.add_argument('--proton', type=Path)
     prepare_client.add_argument('--steam', type=Path)
-    depot = commands.add_parser('manage-depot', help=argparse.SUPPRESS)
+    depot = commands.add_parser('manage-depot', help='Stage or clean up a verified Steam depot download')
     depot.add_argument('phase', choices=('stage', 'cleanup'))
     depot.add_argument('--receipt', type=Path, required=True)
     depot.add_argument('--resources', type=Path, required=True)
@@ -234,8 +234,8 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except VehicleCatalogError as error:
         report_catalog_error(error)
-        parser.exit(1, f'Error: {error}\n')
+        parser.exit(1, f'Error: {cli_text(error)}\n')
     except (OSError, ValueError) as error:
-        parser.exit(1, f'Error: {error}\n')
+        parser.exit(1, f'Error: {cli_text(error)}\n')
     except KeyboardInterrupt:
         return
