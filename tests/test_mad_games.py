@@ -290,6 +290,21 @@ class MadGamesTests(TestCase):
         self.assertTrue(arena._track_contact(contact, 17.))
         self.assertTrue(track.broken)
 
+    def test_substep_contact_after_a_same_frame_track_repair(self):
+        arena = self.arena('encounter')
+        vehicle, shooter = arena.vehicle_for(1), arena.vehicle_for(2)
+        part = 'chassis_track_L'
+        track = vehicle.tracks[part] = TrackState(TrackSpec(100., 50., 30., 1.))
+        track.damage(70., 8.)
+        arena._repair_tracks(vehicle, 9.)
+        contact = SimpleNamespace(target=vehicle.entity_id, shooter=shooter.entity_id, penetrated=True,
+                                  hit=SimpleNamespace(part=part), shell=SimpleNamespace(damage_devices=10.),
+                                  shot=1, at=9. - arena.STEP / 2)
+        self.assertTrue(arena._track_contact(contact, 9.))
+        self.assertEqual((track.health, track.last_damage_at), (90., 9.))
+        with self.assertRaisesRegex(ValueError, 'backwards'):
+            track.advance(8.)
+
     def dash_arena(self):
         arena = self.arena(mad_games.MODE)
         vehicle = arena.vehicle_for(1)

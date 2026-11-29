@@ -1495,9 +1495,13 @@ class Arena:
         damage = contact.shell.damage_devices
         if damage <= 0:
             return
-        # Projectile substeps accumulate floating-point time independently of
-        # the fixed grid. Clip only that numerical boundary drift.
+        # The motion pass and bot controls run before projectile contacts.
+        # A landing or a repair kit may already have advanced this vehicle's
+        # tracks to the end of this same frame.
         at = max(self.module_clock, min(now, contact.at))
+        for track in target.tracks.values():
+            if track.last_advanced_at is not None:
+                at = max(at, min(now, track.last_advanced_at))
         self._advance_tracks(target, at)
         state = target.tracks[contact.hit.part]
         if self.mad_games_mode:
