@@ -6,6 +6,7 @@ from hashlib import sha256
 from importlib import metadata, util
 import inspect
 import json
+import math
 import os
 import platform
 import re
@@ -230,14 +231,72 @@ def _validate(row, case, arm, rival, model, provenance, entry):
         raise ValueError('Evaluation receipt has invalid opening, physics or finish evidence')
 
 
+def _read_run(root):
+    """Read one committed PPO or population parent. In-flight proposals are never selectable."""
+    from .neural_training import _artifact, read_checkpoint
+    try:
+        return read_checkpoint(root)
+    except ValueError:
+        from .neural_population import FORMAT
+        state = json.loads((root / 'state.json').read_bytes())
+        if not isinstance(state, dict) or state.get('format') != FORMAT:
+            raise
+
+    from .neural_population_games import _CADENCE
+    from .neural_subspace import MAX_DIMENSIONS
+
+    def integer(value, lo, hi):
+        return type(value) is int and lo <= value <= hi
+
+    for key, suffix in [('base', 'policy.npz'), ('model', 'policy.npz'), ('position', 'position.json'),
+                        ('capture_routes', 'routes.json')]:
+        if not re.fullmatch(r'artifacts/[a-f0-9]{64}\.' + re.escape(suffix), str(state.get(key))):
+            raise ValueError('Invalid population checkpoint artifact')
+    config, center = state.get('configuration'), state.get('center')
+    if not isinstance(config, dict):
+        raise ValueError('Invalid population configuration')
+    maps, radius = config.get('maps'), config.get('radius')
+    if (not integer(config.get('seed'), 0, 2**63-1) or not integer(config.get('dimensions'), 1, MAX_DIMENSIONS)
+            or not integer(config.get('pairs'), 1, 32) or not integer(config.get('blocks'), 1, 64)
+            or type(radius) not in (int, float) or not 0 < radius <= 100
+            or not isinstance(maps, list) or not maps or not all(isinstance(k, str) and k for k in maps)
+            or len(set(maps)) != len(maps) or not isinstance(center, list) or len(center) != config['dimensions']
+            or not all(type(x) in (int, float) and math.isfinite(x) for x in center)
+            or not _HEX.fullmatch(str(state.get('basis_sha256', '')))):
+        raise ValueError('Invalid population configuration, subspace or parent coefficients')
+    generation, accepted, matches = (state.get(k) for k in ('generation', 'accepted', 'matches'))
+    if (type(generation) is not int or generation < 0 or not integer(accepted, 0, generation)
+            or type(matches) is not int or matches < generation
+            or not isinstance(state.get('opponents'), list) or not state['opponents']
+            or state['opponents'][0] != state['base']
+            or (not accepted and (any(center) or state['model'] != state['base']))):
+        raise ValueError('Invalid committed population progress')
+    if generation:
+        result = json.loads((root / f'generation-{generation:05}' / 'result.json').read_bytes())
+        if (not isinstance(result, dict) or result.get('generation') != generation
+                or not isinstance(result.get('chosen'), str) or not isinstance(result.get('weights'), dict)
+                or not isinstance(result.get('coefficients'), dict)
+                or result['weights'].get(result['chosen']) != state['model']
+                or result['coefficients'].get(result['chosen']) != center):
+            raise ValueError('Population parent differs from its committed generation')
+    elif matches:
+        raise ValueError('Unstarted population run has committed games')
+    # The population runner permanently retains both the founder and all promoted parents.
+    for ref in {state['base'], state['model']}:
+        _artifact(root, ref)
+    return dict(state, initial_model=state['base'], configuration=dict(config, decision_seconds=_CADENCE))
+
+
 def _training_identity(state):
     # A growing run changes its current model, but its starting weights and settings stay fixed.
     initial = state.get('initial_model') or state['opponents'][0]
-    return _digest(dict(initial=initial, configuration=state['configuration']))
+    identity = dict(initial=initial, configuration=state['configuration'])
+    if state.get('format') == 'solbreaker-neural-population-v1':
+        identity.update(format=state['format'], basis_sha256=state['basis_sha256'])
+    return _digest(identity)
 
 
 def _bind_inputs(root, output, state, arms):
-    from .neural_training import read_checkpoint
     path = output / 'checkpoints.json'
     bound = json.loads(path.read_bytes()) if path.exists() else {}
     if not isinstance(bound, dict) or set(bound) - {'trained', 'initial', 'position', 'capture_routes'}:
@@ -251,6 +310,8 @@ def _bind_inputs(root, output, state, arms):
                 raise ValueError('Evaluation incumbent differs from the frozen checkpoint')
         elif key in bound:
             ref = bound[key]
+            if key == 'initial' and 'base' in state and ref != state['initial_model']:
+                raise ValueError('Evaluation initial model differs from the population starting policy')
         else:
             ref = (state.get('initial_model') or state['opponents'][0]) if key == 'initial' else state['model']
         try:
@@ -259,7 +320,10 @@ def _bind_inputs(root, output, state, arms):
             # The trainer may commit and collect an unpinned latest checkpoint before the first open.
             if key != 'trained' or key in bound:
                 raise
-            ref = read_checkpoint(root)['model']
+            latest = _read_run(root)
+            if _training_identity(latest) != _training_identity(state):
+                raise ValueError('Training run changed while freezing its evaluation checkpoint')
+            ref = latest['model']
             result[key] = _pin(root, output, ref, suffix)
         bound[key] = ref
     return result, bound
@@ -278,7 +342,7 @@ def evaluate(
     arms=('incumbent', 'scripted', 'initial', 'trained'),
     progress=print,
 ):
-    from .neural_training import read_checkpoint, _worker_environment
+    from .neural_training import _worker_environment
     from .bot_stream_battles import _isolated_map
 
     if type(workers) is not int or not 1 <= workers <= 64:
@@ -288,12 +352,12 @@ def evaluate(
     root, output = Path(run_dir), Path(output)
     if root.resolve() == output.resolve():
         raise ValueError('Use a separate directory for evaluation results')
-    state = read_checkpoint(root)
+    state = _read_run(root)
     if seed == state['configuration']['seed']:
         raise ValueError('Use a dedicated evaluation seed')
     blocks = len(maps) if blocks is None else blocks
     cases = plan_openings(maps, seed, blocks)
-    # Training opening seeds are in the lower 32 bits. Derive a disjoint native seed namespace.
+    # PPO, evaluation and population openings occupy distinct native seed namespaces.
     for case in cases:
         case['seed'] = case['seed'] | (1 << 32)
     from .map_catalog import load_map_spec

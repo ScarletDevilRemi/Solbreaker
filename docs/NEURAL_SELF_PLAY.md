@@ -175,3 +175,25 @@ runs=runtime/neural-self-play
 ```
 
 The comparison verifies each frozen candidate, matched opening, native entry fingerprint and sealed outcome. It recomputes one stock-anchored ladder, counts calibration games once, and reports how often each candidate scored higher or lower than the original pilot on the same assignment. Repeated games on these known development openings are useful for checkpoint selection. A strength claim needs independent games on fresh openings.
+
+## Train directly on greedy native match outcomes
+
+The population trainer starts from an existing PPO checkpoint and changes the recurrent actor's two output projections. The GRU, vehicle encoders, team critic, menu and native controllers keep the pilot architecture. A coefficient vector and a fixed random basis reconstruct each ordinary numeric checkpoint. The trainer searches opposite perturbations along the same direction. Every candidate including the parent plays both sides of identical native openings. A win is worth 1, a draw 0.05 and a loss 0. The highest-scoring challenger must also outscore its parent on fresh training openings before the trainer saves it as the new parent.
+
+Start or resume with the same local installation. `--generations` is an absolute stopping target. Omit it to keep training. Ctrl-C interrupts a run. Resuming rechecks completed room receipts and plays the missing games in the current generation. Keep the same worker code, resources and numerical basis for a partially completed stage.
+
+```sh
+cd /Users/tianlehe/Documents/ChatGPT/rat
+py=.venv/bin/python
+game='/Applications/World of Tanks Blitz.app'
+runs=runtime/neural-self-play
+search="$runs/population-repeat"
+"$py" -u -m solbreaker.neural_population train --game "$game" --run "$search" \
+  --baselines-from "$runs/pilot" --maps rudniki fort desert_train canyon pliego lumber \
+  --seed 417603 --dimensions 24 --radius 1 --pairs 3 --blocks 2 --workers 8 --generations 8
+"$py" -u -m solbreaker.neural_population resume --game "$game" --run "$search" --workers 8 --generations 8
+"$py" -u -m solbreaker neural evaluate --game "$game" --run "$search" --arms trained \
+  --maps holland lagoon plant --seed 719384 --workers 8 --output "$runs/population-repeat-evaluation"
+```
+
+The original PPO pilot stays archived. The population run stores the accepted weights, coefficient vector, basis fingerprint, frozen opponents and completed generation in `state.json`. The recorded proposals and sealed game results explain each training decision. The training seed namespace is disjoint from stock-anchored evaluation. Repeated evaluation on the three development openings supports checkpoint selection, and fresh openings are reserved for a strength claim.

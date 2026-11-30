@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from solbreaker import neural_evaluation as evaluation
+from solbreaker.neural_training import read_checkpoint
 
 
 class EvaluationCacheTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class EvaluationCacheTests(unittest.TestCase):
                           model=self.store(b'trained', 'policy.npz'))
         self.engine = {'sources': {'arena.py': 'old'}}
         self.rooms = 0
-        self.patch('solbreaker.neural_training.read_checkpoint', return_value=self.state)
+        self.reader = self.patch('solbreaker.neural_training.read_checkpoint', return_value=self.state)
         self.patch('solbreaker.neural_training._worker_environment', side_effect=nullcontext)
         self.patch('solbreaker.map_catalog.load_map_spec', return_value=SimpleNamespace(geometry_path=self.geometry))
         self.patch('solbreaker.neural_evaluation._engine', side_effect=lambda *args: self.engine)
@@ -122,6 +123,81 @@ class EvaluationCacheTests(unittest.TestCase):
             self.run_eval('scripted', 'initial')
         self.assertEqual(self.rooms, 8)
         self.assertNotIn('initial', json.loads((self.output / 'checkpoints.json').read_bytes()))
+
+    def population(self):
+        from solbreaker.neural_population import FORMAT
+        self.reader.side_effect = read_checkpoint
+        base = self.state['opponents'][0]
+        return dict(format=FORMAT, configuration=dict(seed=7, maps=['fort'], dimensions=2, blocks=1,
+                                                      radius=1., pairs=1),
+                    position=self.state['position'], capture_routes=self.state['capture_routes'],
+                    opponents=[base], base=base, model=base, basis_sha256='a'*64,
+                    generation=0, matches=0, accepted=0, center=[0., 0.])
+
+    def commit_population(self, state):
+        if state['generation']:
+            where = self.run / f"generation-{state['generation']:05}"
+            where.mkdir(exist_ok=True)
+            result = dict(generation=state['generation'], chosen='plus-00', weights={'plus-00':state['model']},
+                          coefficients={'plus-00':state['center']})
+            (where / 'result.json').write_text(json.dumps(result))
+        (self.run / 'state.json').write_text(json.dumps(state))
+
+    def test_population_selects_committed_parent_and_exact_founder_and_reuses_frozen_rooms(self):
+        state = self.population()
+        first = self.state['model']
+        state.update(generation=1, matches=8, accepted=1, model=first, center=[.1,.2])
+        self.commit_population(state)
+        later = self.store(b'future approved policy','policy.npz')
+        # A provisional/unfinished generation never enters the evaluator.
+        proposals = self.run / 'generation-00002' / 'proposals'
+        proposals.mkdir(parents=True)
+        (proposals / 'unapproved.npz').write_bytes(b'unapproved')
+        result = self.run_eval('initial', 'trained')
+        self.assertEqual((result['initial_model'],result['model']), (state['base'], first))
+        self.assertEqual(json.loads((self.output/'openings.json').read_bytes())['decision_seconds'], 4.)
+        for arm in ('trained','initial'):
+            digest = Path(first if arm == 'trained' else state['base']).name.split('.')[0]
+            self.assertEqual(json.loads((self.output/f'{arm}-stock-000.json').read_bytes())['policy_sha256'], digest)
+        self.assertEqual(self.rooms, 16)
+        state.update(generation=2, matches=16, accepted=2, model=later, center=[.1,.5])
+        self.commit_population(state)
+        self.assertEqual(self.run_eval('initial', 'trained'), result)
+        self.assertEqual(self.rooms, 16)
+        self.output = self.output.with_name('fresh')
+        self.assertEqual(self.run_eval('trained')['model'], later)
+
+    def test_population_invalid_base_parent_progress_or_model_fails_before_scheduling(self):
+        state = self.population()
+        for change in (dict(format='wrong'),dict(base='../file'),dict(generation=True),dict(matches=1),
+                       dict(center=[1.,0.]),dict(basis_sha256='not-a-digest'),
+                       dict(configuration={**state['configuration'],'dimensions':3})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.commit_population({**state,**change})
+                self.run_eval('trained')
+        state.update(generation=1,accepted=1,matches=10,center=[.5,.2],model=self.state['model'])
+        self.commit_population(state)
+        (self.run/'state.json').write_text(json.dumps({**state,'model':state['base']}))
+        with self.assertRaisesRegex(ValueError,'committed generation'):
+            self.run_eval('trained')
+        self.commit_population(state)
+        (self.run / state['model']).write_bytes(b'corrupted')
+        with self.assertRaisesRegex(ValueError,'artifact changed'):
+            self.run_eval('trained')
+        self.assertEqual(self.rooms, 0)
+
+    def test_population_and_ppo_have_distinct_identities_and_new_basis_cannot_reuse_cache(self):
+        state = self.population()
+        self.commit_population(state)
+        self.run_eval('scripted')
+        normalized = evaluation._read_run(self.run)
+        ppo = dict(configuration=normalized['configuration'], initial_model=state['base'])
+        self.assertNotEqual(evaluation._training_identity(normalized), evaluation._training_identity(ppo))
+        state['basis_sha256'] = 'b'*64
+        self.commit_population(state)
+        with self.assertRaisesRegex(ValueError, 'source training run'):
+            self.run_eval('trained')
+        self.assertEqual(self.rooms,8)
 
     def test_worker_checks_binaries_and_asset_file_bytes_again(self):
         expected = dict(sources={'arena.py': 'different'})
