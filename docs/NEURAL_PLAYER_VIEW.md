@@ -2,6 +2,8 @@
 
 The project has two runnable training paths. The offline visual actor learns from displayed pixels and labeled game inputs. The native seven-a-side MAPPO trainer learns movement from game outcomes and can now start at first contact. Connecting the visual actor to a complete playable seat remains open.
 
+The [end-to-end model design and overnight plan](NEURAL_END_TO_END.md) specifies how the proposed actor represents its own tank, identifies visible opponents, and uses the season's replay collection.
+
 ## What the replay tells us
 
 In the owner's 11.22 BZ-166 replay, the Mac client showed a chase view at playback 2:14 and the game's red interior shading and dotted reticle at 2:20. A local capture preserved each original 2560×1440 frame. The player-view loader reads both, preserving a center crop from the original image before downsizing the wide view. The two observations begin separate recurrent sequences because the intervening frames were omitted.
