@@ -1,12 +1,15 @@
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from solbreaker.base_capture import BaseCapture, CapturePoint
+from solbreaker.bot_elo_matches import PolicySpec
+from solbreaker.bot_match_strategy import MatchStrategy
 from solbreaker.bot_navigation import Navigation
 from solbreaker.neural_arena import (ACTION_DIM, MENU_OFFSET, MEMORY_DIM, OBS_DIM, ScriptedPolicy,
-                                    TeamController, _reachable, observation_batch)
+                                    TeamController, _participant, _reachable, collect_game, observation_batch)
 
 
 class Grid:
@@ -46,6 +49,49 @@ def fixture():
 
 
 class NeuralArenaTests(unittest.TestCase):
+    def test_optional_combat_controller_only_augments_active_movement_policies(self):
+        neural = ScriptedPolicy()  # An already-loaded actor uses the same binding as a frozen neural opponent.
+        route = object()
+        incumbent = PolicySpec('incumbent', tactical=MatchStrategy.WIN_SEEKING, capture_route=route)
+        for native in (incumbent, 'stock', MatchStrategy.COMBAT_PILOT):
+            self.assertEqual(_participant(native, None, 'opponent', 'supplies'),
+                             _participant(native, None, 'opponent', 'stock'))
+        base = PolicySpec('named', position=object(), opening=object())
+        augmented, actor = _participant(neural, base, 'neural', 'supplies')
+        self.assertIs(actor, neural)
+        self.assertIs(augmented.position, base.position)
+        self.assertIs(augmented.opening, base.opening)
+        self.assertEqual(augmented.tactical, MatchStrategy.SUPPLIES_ONLY)
+        self.assertIsNone(base.tactical)
+        explicit = PolicySpec('custom', tactical=MatchStrategy.SUPPORT_PILOT)
+        self.assertIs(_participant(neural, explicit, 'neural', 'supplies')[0], explicit)
+        with self.assertRaisesRegex(ValueError, 'exclusive ownership'):
+            _participant(neural, incumbent, 'neural', 'supplies')
+
+    def test_each_side_reports_its_configured_strategy_and_actual_supply_use(self):
+        actor = ScriptedPolicy()
+        incumbent = PolicySpec('incumbent', tactical=MatchStrategy.WIN_SEEKING, capture_route=object())
+        def room(game, map_key, seed, lineup, side, first, second, *, on_start):
+            director = NS(neural_teams={}, arena=NS(started=5.))
+            on_start(director, [])
+            self.assertEqual((first.tactical, second.tactical), expected)
+            return dict(winner=0, activity=dict(consumable_uses={1: {'berserk': 1}, 2: {'berserk': 3}},
+                                                tactical={2: {'shell_switches': 4}}))
+        supplies = MatchStrategy.SUPPLIES_ONLY
+        for mode, rival, expected in (({}, 'stock', (None, None)),
+                                      ({'combat_controller': 'supplies'}, 'stock', (supplies, None)),
+                                      ({'combat_controller': 'supplies'}, actor, (supplies, supplies)),
+                                      ({'combat_controller': 'supplies'}, incumbent, (supplies, incumbent.tactical))):
+            with self.subTest(mode=mode, expected=expected), patch('solbreaker.neural_arena.run_game', room), \
+                    patch('solbreaker.neural_arena.TeamController'):
+                receipt, _ = collect_game('.', 'fort', 3, 0, 2, 'scripted', rival, **mode)
+                self.assertEqual(receipt['combat_controller'], mode.get('combat_controller', 'stock'))
+                sides = receipt['combat_supplies']
+                self.assertEqual(sides['1'], dict(tactical=expected[1], consumable_uses={'berserk': 1}, shell_switches=0))
+                self.assertEqual(sides['2'], dict(tactical=expected[0], consumable_uses={'berserk': 3}, shell_switches=4))
+        with self.assertRaisesRegex(ValueError, 'combat controller'):
+            collect_game('.', 'fort', 3, 0, 1, 'scripted', combat_controller='unknown')
+
     def test_options_obey_directed_chassis_edges_and_current_exclusions(self):
         nav = Grid()
         options = _reachable(nav, 10, nav.point(1), frozenset())

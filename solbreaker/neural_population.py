@@ -10,7 +10,8 @@ import time
 import numpy as np
 
 from .bot_elo_series import _run_lock, _save
-from .neural_training import _BatchTiming, _artifact, _store, read_checkpoint
+from .neural_training import (DEFAULT_COMBAT_CONTROLLER, _BatchTiming, _artifact, _combat_sources, _store,
+                              _verify_combat_sources, combat_controller as saved_combat_controller, read_checkpoint)
 
 
 FORMAT = 'solbreaker-neural-population-v1'
@@ -83,6 +84,8 @@ def _initialize(root, game, base, initial, config):
         capture_routes=src['capture_routes'],
         game=str(game),
     )
+    if 'combat_controller' in config:
+        setup['combat_sources_sha256'] = _combat_sources()
     setup_file = root / 'initialization.json'
     if setup_file.exists() and _read(setup_file) != setup:
         raise ValueError('An incomplete initialization belongs to a different configuration or baseline')
@@ -104,6 +107,8 @@ def _initialize(root, game, base, initial, config):
     )
     for key, suffix in [('position', 'position.json'), ('capture_routes', 'routes.json')]:
         state[key] = _store(root, inputs[key], suffix)
+    if 'combat_sources_sha256' in setup:
+        state['combat_sources_sha256'] = setup['combat_sources_sha256']
     _save(root / 'state.json', state)
     return state
 
@@ -113,12 +118,15 @@ def _stage(root, directory, game, candidates, cases, state, opponents, workers):
 
     directory.mkdir(exist_ok=True)
     config = state['configuration']
+    _verify_combat_sources(config, state.get('combat_sources_sha256'))
     plan = dict(
         cases=cases,
         candidates={k: value[1] for k, value in candidates.items()},
         opponents={k: value[1] for k, value in opponents.items()},
         seed=config['seed'],
     )
+    if 'combat_controller' in config:
+        plan.update(combat_controller=saved_combat_controller(config), combat_sources_sha256=state['combat_sources_sha256'])
     path = directory / 'plan.json'
     if path.exists() and _read(path) != plan:
         raise ValueError('Population stage inputs differ from the persisted plan')
@@ -142,6 +150,7 @@ def _stage(root, directory, game, candidates, cases, state, opponents, workers):
         position=_binding(root, state['position']),
         capture_routes=_binding(root, state['capture_routes']),
         neural_opponents=opponents,
+        combat_controller=saved_combat_controller(config),
         workers=workers,
         completed=previous,
         on_result=save_room,
@@ -255,7 +264,7 @@ def _discard_probes(directory):
             temp.unlink()
 
 
-def run(game, root, *, workers=8, generations=None, base=None, initial=None, config=None):
+def run(game, root, *, workers=8, generations=None, base=None, initial=None, config=None, combat_controller=None):
     from .neural_subspace import ActorSubspace
     from .resource_source import resolve_resource_root
     from .neural_training import _worker_environment
@@ -277,12 +286,31 @@ def run(game, root, *, workers=8, generations=None, base=None, initial=None, con
             recoverable = 'initialization.json' in entries and entries <= {'initialization.json', 'artifacts'}
             if entries and not recoverable:
                 raise ValueError('Start in an empty directory or use resume')
+            config = dict(config)
+            if combat_controller is not None:
+                if 'combat_controller' in config and saved_combat_controller(config) != combat_controller:
+                    raise ValueError('Population combat controller conflicts with the requested configuration')
+                config['combat_controller'] = combat_controller
+            if recoverable:
+                saved = _read(root / 'initialization.json')['configuration']
+                if 'combat_controller' in config and config['combat_controller'] != saved_combat_controller(saved):
+                    raise ValueError('An incomplete initialization uses different combat controls')
+                if 'combat_controller' in saved:
+                    config['combat_controller'] = saved_combat_controller(saved)
+                else:
+                    config.pop('combat_controller', None)
+            else:
+                config.setdefault('combat_controller', DEFAULT_COMBAT_CONTROLLER)
+            saved_combat_controller(config)
             state = _initialize(root, game, Path(base), initial, config)
         else:
             state = _read(root / 'state.json')
             if state.get('format') != FORMAT or state['game'] != str(game):
                 raise ValueError('Resume requires the same native installation and population run')
         cfg = state['configuration']
+        if combat_controller is not None and combat_controller != saved_combat_controller(cfg):
+            raise ValueError('Resume requires the saved population combat controller')
+        _verify_combat_sources(cfg, state.get('combat_sources_sha256'))
         basis = ActorSubspace(_artifact(root, state['base']), seed=cfg['seed'], dimensions=cfg['dimensions'])
         if basis.basis_sha256 != state['basis_sha256']:
             raise ValueError('The saved subspace cannot be reconstructed on this runtime')
@@ -308,6 +336,8 @@ def main():
         q.add_argument('--game', type=Path, required=True)
         q.add_argument('--run', type=Path, required=True)
         q.add_argument('--workers', type=int, default=8)
+        q.add_argument('--combat-controller', choices=('stock', 'supplies'),
+                       help='New runs default to supplies. Resume keeps the original combat controls.')
         q.add_argument(
             '--generations', type=int, help='Absolute number of completed generations, unlimited if omitted.'
         )
@@ -337,11 +367,13 @@ def main():
             base=getattr(args, 'baselines_from', None),
             initial=getattr(args, 'initial_policy', None),
             config=config,
+            combat_controller=args.combat_controller,
         )
     except KeyboardInterrupt:
         print('Interrupted. Resume to reuse completed native games.', file=sys.stderr)
         return 130
-    print(json.dumps({k: state[k] for k in ('generation', 'matches', 'accepted', 'model')}, indent=2))
+    print(json.dumps(dict(combat_controller=saved_combat_controller(state['configuration']),
+                          **{k: state[k] for k in ('generation', 'matches', 'accepted', 'model')}), indent=2))
     return 0
 
 

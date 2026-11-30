@@ -13,6 +13,27 @@ from solbreaker.neural_cli import register
 
 
 class OpponentConfigTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec('torch'), 'optional neural training dependencies')
+    def test_combat_controller_cli_dispatches_explicit_and_inherited_settings(self):
+        from solbreaker.neural_cli import dispatch
+        parser = argparse.ArgumentParser()
+        register(parser.add_subparsers())
+        state = dict(configuration={'combat_controller': 'stock'}, matches=0, updates=0,
+                     model='snapshot', outcomes={}, last_batch=None)
+        for op in ('train', 'resume', 'evaluate'):
+            for extra, expected in (([], None), (['--combat-controller', 'stock'], 'stock'),
+                                    (['--combat-controller', 'supplies'], 'supplies')):
+                with self.subTest(operation=op, mode=expected):
+                    args = ['neural', op, '--game', 'game', '--run', 'run']
+                    if op == 'evaluate':
+                        args += ['--output', 'evaluation']
+                    target = ('solbreaker.neural_evaluation.evaluate' if op == 'evaluate'
+                              else 'solbreaker.neural_training.train')
+                    with patch('solbreaker.resource_source.resolve_resource_root', return_value=Path('game')), \
+                         patch(target, return_value=state) as call:
+                        dispatch(parser.parse_args(args + extra))
+                    self.assertEqual(call.call_args.kwargs['combat_controller'], expected)
+
     def test_mode_is_a_new_run_setting_and_preserves_pending_legacy_plans(self):
         parser = argparse.ArgumentParser()
         register(parser.add_subparsers())
@@ -34,6 +55,7 @@ class OpponentConfigTests(unittest.TestCase):
             training._options(['fort'], {'frozen_neural_opponent':'other'})
 
         state = dict(updates=1, matches=3, opponents=['snapshot-A','snapshot-B'], model='learner',
+                     combat_sources_sha256=training._combat_sources(),
                      position='p', capture_routes='r', optimizer='adam', rng=np.random.default_rng(5).bit_generator.state)
         historic = training._make_plan(dict(state,configuration=legacy), 9)
         self.assertTrue(all('frozen_neural_opponent' not in c for c in historic['cases']))
@@ -84,7 +106,7 @@ class OpponentActionTests(unittest.TestCase):
                         case['frozen_neural_opponent']=mode
                     plan=dict(model=active_ref,cases=[case])
                     folder=root/str(mode);folder.mkdir()
-                    def synthetic(game,map_key,seed,lineup,side,actor,rival,*,sample_seed,decision_seconds):
+                    def synthetic(game,map_key,seed,lineup,side,actor,rival,*,sample_seed,decision_seconds,combat_controller):
                         # Both use the same stochastic-dispatch interface as TeamController.
                         a,lp,v,hm=decisions(actor,sample_seed,False)
                         got=decisions(rival,72,False)
@@ -99,7 +121,9 @@ class OpponentActionTests(unittest.TestCase):
                                                             torch.tensor(memory),torch.tensor(alive)[None])
                             expected_lp=logits[0].log_softmax(-1)[torch.arange(7),torch.tensor(a)]
                         np.testing.assert_allclose(lp,expected_lp.numpy(),atol=1e-6)
+                        audit={s:dict(tactical=None,consumable_uses={'berserk':0},shell_switches=0) for s in ('1','2')}
                         return (dict(candidate_side=side,winner=side,candidate_score=1.,entry_sha256='synthetic',
+                                     combat_controller=combat_controller,combat_supplies=audit,
                                      native=dict(physics='native',native_ground_steps=1,finish_reason='test',ticks=1,seconds=1)),
                                 dict(obs=obs[None],mask=mask[None],alive=alive[None],actions=a[None],
                                      logp=lp[None],values=v[:1],rewards=np.ones(1,np.float32),done=np.ones(1,bool),

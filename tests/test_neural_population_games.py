@@ -77,7 +77,8 @@ class PopulationRoomsTests(unittest.TestCase):
         path.write_bytes(data)
         return path, sha256(data).hexdigest()
 
-    def fake_native(self, game, map_key, seed, lineup, side, policy, other, *, deterministic, decision_seconds):
+    def fake_native(self, game, map_key, seed, lineup, side, policy, other, *, deterministic, decision_seconds,
+                    combat_controller):
         self.assertIs(deterministic, True)
         self.assertEqual(decision_seconds, 4.)
         self.calls.append((map_key, seed, lineup, side, policy, other))
@@ -95,7 +96,12 @@ class PopulationRoomsTests(unittest.TestCase):
             self.assertEqual(other, 'stock')
             opponent = 'stock'
         winner = 0 if opponent == 'stock' else 2
+        actor = 'supplies-only' if combat_controller == 'supplies' else None
+        rival = {'stock':None, 'incumbent':'win-seeking-pilot', 'neural-opponent':actor}[opponent]
+        supplies={str(team):dict(tactical=tactic, consumable_uses={'berserk':0},shell_switches=0)
+                  for team,tactic in ((side,actor),(3-side,rival))}
         row = dict(map=map_key, seed=seed, lineup=lineup, candidate_side=side,
+                   combat_controller=combat_controller, combat_supplies=supplies,
                    entry=self.entry, entry_sha256=_digest(self.entry), native=dict(
                        ticks=50, native_ground_steps=700, physics='native', winner=winner,
                        finish_reason='timeout' if winner == 0 else 'capture'),
@@ -147,6 +153,24 @@ class PopulationRoomsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
             self.play(completed=[done[0], done[0]])
         self.assertEqual(len(self.calls), 12)
+
+    def test_supply_mode_seals_both_roles_and_cannot_mix_modes_or_combat_activity(self):
+        result=self.play(combat_controller='supplies')
+        for row in result:
+            side=row['case']['candidate_side']
+            self.assertEqual(row['combat_controller'],'supplies')
+            self.assertEqual(row['combat_supplies'][str(side)]['tactical'],'supplies-only')
+            self.assertEqual(row['combat_supplies'][str(3-side)]['tactical'],
+                             {'stock':None,'incumbent':'win-seeking-pilot','frozen':'supplies-only'}[row['opponent']])
+        with self.assertRaisesRegex(ValueError,'different checkpoint'):
+            self.play(completed=result,combat_controller='stock')
+        row=result[0]
+        activities={**row['combat_supplies'],'1':{**row['combat_supplies']['1'],'tactical':None}}
+        body={k:v for k,v in row.items() if k not in ('provenance_sha256','receipt_sha256')}
+        altered=_seal(dict(body,combat_supplies=activities),row['provenance_sha256'])
+        with self.assertRaisesRegex(ValueError,'unexpected team combat'):
+            self.play(completed=[altered],combat_controller='supplies')
+        self.assertEqual(len(self.calls),12)
 
     def test_rejects_broken_and_resealed_inconsistent_rows_before_dispatch(self):
         row = self.play()[0]

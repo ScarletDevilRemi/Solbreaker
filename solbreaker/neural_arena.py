@@ -5,6 +5,7 @@ personally observed opponents, and the movement destinations it can select.
 Map X points east and Z points north. The critic receives the seven actor rows.
 """
 from collections import Counter, deque
+from dataclasses import replace
 import math
 from pathlib import Path
 
@@ -19,6 +20,7 @@ ACTION_DIM = 9
 MEMORY_DIM = 192
 TEAM_SIZE = 7
 SCHEMA = 'solbreaker-neural-encounter-v1'
+COMBAT_CONTROLLERS = ('stock', 'supplies')
 DIRECTIONS = ('hold', 'north', 'northeast', 'east', 'southeast',
               'south', 'southwest', 'west', 'northwest')
 EGO = ('alive', 'health_fraction', 'speed_over_20', 'yaw_sin', 'yaw_cos',
@@ -262,7 +264,9 @@ class TeamController:
                     initial_memory=np.zeros((TEAM_SIZE, MEMORY_DIM), np.float32))
 
 
-def _participant(player, base, default_name):
+def _participant(player, base, default_name, combat_controller):
+    from .bot_match_strategy import MatchStrategy
+
     if isinstance(player, PolicySpec):
         if base is not None:
             raise ValueError('Specify each nonneural checkpoint only once')
@@ -273,7 +277,6 @@ def _participant(player, base, default_name):
         elif player == 'stock':
             return base or PolicySpec('stock'), None
         else:
-            from .bot_match_strategy import MatchStrategy
             if player not in MatchStrategy.VARIANTS or base is not None:
                 raise ValueError('Unknown or conflicting nonneural checkpoint')
             return PolicySpec(player, tactical=player), None
@@ -282,17 +285,26 @@ def _participant(player, base, default_name):
     underlying = base or PolicySpec(default_name)
     if underlying.capture_route is not None:
         raise ValueError('A movement policy needs exclusive ownership of its selected driving destination')
+    if combat_controller == 'supplies' and underlying.tactical is None:
+        underlying = replace(underlying, tactical=MatchStrategy.SUPPLIES_ONLY)
     return underlying, player
 
 
 def collect_game(game, map_key, seed, lineup, learner_side, learner_policy, opponent='stock', *,
-                 sample_seed=0, deterministic=False, decision_seconds=4., learner_base=None, opponent_base=None):
-    """Play an entire native room. Team rewards are win=1, draw=.05, loss=0 at its last decision."""
+                 sample_seed=0, deterministic=False, decision_seconds=4., learner_base=None, opponent_base=None,
+                 combat_controller='stock'):
+    """Play a native room with terminal team rewards of 1/.05/0 for win/draw/loss.
+
+    'supplies' enables existing item/shell controls on neural and scripted teams
+    that have no explicit tactical strategy. Native opponents keep their supplied specs.
+    """
+    if not isinstance(combat_controller, str) or combat_controller not in COMBAT_CONTROLLERS:
+        raise ValueError('Choose stock or supplies as the combat controller')
     if (isinstance(decision_seconds, bool) or not math.isfinite(decision_seconds)
             or not 1 <= decision_seconds <= 60):
         raise ValueError('Choose a neural decision cadence between one and sixty seconds')
-    first, actor = _participant(learner_policy, learner_base, 'neural')
-    second, rival = _participant(opponent, opponent_base, 'neural-opponent')
+    first, actor = _participant(learner_policy, learner_base, 'neural', combat_controller)
+    second, rival = _participant(opponent, opponent_base, 'neural-opponent', combat_controller)
     controllers = {}
     def start(director, entries):
         del entries
@@ -306,6 +318,13 @@ def collect_game(game, map_key, seed, lineup, learner_side, learner_policy, oppo
     receipt = run_game(Path(game), map_key, seed, lineup, learner_side, first, second, on_start=start)
     receipt['neural'] = {str(side): ctrl.activity() for side, ctrl in controllers.items()}
     receipt['neural_schema'] = SCHEMA
+    receipt['combat_controller'] = combat_controller
+    activity = receipt['activity']
+    receipt['combat_supplies'] = {
+        str(team): dict(tactical=spec.tactical, consumable_uses=dict(activity['consumable_uses'][team]),
+                        shell_switches=activity['tactical'].get(team, {}).get('shell_switches', 0))
+        for team, spec in ((learner_side, first), (3 - learner_side, second))
+    }
     return receipt, (controllers[learner_side].trajectory(receipt['winner']) if actor is not None else {})
 
 

@@ -15,6 +15,21 @@ game='/Applications/World of Tanks Blitz.app'
 runs=runtime/neural-self-play
 ```
 
+New training runs give the neural and same-menu scripted teams the native shell-selection, adrenaline and recovery controllers. Stock and Win-seeking keep their historical behavior. The actor retains its movement choices during contact. On this Mac, the following command starts a fresh 128-match run from the preserved pilot weights, with a new Adam optimizer and frozen opponent pool. Use a new output directory.
+
+```sh
+initial=$("$py" -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(p/json.loads((p/"state.json").read_bytes())["model"])' "$runs/pilot")
+"$py" -u -m solbreaker neural train --game "$game" --run "$runs/supplied-repeat" \
+  --baselines-from "$runs/pilot" --initial-policy "$initial" --combat-controller supplies \
+  --maps rudniki fort desert_train canyon --seed 582143 --workers 8 --games-per-update 8 --matches 128 --device cpu
+"$py" -u -m solbreaker neural evaluate --game "$game" --run "$runs/supplied-repeat" \
+  --output "$runs/supplied-repeat-eval" --maps holland lagoon plant --seed 719384 --blocks 3 --workers 6
+```
+
+The evaluator plays 96 separate native matches, comparing the existing Win-seeking bot, the script, the supplied initial actor and the actor after training. The report includes each team's equipped item uses and shell switches. Resuming a run restores its recorded controller. An archived run with no controller setting uses the original stock combat behavior.
+
+### Reproduce the original pilot
+
 To reproduce the warm start, run the following command in a **new output directory**. It reads the replay extraction under `runtime/bot-learning`. To regenerate the extraction from the local replay manifest, use `bot-train --inputs runtime/bot-learning/source-files.json --game "$game" --output-dir <new-directory> --save-demonstrations --save-team-activity` and use that directory with `--data-dir`.
 
 ```sh
@@ -25,7 +40,7 @@ Start a fresh copy of the 128-match pilot. The existing initial model and two fr
 
 ```sh
 "$py" -u -m solbreaker neural train --game "$game" --run "$runs/pilot-repeat" \
-  --initial-policy "$runs/warm-start/model.npz" --seed 83175 \
+  --baselines-from "$runs/pilot" --initial-policy "$runs/warm-start/model.npz" --seed 83175 --combat-controller stock \
   --maps rudniki fort desert_train canyon --workers 8 --games-per-update 8 --matches 128 --device cpu
 ```
 
@@ -111,9 +126,9 @@ For projected incumbent demonstrations, `--loss-weighting bout` gives each conti
 
 ```sh
 "$py" -u -m solbreaker neural evaluate --game "$game" --run "$runs/pilot" \
-  --output "$runs/evaluation" --workers 6 --maps holland lagoon plant --seed 719384
+  --output "$runs/legacy-evaluation-repeat" --workers 6 --maps holland lagoon plant --seed 719384
 "$py" -m solbreaker.neural_contact --game "$game" --model "$runs/warm-start/model.npz" \
-  --output "$runs/contact-proof-repeat.json"
+  --combat-controller stock --output "$runs/contact-proof-repeat.json"
 ```
 
 Each opening block uses two different matched Tier X compositions and both starting sides, with identical initial vehicles, equipment and poses across controllers. The incumbent, fixed same-menu script, initial neural model and trained model each face stock and the incumbent. The menu script selects the legal location nearest the visible flag and holds inside it. Evaluation uses a disjoint native seed range and never feeds trajectories back to PPO. All training and evaluation matches are headless Solbreaker native games.
@@ -169,7 +184,7 @@ runs=runtime/neural-self-play
 "$py" -m solbreaker neural train --game "$game" --run "$runs/outcome-repeat" \
   --baselines-from "$runs/pilot" --initial-policy "$runs/calibration-repeat/model.npz" \
   --maps rudniki fort desert_train canyon --seed 947302 --workers 8 --games-per-update 8 \
-  --gamma 1 --gae-lambda 1 --learning-rate 0.00005 --matches 128
+  --gamma 1 --gae-lambda 1 --learning-rate 0.00005 --matches 128 --combat-controller stock
 "$py" -m solbreaker neural evaluate --game "$game" --run "$runs/outcome-repeat" \
   --output "$runs/eval-outcome-repeat" --maps holland lagoon plant --seed 719384 --workers 8 --arms trained
 "$py" -m solbreaker.neural_compare --reference "$runs/evaluation" \
@@ -192,7 +207,7 @@ runs=runtime/neural-self-play
 search="$runs/population-repeat"
 "$py" -u -m solbreaker.neural_population train --game "$game" --run "$search" \
   --baselines-from "$runs/pilot" --maps rudniki fort desert_train canyon pliego lumber \
-  --seed 417603 --dimensions 24 --radius 1 --pairs 3 --blocks 2 --workers 8 --generations 8
+  --seed 417603 --dimensions 24 --radius 1 --pairs 3 --blocks 2 --workers 8 --generations 8 --combat-controller stock
 "$py" -u -m solbreaker.neural_population resume --game "$game" --run "$search" --workers 8 --generations 8
 "$py" -u -m solbreaker neural evaluate --game "$game" --run "$search" --arms trained \
   --maps holland lagoon plant --seed 719384 --workers 8 --output "$runs/population-repeat-evaluation"

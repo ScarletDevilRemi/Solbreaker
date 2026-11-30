@@ -45,10 +45,11 @@ class MatchStrategy:
     SUPPORT_FOCUS = 'capture-support-focus'
     SUPPORT_PILOT = 'capture-support-pilot'
     COMBAT_PILOT = 'combat-pilot'
+    SUPPLIES_ONLY = 'supplies-only'
     SCOREBOARD_PILOT = 'scoreboard-pilot'
     PILOT_VARIANTS = (SUPPORT_PILOT, COMBAT_PILOT, SCOREBOARD_PILOT, CORRIDOR_PILOT, *ACCESS_VARIANTS)
     FOCUS_VARIANTS = (FOCUS, SUPPORT_FOCUS, *PILOT_VARIANTS)
-    VARIANTS = (VARIANT, PRESSURE, ROUTE, CORRIDOR, *FOCUS_VARIANTS)
+    VARIANTS = (VARIANT, PRESSURE, ROUTE, CORRIDOR, SUPPLIES_ONLY, *FOCUS_VARIANTS)
     # Lateral and depth offsets in units of the capture radius, ordered from
     # the team's own left to right as seen looking back toward its spawn.
     LANES = ((-.76,.15),(-.53,-.44),(-.28,.55),(0.,-.10),(.28,.55),(.53,-.44),(.76,.15))
@@ -287,7 +288,7 @@ class MatchStrategy:
                 return self._pressure_order(bot, now, stock, seen)
             if variant not in self.ACCESS_VARIANTS or bot.entity_id in self.unreachable_at_spawn:
                 return stock
-        if variant == self.COMBAT_PILOT:
+        if variant in (self.COMBAT_PILOT, self.SUPPLIES_ONLY):
             return stock
         if (not pressing and variant in (self.SCOREBOARD_PILOT, *self.ACCESS_VARIANTS)
                 and not self._scoreboard_objective(bot.team, board, now)):

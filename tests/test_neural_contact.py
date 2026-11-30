@@ -26,9 +26,16 @@ class ContactProofTests(unittest.TestCase):
         trace = Observation()
         player = ContactPolicy(model, trace, True)
         self.assertIs(player.act(obs, mask, memory, None, alive=alive)[0], sampled)
+
+        later = ContactPolicy(model, Observation(), True, decision_ordinal=2)
+        self.assertIs(later.act(obs, mask, memory, None, alive=alive)[0], sampled)
+        self.assertFalse(later.observed.selection)
         # Slot 0 cannot see a rival, slot 1 is too slow, and slot 2 already sampled hold.
         obs[1:, 15] = 1/7
         obs[2:, 2] = .15
+        self.assertIs(later.act(obs, mask, memory, None, alive=alive)[0], sampled)
+        self.assertFalse(later.observed.selection)
+        self.assertEqual(later.act(obs, mask, memory, None, alive=alive)[0][3], 0)
         actions, original_logp, original_values, _ = player.act(obs, mask, memory, None, alive=alive)
         np.testing.assert_array_equal(actions, [2, 3, 0, 0, 8, 5, 2])
         self.assertIs(original_logp, logp)
@@ -87,8 +94,10 @@ class ContactProofTests(unittest.TestCase):
             with patch.dict('sys.modules', modules), patch('solbreaker.neural_contact._arm', side_effect=self.arms()) as run:
                 main(['--game', str(game), '--model', str(model), '--output', str(output)])
             self.assertEqual([call.args[2] for call in run.call_args_list], [False, True])
+            self.assertEqual([call.args[3] for call in run.call_args_list], ['supplies'] * 2)
             self.assertEqual([call.args[0] for call in actor.from_bytes.call_args_list], [model.read_bytes()] * 2)
             proof = json.loads(output.read_bytes())
+            self.assertEqual(proof['protocol']['combat_controller'], 'supplies')
             self.assertEqual(proof['protocol']['weights'], sha256(model.read_bytes()).hexdigest())
             self.assertEqual(proof['protocol']['native_adapter'], proof['source_sha256']['neural_arena.py'])
             self.assertEqual((proof['learned'], proof['counterfactual']), (3, 0))

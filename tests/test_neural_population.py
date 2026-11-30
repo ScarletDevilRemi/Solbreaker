@@ -79,6 +79,9 @@ class PopulationTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     run(game, run_dir, base=base, config=cfg, generations=1)
                 self.assertEqual(_read(run_dir / 'state.json')['matches'], 0)
+                self.assertEqual(_read(run_dir / 'state.json')['configuration']['combat_controller'], 'supplies')
+                with self.assertRaisesRegex(ValueError, 'saved population combat controller'):
+                    run(game, run_dir, generations=1, combat_controller='stock')
                 state = run(game, run_dir, generations=1)
                 run_dir = root / 'fresh'
                 fresh = run(game, run_dir, base=base, config=cfg, generations=1)

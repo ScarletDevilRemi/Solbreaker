@@ -6,7 +6,7 @@ import re
 
 from .bot_stream_battles import _isolated_map
 from .neural_evaluation import _asset_paths, _assets_digest, _digest, _engine, _entry_hashes, _opening_key, _seal
-from .neural_training import _worker_environment
+from .neural_training import _worker_environment, combat_controller as saved_combat_controller, validate_combat_activity
 from .resource_source import resolve_resource_root
 
 # PPO and teacher seeds occupy [0, 2**32); all normal greedy evaluation uses [2**32, 2**33).
@@ -74,7 +74,7 @@ def _read(ref):
     return raw
 
 
-def _environment(game, cases, position, capture_routes):
+def _environment(game, cases, position, capture_routes, mode):
     # Compute actual native entries once per paired opening. The roster, gear and pads are
     # independent of the installed controllers and side assignments.
     engine = _engine()
@@ -82,9 +82,9 @@ def _environment(game, cases, position, capture_routes):
     names = tuple(p.relative_to(game).as_posix() for p in _asset_paths(game, cases))
     assets = _assets_digest(game, names)
     entries = _entry_hashes(game, cases)
-    pin = _digest(dict(format='solbreaker-population-rooms-v1', cases=cases, engine=engine, assets=assets,
+    pin = _digest(dict(format='solbreaker-population-rooms-v2', combat_controller=mode, cases=cases, engine=engine, assets=assets,
                        entries=entries, position=position[1], capture_routes=capture_routes[1], cadence=_CADENCE))
-    return dict(engine=engine, asset_names=names, assets=assets, entries=entries, pin=pin)
+    return dict(engine=engine, asset_names=names, assets=assets, entries=entries, pin=pin, combat_controller=mode)
 
 
 def _play(task, *, game, environment, position, capture_routes):
@@ -113,18 +113,21 @@ def _play(task, *, game, environment, position, capture_routes):
     else:
         opponent = native_rival = 'stock'
     side = case['candidate_side']
+    mode = saved_combat_controller(environment)
     receipt, _ = collect_game(game, case['map'], case['seed'], case['lineup'], side, policy, opponent,
-                              deterministic=True, decision_seconds=_CADENCE)
+                              deterministic=True, decision_seconds=_CADENCE, combat_controller=mode)
     native = receipt['native']
     neural = receipt['neural']
     expected_sides = {str(side), str(3-side)} if rival_ref is not None else {str(side)}
     if (set(neural) != expected_sides or receipt['candidate'] != 'neural' or receipt['opponent'] != native_rival
             or any(receipt[k] != case[k] for k in ('map', 'seed', 'lineup', 'candidate_side'))
+            or receipt.get('combat_controller') != mode
             or native['physics'] != 'native' or receipt['winner'] != native['winner']
             or len(receipt['entry']) != 14 or _digest(receipt['entry']) != receipt['entry_sha256']):
         raise RuntimeError('Native room controllers, opening or private scorecard were inconsistent')
     # run_game checks each real seat against its expected Tier X build, rack, HP and inventory at tick zero.
     row = dict(candidate=name, case=case, opponent=rival_name, policy_sha256=policy_ref[1],
+               combat_controller=mode, combat_supplies=receipt['combat_supplies'],
                opponent_policy_sha256=rival_ref[1] if rival_ref else None, entry_sha256=receipt['entry_sha256'],
                winner=receipt['winner'], score=receipt['candidate_score'], reason=native['finish_reason'],
                ticks=native['ticks'], native_steps=native['native_ground_steps'],
@@ -133,16 +136,20 @@ def _play(task, *, game, environment, position, capture_routes):
     return _seal(row, environment['pin'])
 
 
-def validate_receipt(row, *, candidate, case, policy_sha256, opponent_policy_sha256, entry_sha256, provenance_sha256):
+def validate_receipt(row, *, candidate, case, policy_sha256, opponent_policy_sha256, entry_sha256, provenance_sha256,
+                     combat_controller='stock'):
     """Validate either a newly delivered native result or a previously persisted room."""
     if not isinstance(row, dict) or row.get('receipt_sha256') != _digest(
             {k: v for k, v in row.items() if k != 'receipt_sha256'}):
         raise ValueError('Population receipt checksum mismatch')
     if (row.get('provenance_sha256') != provenance_sha256 or row.get('candidate') != candidate
+            or row.get('combat_controller') != combat_controller or not isinstance(row.get('combat_supplies'), dict)
             or row.get('opponent') != case['opponent'] or _digest(row.get('case')) != _digest(case)
             or row.get('policy_sha256') != policy_sha256 or row.get('opponent_policy_sha256') != opponent_policy_sha256
             or row.get('entry_sha256') != entry_sha256 or not _HASH.fullmatch(entry_sha256)):
         raise ValueError('Population receipt belongs to a different checkpoint, opening, entry or engine')
+    rival = 'neural' if opponent_policy_sha256 is not None else case['opponent']
+    validate_combat_activity(row['combat_supplies'], case['candidate_side'], combat_controller, rival)
     winner = row.get('winner')
     ticks, steps = row.get('ticks'), row.get('native_steps')
     decisions, rivals = row.get('candidate_decisions'), row.get('opponent_decisions')
@@ -156,7 +163,7 @@ def validate_receipt(row, *, candidate, case, policy_sha256, opponent_policy_sha
 
 
 def run_population_games(game, candidates, cases, *, position, capture_routes, neural_opponents=None,
-                         workers=1, on_result=None, completed=()):
+                         workers=1, on_result=None, completed=(), combat_controller='stock'):
     """Play missing rooms and return candidate-major, case-minor ordered rows.
 
     Model and incumbent asset references are (path, expected SHA-256) pairs.
@@ -164,6 +171,7 @@ def run_population_games(game, candidates, cases, *, position, capture_routes, n
     Pass previously committed rows through completed on resume.
     """
     cases = list(cases)
+    mode = saved_combat_controller({'combat_controller': combat_controller})
     _check_cases(cases)
     if not _names(list(candidates)) or type(workers) is not int or not 1 <= workers <= 64:
         raise ValueError('Supply named candidates and between one and 64 workers')
@@ -175,7 +183,7 @@ def run_population_games(game, candidates, cases, *, position, capture_routes, n
         _read(ref)
     game = resolve_resource_root(game).resolve()
     with _worker_environment():
-        environment = _environment(game, cases, position, capture_routes)
+        environment = _environment(game, cases, position, capture_routes, mode)
         tasks = [(name, case, ref, rivals.get(case['opponent'])) for name, ref in candidates.items() for case in cases]
         indexes = {(name, case['block'], case['candidate_side']): i for i, (name, case, _, _) in enumerate(tasks)}
         rows = [None] * len(tasks)
@@ -184,7 +192,8 @@ def run_population_games(game, candidates, cases, *, position, capture_routes, n
             name, case, ref, rival = tasks[index]
             validate_receipt(row, candidate=name, case=case, policy_sha256=ref[1],
                              opponent_policy_sha256=rival[1] if rival else None,
-                             entry_sha256=environment['entries'][_opening_key(case)], provenance_sha256=environment['pin'])
+                             entry_sha256=environment['entries'][_opening_key(case)], provenance_sha256=environment['pin'],
+                             combat_controller=mode)
             if rows[index] is not None:
                 raise ValueError('Duplicate population receipt')
             rows[index] = row
