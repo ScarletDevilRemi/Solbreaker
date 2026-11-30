@@ -2,7 +2,7 @@
 
 The standalone trainer runs full headless 7v7 Encounter games with Solbreaker's native server physics and an owned Blitz installation. PyTorch runs both inference and multi-agent PPO locally. Training has no account, Codex, LLM, Wargaming service or internet dependency after setup. The official Blitz client can remain closed.
 
-The first Mac pilot compared four controllers in 96 held-out games. Four later checkpoints played the same opponents and openings for direct comparison. [First pilot and throughput](NEURAL_PILOT.md) · [Subsequent checkpoint comparisons](NEURAL_CONTINUATION.md)
+The Mac pilots compare four controllers in side-swapped native battles. The corrected configuration gives both the neural and same-menu scripted teams active combat supplies. [Corrected pilot](NEURAL_SUPPLIES.md) · [First pilot and throughput](NEURAL_PILOT.md) · [Subsequent checkpoint comparisons](NEURAL_CONTINUATION.md)
 
 ## Start on the Mac
 
@@ -52,16 +52,16 @@ Press **Ctrl-C** in the foreground to interrupt. The run saves completed games i
 
 ## Continue overnight and preserve an evaluated checkpoint
 
-A verified working copy is ready on this Mac. These commands resume that copy in Terminal. The separate `pilot` directory retains the original 128-game result.
+Use Terminal on the Mac to resume the corrected 128-match run with its learned weights, Adam moments, saved RNG and frozen opponents. The separate evaluation directory preserves the checkpoints used for comparison.
 
 ```sh
 cd /Users/tianlehe/Documents/ChatGPT/rat
 nohup caffeinate -i .venv/bin/python -u -m solbreaker neural resume \
-  --game '/Applications/World of Tanks Blitz.app' --run runtime/neural-self-play/overnight-ready --workers 8 \
-  </dev/null >>runtime/neural-self-play/overnight-ready/overnight.log 2>&1 &
+  --game '/Applications/World of Tanks Blitz.app' --run runtime/neural-self-play/supplied-pilot/overnight-ready --workers 8 \
+  </dev/null >>runtime/neural-self-play/supplied-pilot/overnight-ready/overnight.log 2>&1 &
 ```
 
-Use `.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/overnight-ready` to inspect the latest update, and replace `status` with `stop` to finish the current update and exit.
+Use `.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/supplied-pilot/overnight-ready` to inspect the latest update. Replace `status` with `stop` to finish the current update and exit. The older `runtime/neural-self-play/overnight-ready` directory resumes the historical combat configuration.
 
 A running trainer advances `state.json` and eventually prunes older model and Adam files. To preserve a confirmed result, keep its evaluation directory and make a working copy of the **stopped** training directory. If it is running, use `neural stop --run <directory>` and wait for that process to exit after its current batch. The example continues the pilot on the same Mac with its saved Adam state. Set `source_run` to another confirmed run to continue that checkpoint.
 
@@ -187,7 +187,7 @@ runs=runtime/neural-self-play
   --gamma 1 --gae-lambda 1 --learning-rate 0.00005 --matches 128 --combat-controller stock
 "$py" -m solbreaker neural evaluate --game "$game" --run "$runs/outcome-repeat" \
   --output "$runs/eval-outcome-repeat" --maps holland lagoon plant --seed 719384 --workers 8 --arms trained
-"$py" -m solbreaker.neural_compare --reference "$runs/evaluation" \
+"$py" -m solbreaker.neural_compare --reference "$runs/legacy-evaluation-repeat" \
   --candidate outcome-repeat "$runs/eval-outcome-repeat" --output "$runs/comparison-repeat.json"
 ```
 
