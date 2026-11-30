@@ -131,6 +131,22 @@ class StrategyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             BotDirector.set_match_strategy(test,{1:'unknown'})
 
+    def test_supplies_only_keeps_stock_orders_and_focus_for_both_sides(self):
+        from unittest.mock import patch
+        BotDirector.set_match_strategy(self.director, {1: MatchStrategy.SUPPLIES_ONLY})
+        self.policy = self.director.match_strategy
+        self.assertEqual(self.director.team_focus, {})
+        self.assertIsNone(self.policy.corridors)
+        ordinary = Order('capture', (0., 0., 10.), 2.)
+        with patch.object(self.policy, '_recovery_item') as repair, \
+                patch('solbreaker.bot_elo_supplies.apply_combat_supplies') as combat:
+            self.assertIs(self.order(1, 11., stock=ordinary, seen=True), ordinary)
+            self.assertIsNone(self.order(1, 11.5, seen=False))
+            self.assertIs(self.policy.order(self.tanks[20], None, 13., ordinary, True), ordinary)
+            repair.assert_called_once_with(self.tanks[1], 11.)
+            combat.assert_called_once_with(self.director, self.tanks[1], self.drivers[1], 11., self.policy.stats[1])
+        self.assertFalse(self.policy.sides[1].roles)
+
     def test_support_focus_and_pilot_keep_the_original_capture_assignments(self):
         assignments = {}
         for variant in ('capture-support', 'capture-support-focus', 'capture-support-pilot'):

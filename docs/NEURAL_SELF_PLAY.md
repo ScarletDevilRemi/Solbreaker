@@ -2,7 +2,7 @@
 
 The standalone trainer runs full headless 7v7 Encounter games with Solbreaker's native server physics and an owned Blitz installation. PyTorch runs both inference and multi-agent PPO locally. Training has no account, Codex, LLM, Wargaming service or internet dependency after setup. The official Blitz client can remain closed.
 
-The first Mac pilot compared four controllers in 96 held-out games. Four later checkpoints played the same opponents and openings for direct comparison. [First pilot and throughput](NEURAL_PILOT.md) · [Subsequent checkpoint comparisons](NEURAL_CONTINUATION.md)
+The Mac pilots compare four controllers in side-swapped native battles. The corrected configuration gives both the neural and same-menu scripted teams active combat supplies. [Corrected pilot](NEURAL_SUPPLIES.md) · [First pilot and throughput](NEURAL_PILOT.md) · [Subsequent checkpoint comparisons](NEURAL_CONTINUATION.md)
 
 ## Start on the Mac
 
@@ -15,6 +15,21 @@ game='/Applications/World of Tanks Blitz.app'
 runs=runtime/neural-self-play
 ```
 
+New training runs give the neural and same-menu scripted teams the native shell-selection, adrenaline and recovery controllers. Stock and Win-seeking keep their historical behavior. The actor retains its movement choices during contact. On this Mac, the following command starts a fresh 128-match run from the preserved pilot weights, with a new Adam optimizer and frozen opponent pool. Use a new output directory.
+
+```sh
+initial=$("$py" -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(p/json.loads((p/"state.json").read_bytes())["model"])' "$runs/pilot")
+"$py" -u -m solbreaker neural train --game "$game" --run "$runs/supplied-repeat" \
+  --baselines-from "$runs/pilot" --initial-policy "$initial" --combat-controller supplies \
+  --maps rudniki fort desert_train canyon --seed 582143 --workers 8 --games-per-update 8 --matches 128 --device cpu
+"$py" -u -m solbreaker neural evaluate --game "$game" --run "$runs/supplied-repeat" \
+  --output "$runs/supplied-repeat-eval" --maps holland lagoon plant --seed 719384 --blocks 3 --workers 6
+```
+
+The evaluator plays 96 separate native matches, comparing the existing Win-seeking bot, the script, the supplied initial actor and the actor after training. The report includes each team's equipped item uses and shell switches. Resuming a run restores its recorded controller. An archived run with no controller setting uses the original stock combat behavior.
+
+### Reproduce the original pilot
+
 To reproduce the warm start, run the following command in a **new output directory**. It reads the replay extraction under `runtime/bot-learning`. To regenerate the extraction from the local replay manifest, use `bot-train --inputs runtime/bot-learning/source-files.json --game "$game" --output-dir <new-directory> --save-demonstrations --save-team-activity` and use that directory with `--data-dir`.
 
 ```sh
@@ -25,7 +40,7 @@ Start a fresh copy of the 128-match pilot. The existing initial model and two fr
 
 ```sh
 "$py" -u -m solbreaker neural train --game "$game" --run "$runs/pilot-repeat" \
-  --initial-policy "$runs/warm-start/model.npz" --seed 83175 \
+  --baselines-from "$runs/pilot" --initial-policy "$runs/warm-start/model.npz" --seed 83175 --combat-controller stock \
   --maps rudniki fort desert_train canyon --workers 8 --games-per-update 8 --matches 128 --device cpu
 ```
 
@@ -37,16 +52,16 @@ Press **Ctrl-C** in the foreground to interrupt. The run saves completed games i
 
 ## Continue overnight and preserve an evaluated checkpoint
 
-A verified working copy is ready on this Mac. These commands resume that copy in Terminal. The separate `pilot` directory retains the original 128-game result.
+Use Terminal on the Mac to resume the corrected 128-match run with its learned weights, Adam moments, saved RNG and frozen opponents. The separate evaluation directory preserves the checkpoints used for comparison.
 
 ```sh
 cd /Users/tianlehe/Documents/ChatGPT/rat
 nohup caffeinate -i .venv/bin/python -u -m solbreaker neural resume \
-  --game '/Applications/World of Tanks Blitz.app' --run runtime/neural-self-play/overnight-ready --workers 8 \
-  </dev/null >>runtime/neural-self-play/overnight-ready/overnight.log 2>&1 &
+  --game '/Applications/World of Tanks Blitz.app' --run runtime/neural-self-play/supplied-pilot/overnight-ready --workers 8 \
+  </dev/null >>runtime/neural-self-play/supplied-pilot/overnight-ready/overnight.log 2>&1 &
 ```
 
-Use `.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/overnight-ready` to inspect the latest update, and replace `status` with `stop` to finish the current update and exit.
+Use `.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/supplied-pilot/overnight-ready` to inspect the latest update. Replace `status` with `stop` to finish the current update and exit. The older `runtime/neural-self-play/overnight-ready` directory resumes the historical combat configuration.
 
 A running trainer advances `state.json` and eventually prunes older model and Adam files. To preserve a confirmed result, keep its evaluation directory and make a working copy of the **stopped** training directory. If it is running, use `neural stop --run <directory>` and wait for that process to exit after its current batch. The example continues the pilot on the same Mac with its saved Adam state. Set `source_run` to another confirmed run to continue that checkpoint.
 
@@ -105,13 +120,15 @@ To imitate the existing same-menu script's exact choices, collect its games with
 
 The fitter writes `model.npz` for `neural train --initial-policy` and `report.json` with per-action counts, hold/move confusion and personally visible-contact agreement. `--augmentation d4` averages each training update across the eight rotations and reflections of the minimap. Validation uses original coordinates. Teacher agreement measures imitation. Use matched native games to measure wins and draws.
 
+For projected incumbent demonstrations, `--loss-weighting bout` gives each contiguous trusted sequence of holding or moving equal total weight within its room. A missing label, forced choice or death ends the sequence. The actor still sees every available observation in order. Compare exact movement directions at the first decision of a sequence alongside the native game outcomes.
+
 ## Evaluate and verify movement
 
 ```sh
 "$py" -u -m solbreaker neural evaluate --game "$game" --run "$runs/pilot" \
-  --output "$runs/evaluation" --workers 6 --maps holland lagoon plant --seed 719384
+  --output "$runs/legacy-evaluation-repeat" --workers 6 --maps holland lagoon plant --seed 719384
 "$py" -m solbreaker.neural_contact --game "$game" --model "$runs/warm-start/model.npz" \
-  --output "$runs/contact-proof-repeat.json"
+  --combat-controller stock --output "$runs/contact-proof-repeat.json"
 ```
 
 Each opening block uses two different matched Tier X compositions and both starting sides, with identical initial vehicles, equipment and poses across controllers. The incumbent, fixed same-menu script, initial neural model and trained model each face stock and the incumbent. The menu script selects the legal location nearest the visible flag and holds inside it. Evaluation uses a disjoint native seed range and never feeds trajectories back to PPO. All training and evaluation matches are headless Solbreaker native games.
@@ -167,11 +184,33 @@ runs=runtime/neural-self-play
 "$py" -m solbreaker neural train --game "$game" --run "$runs/outcome-repeat" \
   --baselines-from "$runs/pilot" --initial-policy "$runs/calibration-repeat/model.npz" \
   --maps rudniki fort desert_train canyon --seed 947302 --workers 8 --games-per-update 8 \
-  --gamma 1 --gae-lambda 1 --learning-rate 0.00005 --matches 128
+  --gamma 1 --gae-lambda 1 --learning-rate 0.00005 --matches 128 --combat-controller stock
 "$py" -m solbreaker neural evaluate --game "$game" --run "$runs/outcome-repeat" \
   --output "$runs/eval-outcome-repeat" --maps holland lagoon plant --seed 719384 --workers 8 --arms trained
-"$py" -m solbreaker.neural_compare --reference "$runs/evaluation" \
+"$py" -m solbreaker.neural_compare --reference "$runs/legacy-evaluation-repeat" \
   --candidate outcome-repeat "$runs/eval-outcome-repeat" --output "$runs/comparison-repeat.json"
 ```
 
 The comparison verifies each frozen candidate, matched opening, native entry fingerprint and sealed outcome. It recomputes one stock-anchored ladder, counts calibration games once, and reports how often each candidate scored higher or lower than the original pilot on the same assignment. Repeated games on these known development openings are useful for checkpoint selection. A strength claim needs independent games on fresh openings.
+
+## Train directly on greedy native match outcomes
+
+The population trainer starts from an existing PPO checkpoint and changes the recurrent actor's two output projections. The GRU, vehicle encoders, team critic, menu and native controllers keep the pilot architecture. A coefficient vector and a fixed random basis reconstruct each ordinary numeric checkpoint. The trainer searches opposite perturbations along the same direction. Every candidate including the parent plays both sides of identical native openings. A win is worth 1, a draw 0.05 and a loss 0. The highest-scoring challenger must also outscore its parent on fresh training openings before the trainer saves it as the new parent.
+
+The commands below use the completed pilot on this Mac. On another checkout, point `--baselines-from` at an existing PPO run or the `saved-run` directory from the benchmark kit. Start or resume with the same local installation. `--generations` is an absolute stopping target. Omit it to keep training. Ctrl-C interrupts a run. Resuming rechecks completed room receipts and plays the missing games in the current generation. Keep the same worker code, resources and numerical basis for a partially completed stage.
+
+```sh
+cd /Users/tianlehe/Documents/ChatGPT/rat
+py=.venv/bin/python
+game='/Applications/World of Tanks Blitz.app'
+runs=runtime/neural-self-play
+search="$runs/population-repeat"
+"$py" -u -m solbreaker.neural_population train --game "$game" --run "$search" \
+  --baselines-from "$runs/pilot" --maps rudniki fort desert_train canyon pliego lumber \
+  --seed 417603 --dimensions 24 --radius 1 --pairs 3 --blocks 2 --workers 8 --generations 8 --combat-controller stock
+"$py" -u -m solbreaker.neural_population resume --game "$game" --run "$search" --workers 8 --generations 8
+"$py" -u -m solbreaker neural evaluate --game "$game" --run "$search" --arms trained \
+  --maps holland lagoon plant --seed 719384 --workers 8 --output "$runs/population-repeat-evaluation"
+```
+
+The original PPO pilot stays archived. The population run stores the accepted weights, coefficient vector, basis fingerprint, frozen opponents and completed generation in `state.json`. The recorded proposals and sealed game results explain each training decision. The training seed namespace is disjoint from stock-anchored evaluation. Repeated evaluation on the three development openings supports checkpoint selection, and fresh openings are reserved for a strength claim.

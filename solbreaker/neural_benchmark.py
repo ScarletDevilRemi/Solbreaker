@@ -35,7 +35,7 @@ def hardware(device):
 
 
 def benchmark_update(run, *, device, repeats=3):
-    from .neural_training import read_checkpoint, replay_update
+    from .neural_training import combat_controller, read_checkpoint, replay_update
 
     if repeats < 1:
         raise ValueError('Use at least one measured repetition')
@@ -54,6 +54,7 @@ def benchmark_update(run, *, device, repeats=3):
     metrics = rows[0]['update_metrics']
     return dict(
         workload='saved native trajectories, repeat exact PPO step from saved Adam and RNG',
+        combat_controller=combat_controller(state['configuration']),
         hardware=hardware(device),
         input_batch_sha256=digest.hexdigest(),
         update_seconds=times,
@@ -71,7 +72,7 @@ def benchmark_update(run, *, device, repeats=3):
 
 
 def benchmark_native(game, run, *, workers, device, position=None, capture_routes=None, initial_policy=None):
-    from .neural_training import train
+    from .neural_training import combat_controller, train
     from .bot_elo_series import _save
 
     root = Path(run)
@@ -86,6 +87,7 @@ def benchmark_native(game, run, *, workers, device, position=None, capture_route
         matches=4,
         games_per_update=2,
         epochs=3,
+        combat_controller='stock',
         position_path=position,
         capture_route_path=capture_routes,
         initial_policy=initial_policy,
@@ -106,8 +108,11 @@ def benchmark_native(game, run, *, workers, device, position=None, capture_route
         for game in json.loads(path.read_bytes())
     ]
     batches = [json.loads(p.read_bytes()) for p in sorted((root / 'batches').glob('*/metrics.json'))]
+    if combat_controller(state['configuration']) != 'stock' or any(combat_controller(r) != 'stock' for r in receipts):
+        raise ValueError('The portable native benchmark requires the original stock combat controls')
     result = dict(
         workload='4 native Tier X 7v7 matches, two PPO updates, fixed seed 65821',
+        combat_controller='stock',
         hardware=hardware(device),
         game_version=read(resource_root / 'Data/version.txt.dvpl').decode().strip(),
         geometry_sha256=geometry,
@@ -183,7 +188,7 @@ def export_batch(run, output):
 
 
 def training_status(run):
-    from .neural_training import read_checkpoint
+    from .neural_training import combat_controller, read_checkpoint
 
     root = Path(run)
     state = read_checkpoint(root)
@@ -191,6 +196,7 @@ def training_status(run):
         timings = state['timing']
         return dict(
             matches=state['matches'],
+            combat_controller=combat_controller(state['configuration']),
             updates=state['updates'],
             outcomes=state['outcomes'],
             matches_per_hour=timings['matches_per_hour'],
@@ -210,6 +216,7 @@ def training_status(run):
     complete = all(r.get('wall_time_complete', not r['reused_games']) for r in metrics)
     return dict(
         matches=state['matches'],
+        combat_controller=combat_controller(state['configuration']),
         updates=state['updates'],
         outcomes=state['outcomes'],
         matches_per_hour=state['matches'] * 3600 / wall if wall and complete else None,

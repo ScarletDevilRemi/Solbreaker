@@ -21,9 +21,10 @@ _DEFAULT_MAPS = ('rudniki', 'fort', 'desert_train', 'canyon', 'pliego', 'lumber'
 _OPPONENTS = ('stock', 'win-seeking', 'neural')
 _CHECKPOINTS = Path(__file__).resolve().parents[1] / 'runtime/bot-elo/checkpoints'
 _LEGACY_CREDIT = dict(gamma=.99, gae_lambda=.95)
+DEFAULT_COMBAT_CONTROLLER = 'supplies'
 _DEFAULTS = dict(seed=1, games_per_update=8, device='cpu', learning_rate=.0003,
                  epochs=3, decision_seconds=4., snapshot_every=4, frozen_neural_opponent='sample',
-                 **_LEGACY_CREDIT)
+                 combat_controller=DEFAULT_COMBAT_CONTROLLER, **_LEGACY_CREDIT)
 _ARTIFACT = re.compile(r'artifacts/([a-f0-9]{64})\.(policy\.npz|adam\.npz|position\.json|routes\.json)')
 _TRAJECTORY = ('obs', 'mask', 'alive', 'actions', 'logp', 'values', 'rewards', 'done', 'initial_memory')
 
@@ -81,6 +82,47 @@ def _number(name, value, low, high, *, integral=False):
         raise ValueError(f'{name} must be between {low} and {high}')
 
 
+def combat_controller(config):
+    """Older configurations and plans predate the optional supply controls."""
+    mode = config.get('combat_controller', 'stock')
+    if mode not in ('stock', 'supplies'):
+        raise ValueError('Choose stock or supplies for the neural combat controller')
+    return mode
+
+
+def _combat_sources():
+    from .bot_elo_series import _source
+    files = ('neural_arena.py', 'bot_ai.py', 'bot_match_strategy.py', 'bot_elo_supplies.py',
+             'bot_elo_matches.py', 'consumables.py', 'arena.py')
+    return _digest(_json(_source(files)))
+
+
+def _verify_combat_sources(config, saved_digest):
+    combat_controller(config)
+    if ('combat_controller' in config and _combat_sources() != saved_digest
+            or 'combat_controller' not in config and saved_digest is not None):
+        raise ValueError('Neural combat controller sources differ from the saved run')
+
+
+def validate_combat_activity(supplies, candidate_side, mode, opponent, *, candidate='neural'):
+    """Check which tactical controls and native counters actually entered both teams."""
+    from .bot_match_strategy import MatchStrategy
+
+    movement_team = MatchStrategy.SUPPLIES_ONLY if mode == 'supplies' else None
+    controllers = {'stock': None, 'incumbent': MatchStrategy.WIN_SEEKING, 'win-seeking': MatchStrategy.WIN_SEEKING,
+                   'neural': movement_team, 'scripted': movement_team}
+    if not isinstance(supplies, dict) or set(supplies) != {'1', '2'}:
+        raise ValueError('Native room did not report combat controls for both teams')
+    for side, expected in ((candidate_side, controllers[candidate]), (3 - candidate_side, controllers[opponent])):
+        seen = supplies[str(side)]
+        if not isinstance(seen, dict) or 'tactical' not in seen or seen['tactical'] != expected:
+            raise ValueError('Native room used unexpected team combat controls')
+        uses = seen.get('consumable_uses')
+        if (not isinstance(uses, dict) or not uses or not all(isinstance(k, str) for k in uses)
+                or not all(type(n) is int and n >= 0 for n in (*uses.values(), seen.get('shell_switches')))):
+            raise ValueError('Native room has invalid supply counters')
+
+
 def _credit_settings(config):
     present = _LEGACY_CREDIT.keys() & config.keys()
     if present and present != _LEGACY_CREDIT.keys():
@@ -93,7 +135,8 @@ def _credit_settings(config):
 
 def _options(maps, overrides, previous=None):
     from .map_catalog import supported_maps
-    original = ({'frozen_neural_opponent': 'sample', **previous, **_credit_settings(previous)}
+    original = ({'frozen_neural_opponent': 'sample', 'combat_controller': combat_controller(previous),
+                 **previous, **_credit_settings(previous)}
                 if previous is not None else _DEFAULTS)
     config = dict(original)
     for k, value in overrides.items():
@@ -113,6 +156,7 @@ def _options(maps, overrides, previous=None):
     _number('learning_rate', config['learning_rate'], 1e-8, .05)
     _number('decision_seconds', config['decision_seconds'], 1., 30.)
     _credit_settings(config)
+    combat_controller(config)
     if config['device'] not in ('cpu', 'mps', 'cuda'):
         raise ValueError('Choose cpu, mps or cuda for neural training')
     if config['frozen_neural_opponent'] not in ('sample', 'greedy'):
@@ -153,6 +197,7 @@ def _initialize(root, game, config, position_path, capture_route_path, initial_p
     state = dict(format=_FORMAT, configuration=config, game=str(game), updates=0, matches=0,
                  model=model, optimizer=_store(root, optimizer_data, 'adam.npz'),
                  position=frozen[0], capture_routes=frozen[1], opponents=[model], last_batch=None,
+                 combat_sources_sha256=_combat_sources(),
                  rng=np.random.default_rng(config['seed']).bit_generator.state,
                  outcomes={'wins': 0, 'draws': 0, 'losses': 0})
     _save(root / 'state.json', state)
@@ -185,9 +230,12 @@ def _make_plan(state, size):
         if kind == 'neural' and 'frozen_neural_opponent' in cfg:
             case['frozen_neural_opponent'] = cfg['frozen_neural_opponent']
         cases.append(case)
-    return dict(update=state['updates'] + 1, start_matches=state['matches'], model=state['model'],
+    plan = dict(update=state['updates'] + 1, start_matches=state['matches'], model=state['model'],
                 optimizer=state['optimizer'], rng_before=state['rng'], rng_for_update=rng.bit_generator.state,
                 position=state['position'], capture_routes=state['capture_routes'], cases=cases)
+    if 'combat_controller' in cfg:
+        plan.update(combat_controller=combat_controller(cfg), combat_sources_sha256=state['combat_sources_sha256'])
+    return plan
 
 
 def _batch_path(root, number):
@@ -237,6 +285,8 @@ def _collect(task):
     from .neural_ppo import NeuralPolicy
     import torch
     torch.set_num_threads(1)
+    mode = combat_controller(plan)
+    _verify_combat_sources(plan, plan.get('combat_sources_sha256'))
     learner = NeuralPolicy.from_bytes(_artifact(root, plan['model']), device='cpu')
     opponent = case['opponent']
     if opponent == 'win-seeking':
@@ -249,7 +299,11 @@ def _collect(task):
             opponent = _GreedyOpponent(opponent)
     start = time.monotonic()
     result, raw = collect_game(game, case['map'], case['seed'], case['lineup'], case['side'], learner,
-                               opponent, sample_seed=case['sample_seed'], decision_seconds=period)
+                               opponent, sample_seed=case['sample_seed'], decision_seconds=period,
+                               combat_controller=mode)
+    if result.get('combat_controller') != mode:
+        raise ValueError('Native room used a different neural combat controller')
+    validate_combat_activity(result.get('combat_supplies'), case['side'], mode, case['opponent'])
     native = result['native']
     score = result['candidate_score']
     expected = 1. if result['winner'] == case['side'] else .5 if result['winner'] == 0 else 0.
@@ -263,6 +317,7 @@ def _collect(task):
                 entry_sha256=result['entry_sha256'], finish=native['finish_reason'], ticks=native['ticks'],
                 native_steps=native['native_ground_steps'], seconds=native['seconds'], samples=len(data['obs']),
                 live_seat_decisions=int(data['alive'].sum()), neural_activity=result.get('neural', {}),
+                combat_controller=mode, combat_supplies=result['combat_supplies'],
                 team_scorecards=native.get('teams', {}), simulation_wall_seconds=time.monotonic() - start)
     with io.BytesIO() as buffer:
         np.savez_compressed(buffer, receipt=np.frombuffer(_json(info), dtype=np.uint8), **data)
@@ -276,8 +331,11 @@ def _read_games(directory, plan):
     for case in plan['cases']:
         with np.load(_case_path(directory, case['index']), allow_pickle=False) as archive:
             info = json.loads(archive['receipt'].tobytes())
-            if info['case'] != case or info['plan'] != binding:
+            if (info['case'] != case or info['plan'] != binding or combat_controller(info) != combat_controller(plan)
+                    or 'combat_controller' in plan and 'combat_controller' not in info):
                 raise ValueError('Saved rollout belongs to a different training opening')
+            if 'combat_controller' in info:
+                validate_combat_activity(info.get('combat_supplies'), case['side'], combat_controller(plan), case['opponent'])
             receipts.append(info)
             experiences.append(_bounded_trajectory({k: archive[k] for k in _TRAJECTORY if k in archive}))
     return experiences, receipts
@@ -288,7 +346,11 @@ def _last(root):
     directory = _batch_path(root, state['updates'])
     if not state['last_batch'] or directory.relative_to(root).as_posix() != state['last_batch']:
         raise ValueError('No committed experience batch')
-    return state, directory, _read(directory / 'plan.json')
+    plan = _read(directory / 'plan.json')
+    if (combat_controller(state['configuration']) != combat_controller(plan)
+            or state.get('combat_sources_sha256') != plan.get('combat_sources_sha256')):
+        raise ValueError('Saved batch and checkpoint use different neural combat controllers')
+    return state, directory, plan
 
 
 def load_last_batch(run_dir):
@@ -562,7 +624,7 @@ def request_stop(run_dir):
 def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=None, updates=None, matches=None,
           position_path=None, capture_route_path=None, initial_policy=None, resume=False, device=None,
           learning_rate=None, epochs=None, decision_seconds=None, snapshot_every=None, gamma=None,
-          gae_lambda=None, frozen_neural_opponent=None, progress=print):
+          gae_lambda=None, frozen_neural_opponent=None, combat_controller=None, progress=print):
     """Train to an absolute match/update target, or until interrupted when neither is given.
 
     A committed state.json references immutable policy/Adam bytes and the NumPy training RNG.
@@ -594,7 +656,8 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
         raise ValueError('Another trainer is using this run directory')
     overrides = dict(seed=seed, games_per_update=games_per_update, device=device, learning_rate=learning_rate,
                      epochs=epochs, decision_seconds=decision_seconds, snapshot_every=snapshot_every,
-                     gamma=gamma, gae_lambda=gae_lambda, frozen_neural_opponent=frozen_neural_opponent)
+                     gamma=gamma, gae_lambda=gae_lambda, frozen_neural_opponent=frozen_neural_opponent,
+                     combat_controller=combat_controller)
     with lease:
         if not resume and any(x != lock_path for x in root.iterdir()):
             raise ValueError('Training output already exists. Use resume for an existing training run.')
@@ -602,6 +665,7 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
             if resume:
                 state = read_checkpoint(root)
                 _options(maps, overrides, state['configuration'])
+                _verify_combat_sources(state['configuration'], state.get('combat_sources_sha256'))
                 _same_inputs(root, state, game, position_path, capture_route_path, initial_policy)
                 _clean(root, state, startup=True)
             else:

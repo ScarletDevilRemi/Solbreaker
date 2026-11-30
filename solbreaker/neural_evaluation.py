@@ -6,6 +6,7 @@ from hashlib import sha256
 from importlib import metadata, util
 import inspect
 import json
+import math
 import os
 import platform
 import re
@@ -29,7 +30,7 @@ def _play(task):
     import torch
 
     torch.set_num_threads(1)
-    game, case, arm, rival, assets, decision_seconds = task
+    game, case, arm, rival, assets, decision_seconds, combat_controller = task
     position, routes, model = assets
 
     def load(asset, cls):
@@ -49,7 +50,7 @@ def _play(task):
         incumbent if arm == 'incumbent' else 'scripted' if arm == 'scripted' else load(model, NeuralPolicy)
     )
     opponent = incumbent if rival == 'incumbent' else 'stock'
-    receipt, _ = collect_game(
+    receipt, trajectory = collect_game(
         game,
         case['map'],
         case['seed'],
@@ -59,7 +60,10 @@ def _play(task):
         opponent,
         deterministic=True,
         decision_seconds=decision_seconds,
+        combat_controller=combat_controller,
     )
+    if receipt['combat_controller'] != combat_controller:
+        raise RuntimeError('Native evaluation used a different combat controller')
     entry = receipt['entry']
 
     def kit(row):
@@ -69,6 +73,14 @@ def _play(task):
     if len(kits) != 14 or any(kits[1, i] != kits[2, i] or kits[1, i]['tier'] != 10 for i in range(7)):
         raise RuntimeError('Unmatched Tier X equipment in evaluation')
     native = receipt['native']
+    movement = {}
+    if trajectory:
+        choices = trajectory['alive'] & (trajectory['mask'].sum(-1) > 1)
+        held = trajectory['actions'] == 0
+        visible = trajectory['obs'][..., 15] > 0
+        movement = dict(decisions_with_alternatives=int(choices.sum()), voluntary_holds=int((choices & held).sum()),
+                        visible_choices=int((choices & visible).sum()),
+                        visible_voluntary_holds=int((choices & visible & held).sum()))
     return dict(
         case=case,
         arm=arm,
@@ -80,6 +92,10 @@ def _play(task):
         native_steps=native['native_ground_steps'],
         reason=native['finish_reason'],
         neural=receipt['neural'],
+        movement=movement,
+        combat_controller=receipt['combat_controller'],
+        combat_supplies=receipt['combat_supplies'],
+        teams=receipt['teams'],
         policy_sha256=model[1] if model else None,
     )
 
@@ -210,12 +226,48 @@ def _seal(row, provenance):
     return dict(row, receipt_sha256=_digest(row))
 
 
-def _validate(row, case, arm, rival, model, provenance, entry):
+def _validate_activity(row, candidate_side, arm, rival, mode):
+    from .neural_training import validate_combat_activity
+
+    participant = 'neural' if arm in ('initial', 'trained') else arm
+    validate_combat_activity(row.get('combat_supplies'), candidate_side, mode, rival, candidate=participant)
+    scores = row.get('teams')
+    if not isinstance(scores, dict) or set(scores) != {'1', '2'}:
+        raise ValueError('Evaluation receipt is missing its per-team scoring evidence')
+
+    def count(value):
+        return type(value) is int and value >= 0
+
+    for score in scores.values():
+        if not isinstance(score, dict) or not all(count(score.get(k)) for k in ('shots', 'hits', 'damage', 'kills')):
+            raise ValueError('Invalid team score counters in evaluation receipt')
+
+    movement = row.get('movement')
+    if arm == 'incumbent':
+        if movement != {}:
+            raise ValueError('Incumbent movement is not selected from the neural action menu')
+        return
+    keys = ('decisions_with_alternatives', 'voluntary_holds', 'visible_choices', 'visible_voluntary_holds')
+    if not isinstance(movement, dict) or set(movement) != set(keys) or not all(count(n) for n in movement.values()):
+        raise ValueError('Invalid movement counters in evaluation receipt')
+    decisions, holds, visible, visible_holds = (movement[k] for k in keys)
+    if not (visible_holds <= holds <= decisions and visible_holds <= visible <= decisions
+            and visible - visible_holds <= decisions - holds):
+        raise ValueError('Inconsistent movement counters in evaluation receipt')
+
+
+def _validate(row, case, arm, rival, model, provenance, entry, *, combat_controller='stock', training_identity=None):
     if not isinstance(row, dict):
         raise ValueError('Invalid evaluation receipt')
     body = {k: v for k, v in row.items() if k != 'receipt_sha256'}
     if row.get('receipt_sha256') != _digest(body) or row.get('provenance_sha256') != provenance:
         raise ValueError('Evaluation receipt checksum or provenance changed')
+    if row.get('combat_controller', 'stock') != combat_controller:
+        raise ValueError('Evaluation receipt has a different combat controller')
+    if training_identity is not None:
+        if row.get('training_identity_sha256') != training_identity or 'combat_controller' not in row:
+            raise ValueError('Evaluation receipt is missing its training identity or combat controller')
+        _validate_activity(row, case['candidate_side'], arm, rival, combat_controller)
     if (_digest(row.get('case')) != _digest(case) or row.get('arm') != arm or row.get('opponent') != rival
             or 'policy_sha256' not in row or row['policy_sha256'] != model):
         raise ValueError('Evaluation receipt belongs to a different case or controller')
@@ -230,14 +282,102 @@ def _validate(row, case, arm, rival, model, provenance, entry):
         raise ValueError('Evaluation receipt has invalid opening, physics or finish evidence')
 
 
+def _read_run(root):
+    """Read one committed PPO or population parent. In-flight proposals are never selectable."""
+    from .neural_training import _artifact, read_checkpoint
+    try:
+        return read_checkpoint(root)
+    except ValueError:
+        from .neural_population import FORMAT
+        state = json.loads((root / 'state.json').read_bytes())
+        if not isinstance(state, dict) or state.get('format') != FORMAT:
+            raise
+
+    from .neural_population_games import _CADENCE
+    from .neural_subspace import MAX_DIMENSIONS
+
+    def integer(value, lo, hi):
+        return type(value) is int and lo <= value <= hi
+
+    for key, suffix in [('base', 'policy.npz'), ('model', 'policy.npz'), ('position', 'position.json'),
+                        ('capture_routes', 'routes.json')]:
+        if not re.fullmatch(r'artifacts/[a-f0-9]{64}\.' + re.escape(suffix), str(state.get(key))):
+            raise ValueError('Invalid population checkpoint artifact')
+    config, center = state.get('configuration'), state.get('center')
+    if not isinstance(config, dict):
+        raise ValueError('Invalid population configuration')
+    maps, radius = config.get('maps'), config.get('radius')
+    if (not integer(config.get('seed'), 0, 2**63-1) or not integer(config.get('dimensions'), 1, MAX_DIMENSIONS)
+            or not integer(config.get('pairs'), 1, 32) or not integer(config.get('blocks'), 1, 64)
+            or type(radius) not in (int, float) or not 0 < radius <= 100
+            or not isinstance(maps, list) or not maps or not all(isinstance(k, str) and k for k in maps)
+            or len(set(maps)) != len(maps) or not isinstance(center, list) or len(center) != config['dimensions']
+            or not all(type(x) in (int, float) and math.isfinite(x) for x in center)
+            or not _HEX.fullmatch(str(state.get('basis_sha256', '')))):
+        raise ValueError('Invalid population configuration, subspace or parent coefficients')
+    generation, accepted, matches = (state.get(k) for k in ('generation', 'accepted', 'matches'))
+    if (type(generation) is not int or generation < 0 or not integer(accepted, 0, generation)
+            or type(matches) is not int or matches < generation
+            or not isinstance(state.get('opponents'), list) or not state['opponents']
+            or state['opponents'][0] != state['base']
+            or (not accepted and (any(center) or state['model'] != state['base']))):
+        raise ValueError('Invalid committed population progress')
+    if generation:
+        result = json.loads((root / f'generation-{generation:05}' / 'result.json').read_bytes())
+        if (not isinstance(result, dict) or result.get('generation') != generation
+                or not isinstance(result.get('chosen'), str) or not isinstance(result.get('weights'), dict)
+                or not isinstance(result.get('coefficients'), dict)
+                or result['weights'].get(result['chosen']) != state['model']
+                or result['coefficients'].get(result['chosen']) != center):
+            raise ValueError('Population parent differs from its committed generation')
+    elif matches:
+        raise ValueError('Unstarted population run has committed games')
+    # The population runner permanently retains both the founder and all promoted parents.
+    for ref in {state['base'], state['model']}:
+        _artifact(root, ref)
+    return dict(state, initial_model=state['base'], configuration=dict(config, decision_seconds=_CADENCE))
+
+
 def _training_identity(state):
     # A growing run changes its current model, but its starting weights and settings stay fixed.
     initial = state.get('initial_model') or state['opponents'][0]
-    return _digest(dict(initial=initial, configuration=state['configuration']))
+    identity = dict(initial=initial, configuration=state['configuration'])
+    if 'combat_controller' in state['configuration']:
+        pin = state.get('combat_sources_sha256')
+        if not _HEX.fullmatch(str(pin)):
+            raise ValueError('Training run is missing its combat controller source fingerprint')
+        identity['combat_sources_sha256'] = pin
+    elif state.get('combat_sources_sha256') is not None:
+        raise ValueError('Training run has a combat source fingerprint without a configured controller')
+    if state.get('format') == 'solbreaker-neural-population-v1':
+        identity.update(format=state['format'], basis_sha256=state['basis_sha256'])
+    return _digest(identity)
+
+
+def _activity(results):
+    """Accumulate observable actions per matchup, preserving the candidate and opponent roles."""
+    by_matchup = {}
+    for row in results:
+        matchup = f"{row['arm']}/{row['opponent']}"
+        if matchup not in by_matchup:
+            by_matchup[matchup] = dict(movement=Counter(), candidate=Counter(), opponent=Counter())
+        counts = by_matchup[matchup]
+        counts['movement'].update(row['movement'])
+        candidate = row['case']['candidate_side']
+        drive = row['neural'].get(str(candidate), {})
+        for field in ('visible_drive_ticks', 'visible_move_orders', 'visible_movement_inputs', 'visible_move_distance_m'):
+            if field in drive:
+                counts['movement'][field] += drive[field]
+        for role, team in (('candidate', candidate), ('opponent', 3 - candidate)):
+            side = str(team)
+            actual = row['combat_supplies'][side]
+            counts[role].update(actual['consumable_uses'])
+            counts[role]['shell_switches'] += actual['shell_switches']
+            counts[role].update({key: row['teams'][side][key] for key in ('shots', 'hits', 'damage', 'kills')})
+    return by_matchup
 
 
 def _bind_inputs(root, output, state, arms):
-    from .neural_training import read_checkpoint
     path = output / 'checkpoints.json'
     bound = json.loads(path.read_bytes()) if path.exists() else {}
     if not isinstance(bound, dict) or set(bound) - {'trained', 'initial', 'position', 'capture_routes'}:
@@ -251,6 +391,8 @@ def _bind_inputs(root, output, state, arms):
                 raise ValueError('Evaluation incumbent differs from the frozen checkpoint')
         elif key in bound:
             ref = bound[key]
+            if key == 'initial' and 'base' in state and ref != state['initial_model']:
+                raise ValueError('Evaluation initial model differs from the population starting policy')
         else:
             ref = (state.get('initial_model') or state['opponents'][0]) if key == 'initial' else state['model']
         try:
@@ -259,7 +401,10 @@ def _bind_inputs(root, output, state, arms):
             # The trainer may commit and collect an unpinned latest checkpoint before the first open.
             if key != 'trained' or key in bound:
                 raise
-            ref = read_checkpoint(root)['model']
+            latest = _read_run(root)
+            if _training_identity(latest) != _training_identity(state):
+                raise ValueError('Training run changed while freezing its evaluation checkpoint')
+            ref = latest['model']
             result[key] = _pin(root, output, ref, suffix)
         bound[key] = ref
     return result, bound
@@ -276,9 +421,10 @@ def evaluate(
     blocks=None,
     workers=1,
     arms=('incumbent', 'scripted', 'initial', 'trained'),
+    combat_controller=None,
     progress=print,
 ):
-    from .neural_training import read_checkpoint, _worker_environment
+    from .neural_training import _worker_environment, combat_controller as configured_controller
     from .bot_stream_battles import _isolated_map
 
     if type(workers) is not int or not 1 <= workers <= 64:
@@ -288,12 +434,15 @@ def evaluate(
     root, output = Path(run_dir), Path(output)
     if root.resolve() == output.resolve():
         raise ValueError('Use a separate directory for evaluation results')
-    state = read_checkpoint(root)
+    state = _read_run(root)
+    training_controller = configured_controller(state['configuration'])
+    requested = None if combat_controller is None else configured_controller({'combat_controller': combat_controller})
+    training_identity = _training_identity(state)
     if seed == state['configuration']['seed']:
         raise ValueError('Use a dedicated evaluation seed')
     blocks = len(maps) if blocks is None else blocks
     cases = plan_openings(maps, seed, blocks)
-    # Training opening seeds are in the lower 32 bits. Derive a disjoint native seed namespace.
+    # PPO, evaluation and population openings occupy distinct native seed namespaces.
     for case in cases:
         case['seed'] = case['seed'] | (1 << 32)
     from .map_catalog import load_map_spec
@@ -322,7 +471,18 @@ def evaluate(
     with _run_lock(output), _worker_environment():
         plan = output / 'openings.json'
         pin = output / 'provenance.json'
-        if plan.is_file() and json.loads(plan.read_bytes()) != protocol:
+        saved = json.loads(plan.read_bytes()) if plan.is_file() else None
+        if saved is not None and (not isinstance(saved, dict) or saved.get('schema') not in (1, 2)):
+            raise ValueError('Unrecognized evaluation opening schema')
+        if saved is not None and saved['schema'] == 2 and 'combat_controller' not in saved:
+            raise ValueError('Evaluation opening is missing its combat controller')
+        frozen_controller = configured_controller(saved) if saved is not None else None
+        effective = requested or frozen_controller or training_controller
+        if frozen_controller is not None and effective != frozen_controller:
+            raise ValueError('Existing evaluation used a different combat controller; choose a new output directory')
+        if saved is None or saved['schema'] == 2:
+            protocol.update(schema=2, combat_controller=effective)
+        if saved is not None and saved != protocol:
             raise ValueError('Existing evaluation directory belongs to another opening or engine')
         existing_receipts = any(output.glob('*-[0-9][0-9][0-9].json'))
         checkpoints_path = output / 'checkpoints.json'
@@ -332,8 +492,11 @@ def evaluate(
         engine = _engine()
         names = tuple(p.relative_to(game).as_posix() for p in _asset_paths(game, cases))
         assets_hash = _assets_digest(game, names)
-        context = dict(schema=1, openings_sha256=_digest(protocol), engine=engine,
-                       game_assets_sha256=assets_hash, training_identity_sha256=_training_identity(state))
+        context = dict(schema=protocol['schema'], openings_sha256=_digest(protocol), engine=engine,
+                       game_assets_sha256=assets_hash, training_identity_sha256=training_identity)
+        if protocol['schema'] == 2:
+            context.update(combat_controller=effective, training_combat_controller=training_controller,
+                           training_combat_sources_sha256=state.get('combat_sources_sha256'))
         if pin.exists():
             provenance = json.loads(pin.read_bytes())
             if (not isinstance(provenance, dict) or
@@ -355,7 +518,8 @@ def evaluate(
         def validate(row, case, arm, rival):
             model = assets.get(arm)
             _validate(row, case, arm, rival, model[1] if model else None, fingerprint,
-                      provenance['entries'][_opening_key(case)])
+                      provenance['entries'][_opening_key(case)], combat_controller=effective,
+                      training_identity=training_identity if protocol['schema'] == 2 else None)
 
         for arm in arms:
             for rival in ('stock', 'incumbent'):
@@ -366,12 +530,14 @@ def evaluate(
                         continue
                     paths.append(path)
                     inputs = (assets['position'], assets['capture_routes'], assets.get(arm))
-                    native_task = (str(game), case, arm, rival, inputs, protocol['decision_seconds'])
+                    native_task = (str(game), case, arm, rival, inputs, protocol['decision_seconds'], effective)
                     tasks.append((native_task, engine, names, assets_hash))
 
         def record(idx, row):
+            if protocol['schema'] == 2:
+                row = dict(row, training_identity_sha256=training_identity)
             row = _seal(row, fingerprint)
-            _, case, arm, rival, _, _ = tasks[idx][0]
+            _, case, arm, rival, _, _, _ = tasks[idx][0]
             validate(row, case, arm, rival)
             _save(paths[idx], row)
             if progress:
@@ -406,5 +572,9 @@ def evaluate(
             seed=seed,
             method='Stock fixed at 100. Simultaneous 95% grouped-opening intervals. Incumbent mirror excluded from rating.',
         )
+        if protocol['schema'] == 2:
+            report.update(training_identity_sha256=training_identity, training_combat_controller=training_controller,
+                          training_combat_sources_sha256=state.get('combat_sources_sha256'),
+                          combat_controller=effective, activity=_activity(results))
         _save(output / 'evaluation.json', report)
         return report

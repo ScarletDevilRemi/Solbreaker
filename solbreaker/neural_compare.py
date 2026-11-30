@@ -19,12 +19,16 @@ def compare(reference, checkpoints):
     reference = Path(reference)
     protocol = _read(reference / 'openings.json')
     provenance = _read(reference / 'provenance.json')
+    version = protocol.get('schema', 1)
+    if version not in (1, 2):
+        raise ValueError('Unknown neural evaluation comparison schema')
+    initial_label, trained_label = ('warm-start', 'pilot-128') if version == 1 else ('initial', 'trained')
     shared = ('engine', 'entries', 'game_assets_sha256', 'openings_sha256')
     schedule = [
         ('incumbent', 'incumbent', reference),
         ('scripted', 'scripted', reference),
-        ('warm-start', 'initial', reference),
-        ('pilot-128', 'trained', reference),
+        (initial_label, 'initial', reference),
+        (trained_label, 'trained', reference),
     ]
     names = {name for name, _, _ in schedule} | {'stock'}
     for name, folder in checkpoints:
@@ -40,6 +44,9 @@ def compare(reference, checkpoints):
             raise ValueError('Comparison requires identical openings, native engine, game data and equipment')
         if _digest(plan) != prov['openings_sha256']:
             raise ValueError('Opening manifest fingerprint mismatch')
+        if version == 2 and (plan.get('combat_controller') not in ('stock', 'supplies')
+                             or prov.get('combat_controller') != plan['combat_controller']):
+            raise ValueError('Comparison provenance differs from the declared combat controller')
         ref = _read(folder / 'checkpoints.json').get(arm)
         model = Path(ref).name.split('.')[0] if ref else None
         if arm in ('trained', 'initial') and not model:
@@ -57,7 +64,9 @@ def compare(reference, checkpoints):
             counts = Counter()
             for i, case in enumerate(plan['cases']):
                 row = _read(folder / f'{arm}-{rival}-{i:03}.json')
-                _validate(row, case, arm, rival, model, _digest(prov), prov['entries'][_opening_key(case)])
+                _validate(row, case, arm, rival, model, _digest(prov), prov['entries'][_opening_key(case)],
+                          combat_controller=plan.get('combat_controller', 'stock'),
+                          training_identity=prov['training_identity_sha256'] if version == 2 else None)
                 score = row['score']
                 counts[{1: 'wins', 0.5: 'draws', 0: 'losses'}[score]] += 1
                 if name != rival:
@@ -67,7 +76,7 @@ def compare(reference, checkpoints):
         scores[name] = score_rows
     changes = {}
     for name, rows in scores.items():
-        diffs = [a - b for a, b in zip(rows, scores['pilot-128'], strict=True)]
+        diffs = [a - b for a, b in zip(rows, scores[trained_label], strict=True)]
         changes[name] = dict(
             higher=sum(x > 0 for x in diffs), equal=diffs.count(0), lower=sum(x < 0 for x in diffs)
         )
@@ -77,8 +86,9 @@ def compare(reference, checkpoints):
         seed=protocol['seed'],
         weights=weights,
         outcomes=outcomes,
-        paired_against_pilot=changes,
         ladder=rate_ladder(games),
+        **({'paired_against_pilot': changes} if version == 1 else
+           {'paired_against_trained': changes, 'combat_controller': protocol['combat_controller']}),
     )
 
 

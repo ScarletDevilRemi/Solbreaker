@@ -20,6 +20,7 @@ docs/NATIVE_PHYSICS.md
 docs/NEURAL_CONTINUATION.md
 docs/NEURAL_PILOT.md
 docs/NEURAL_SELF_PLAY.md
+docs/NEURAL_SUPPLIES.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
@@ -524,7 +525,10 @@ solbreaker/neural_evaluation.py
 solbreaker/neural_exploration.py
 solbreaker/neural_imitation.py
 solbreaker/neural_incumbent_teacher.py
+solbreaker/neural_population.py
+solbreaker/neural_population_games.py
 solbreaker/neural_ppo.py
+solbreaker/neural_subspace.py
 solbreaker/neural_teacher.py
 solbreaker/neural_training.py
 solbreaker/orientation.py
@@ -673,7 +677,10 @@ tests/test_neural_contact.py
 tests/test_neural_evaluation.py
 tests/test_neural_incumbent_teacher.py
 tests/test_neural_opponents.py
+tests/test_neural_population.py
+tests/test_neural_population_games.py
 tests/test_neural_ppo.py
+tests/test_neural_subspace.py
 tests/test_neural_teacher.py
 tests/test_neural_tools.py
 tests/test_neural_training.py

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from solbreaker.neural_teacher import (D4, _check_rows, _resolve_scripted_ties, _schedule, _sequence,
+from solbreaker.neural_teacher import (D4, _bouts, _check_rows, _resolve_scripted_ties, _schedule, _sequence,
                                       collect, fit, transform_room)
 
 
@@ -26,6 +26,58 @@ def observations():
 
 
 class ScriptedWarmStartTests(unittest.TestCase):
+    def test_per_seat_binary_bouts_break_at_gaps_death_forced_hold_and_episode_end(self):
+        rows = {key: np.repeat(value[:1], 8, axis=0) for key, value in observations().items()}
+        rows['label_mask'] = np.zeros_like(rows['alive'])
+        rows['label_mask'][:, :2] = True
+        rows['label_mask'][2, 0] = False
+        rows['alive'][6, 0] = False
+        rows['actions'][:] = 0
+        rows['actions'][4:, 0] = (3, 7, 0, 7)
+        rows['mask'][..., 7] = True
+        rows['mask'][1, 1, 1:] = False
+        weights, onsets = _bouts(rows)
+        np.testing.assert_array_equal(weights[:, 0], [.5, .5, 0, 1, .5, .5, 0, 1])
+        np.testing.assert_array_equal(onsets[:, 0], [True, False, False, True, True, False, False, True])
+        np.testing.assert_allclose(weights[:, 1], [1, 0] + [1 / 6] * 6)
+        np.testing.assert_array_equal(np.flatnonzero(onsets[:, 1]), [0, 2])
+        self.assertFalse(weights[:, 2:].any())
+        self.assertAlmostEqual(weights.sum(), float(onsets.sum()), places=5)
+        # A new episode begins a new bout even if the preceding episode ended in motion.
+        second = {key: value[-1:] for key, value in rows.items()}
+        self.assertEqual(_bouts(second)[0][0, 0], 1)
+        self.assertTrue(_bouts(second)[1][0, 0])
+        for matrix in D4:
+            for expected, actual in zip((weights, onsets), _bouts(transform_room(rows, matrix))):
+                np.testing.assert_array_equal(expected, actual)
+
+    @unittest.skipUnless(importlib.util.find_spec('torch'), 'optional neural training dependency')
+    def test_bout_objective_and_contact_onsets_use_complete_sequence(self):
+        import torch
+        from torch.nn import functional as F
+        from unittest.mock import Mock
+        rows = observations()
+        rows['label_mask'] = np.zeros_like(rows['alive'])
+        rows['label_mask'][:, 0] = True
+        rows['actions'][:] = 0
+        rows['actions'][2, 0] = 3
+        rows['obs'][1:, 0, 15] = 1 / 7
+        model = Mock()
+        logits = torch.zeros((3, 7, 9))
+        logits[2, 0, 3] = 2
+        model.actor.sequence.return_value = logits, None
+        diagnostics = {}
+        frame, _, _ = _sequence(model, rows, bout_diagnostics=diagnostics)
+        weighted, _, _ = _sequence(model, rows, weights=_bouts(rows)[0])
+        errors = F.cross_entropy(logits[:, 0], torch.tensor([0, 0, 3]), reduction='none')
+        torch.testing.assert_close(frame, errors.mean())
+        torch.testing.assert_close(weighted, (errors[:2].mean() + errors[2]) / 2)
+        self.assertEqual(diagnostics['cross_entropy'], weighted.item())
+        self.assertEqual(diagnostics['all'].sum(), 2)
+        self.assertEqual(diagnostics['personally_visible'].sum(), 1)
+        self.assertEqual(diagnostics['personally_visible'][3, 3], 1)
+        self.assertEqual(tuple(model.actor.sequence.call_args.args[0].shape), (3, 7, 130))
+
     def test_separate_deterministic_room_schedule_and_frozen_labels(self):
         cases = _schedule(['a'], ['b'], 2, 1)
         self.assertEqual(cases, _schedule(['a'], ['b'], 2, 1))
@@ -141,6 +193,8 @@ class ScriptedWarmStartTests(unittest.TestCase):
             self.assertEqual(report['actor_updates'], 1)
             self.assertEqual(report['after']['training']['decisions'], 1)
             self.assertEqual(report['after']['validation']['living_choices'], 21)
+            self.assertEqual(report['loss_weighting'], 'frame')
+            self.assertEqual(report['after']['validation']['bout_onsets']['all']['decisions'], 1)
             # Both the receipt and its exact numeric trajectory still agree with one another.
             # The original archived room cannot be reused for a different frozen teacher.
             plan['capture_routes_sha256'] = '5' * 64
@@ -172,7 +226,9 @@ class ScriptedWarmStartTests(unittest.TestCase):
                 collect(depot, root / 'examples', ['a'], ['b'])
                 self.assertEqual(simulate.call_count, 2)
             report = fit(root / 'examples', root / 'first', epochs=2)
-            repeated = fit(root / 'examples', root / 'second', epochs=2)
+            repeated = fit(root / 'examples', root / 'second', epochs=2, loss_weighting='frame')
+            with self.assertRaisesRegex(ValueError, 'projected incumbent'):
+                fit(root / 'examples', root / 'wrong-weighting', epochs=2, loss_weighting='bout')
             self.assertEqual(report['model_sha256'], repeated['model_sha256'])
             self.assertEqual((report['actor_updates'], report['after']['validation']['decisions']), (2, 21))
             self.assertEqual(report['after']['validation']['games'][0]['map'], 'b')

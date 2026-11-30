@@ -191,7 +191,23 @@ def _resolve_scripted_ties(rows):
     return corrected
 
 
-def _sequence(model, rows, *, tally=None):
+def _bouts(rows):
+    """Return inverse length and first frame of each trusted per-seat hold or move run."""
+    eligible = rows['alive'] & rows['label_mask'] & (rows['mask'].sum(-1) > 1)
+    weights = np.zeros(eligible.shape, dtype=np.float32)
+    onsets = np.zeros(eligible.shape, dtype=bool)
+    moving = rows['actions'] != 0
+    for seat in range(eligible.shape[1]):
+        for is_move in (False, True):
+            selected = eligible[:, seat] & (moving[:, seat] == is_move)
+            edges = np.flatnonzero(np.diff(np.pad(selected, (1, 1))))
+            for start, stop in edges.reshape(-1, 2):
+                weights[start:stop, seat] = 1.0 / (stop - start)
+                onsets[start, seat] = True
+    return weights, onsets
+
+
+def _sequence(model, rows, *, tally=None, weights=None, bout_diagnostics=None):
     import torch
     from torch.nn import functional as F
 
@@ -203,13 +219,27 @@ def _sequence(model, rows, *, tally=None):
     scores, actions = logits[eligible], labels[eligible]
     if not len(actions):
         return None, 0, 0
-    loss = F.cross_entropy(scores, actions)
+    if weights is None:
+        loss = F.cross_entropy(scores, actions)
+    else:
+        selected = torch.from_numpy(weights)[eligible]
+        loss = (F.cross_entropy(scores, actions, reduction='none') * selected).sum() / selected.sum()
     predictions = scores.argmax(-1)
     if tally is not None:
         observed = obs[..., 15][eligible] > 0
         pair = actions * 9 + predictions
         for matrix, pairs in zip(tally, (pair, pair[observed])):
             matrix += np.bincount(pairs.numpy(), minlength=81).reshape(9, 9)
+    if bout_diagnostics is not None:
+        weights, onsets = _bouts(rows)
+        selected = torch.from_numpy(weights)[eligible]
+        at_onset = torch.from_numpy(onsets)[eligible]
+        observed = obs[..., 15][eligible] > 0
+        pair = actions * 9 + predictions
+        error = F.cross_entropy(scores, actions, reduction='none')
+        bout_diagnostics['cross_entropy'] = float((error * selected).sum() / selected.sum())
+        for key, mask in (('all', at_onset), ('personally_visible', at_onset & observed)):
+            bout_diagnostics[key] = np.bincount(pair[mask].numpy(), minlength=81).reshape(9, 9)
     return loss, int((predictions == actions).sum().detach()), len(actions)
 
 
@@ -228,25 +258,37 @@ def _evaluate(model, root, cases, *, projected, plan_pin):
 
     result = []
     tally = np.zeros((2, 9, 9), np.int64)
+    onset_totals = dict(all=np.zeros((9, 9), np.int64), personally_visible=np.zeros((9, 9), np.int64))
     with torch.no_grad():
         for index, case in cases:
             rows, receipt = _example(root, index, case, projected=projected, plan_pin=plan_pin)
-            loss, correct, count = _sequence(model, rows, tally=tally)
-            result.append(dict(map=case['map'], seed=case['seed'], source_sha256=receipt['trajectory_sha256'],
-                               cross_entropy=float(loss) if count else None, correct=correct, decisions=count,
-                               living_choices=int((rows['alive'] & (rows['mask'].sum(-1) > 1)).sum())))
+            diagnostics = {} if projected else None
+            loss, correct, count = _sequence(model, rows, tally=tally, bout_diagnostics=diagnostics)
+            game = dict(map=case['map'], seed=case['seed'], source_sha256=receipt['trajectory_sha256'],
+                        cross_entropy=float(loss) if count else None, correct=correct, decisions=count,
+                        living_choices=int((rows['alive'] & (rows['mask'].sum(-1) > 1)).sum()))
+            if diagnostics:
+                game['bout_cross_entropy'] = diagnostics['cross_entropy']
+                game['bout_onsets'] = {key: _counts(diagnostics[key]) for key in onset_totals}
+                for key, total in onset_totals.items():
+                    total += diagnostics[key]
+            result.append(game)
     usable = [row for row in result if row['decisions']]
     if not usable:
         raise ValueError('No trusted movement labels with at least two choices in this map split')
-    return dict(rooms=len(result), contributing_rooms=len(usable), decisions=sum(row['decisions'] for row in usable),
+    metrics = dict(rooms=len(result), contributing_rooms=len(usable), decisions=sum(row['decisions'] for row in usable),
                 living_choices=sum(row['living_choices'] for row in result),
                 mean_room_cross_entropy=sum(row['cross_entropy'] for row in usable) / len(usable),
                 mean_room_accuracy=sum(row['correct'] / row['decisions'] for row in usable) / len(usable),
                 counts=dict(all=_counts(tally[0]), personally_visible=_counts(tally[1])),
                 games=result)
+    if projected:
+        metrics['mean_room_bout_cross_entropy'] = sum(row['bout_cross_entropy'] for row in usable) / len(usable)
+        metrics['bout_onsets'] = {key: _counts(matrix) for key, matrix in onset_totals.items()}
+    return metrics
 
 
-def fit(demos, output, *, seed=387018, epochs=12, initial=None, augmentation='none'):
+def fit(demos, output, *, seed=387018, epochs=12, initial=None, augmentation='none', loss_weighting='frame'):
     import tempfile
     import torch
     from .neural_arena import SCHEMA
@@ -262,6 +304,8 @@ def fit(demos, output, *, seed=387018, epochs=12, initial=None, augmentation='no
     raw_plan = (root / 'plan.json').read_bytes()
     plan = json.loads(raw_plan)
     projected = plan.get('format') == PROJECTED
+    if loss_weighting not in ('frame', 'bout') or (loss_weighting == 'bout' and not projected):
+        raise ValueError('Choose frame weighting or use bout weighting on projected incumbent demonstrations')
     from .neural_evaluation import _digest
     plan_pin = _digest(plan) if projected else None
     teacher = 'win-seeking-observed-movement' if projected else 'scripted'
@@ -306,12 +350,13 @@ def fit(demos, output, *, seed=387018, epochs=12, initial=None, augmentation='no
         for chosen in rng.permutation(len(training)):
             index, case = training[chosen]
             rows, _ = _example(root, index, case, projected=projected, plan_pin=plan_pin)
+            weights = _bouts(rows)[0] if loss_weighting == 'bout' else None
             optimizer.zero_grad(set_to_none=True)
             for matrix in views:
                 view = rows if matrix is None else transform_room(rows, matrix)
                 if matrix is not None and not projected:
                     ties += _resolve_scripted_ties(view)
-                loss, _, count = _sequence(model, view)
+                loss, _, count = _sequence(model, view, weights=weights)
                 if not count:
                     break
                 (loss / len(views)).backward()
@@ -329,7 +374,10 @@ def fit(demos, output, *, seed=387018, epochs=12, initial=None, augmentation='no
                   augmentation=augmentation, training_views_per_room=len(views), scripted_tie_corrections=ties,
                   counts_order='Rows are teacher labels, columns are predictions. Action codes are hold, N, NE, E, SE, S, SW, W, NW.',
                   initial_sha256=initial_sha, critic_sha256=original_critic, model_sha256=_hash(raw),
-                  weighting='One update per full room per epoch, averaging trusted living seat decisions with at least two actions.',
+                  loss_weighting=loss_weighting,
+                  weighting=('One update per full room per epoch, averaging trusted living seat decisions with at least two actions.'
+                             if loss_weighting == 'frame' else
+                             'One update per full room per epoch. Each uninterrupted trusted hold or move bout per seat has equal weight.'),
                   scope=('Agreement with trusted projections of observed incumbent movement.' if projected else
                          'Agreement with the scripted reachable-flag comparator on its own trajectories.'),
                   before=before, after=after, sources=_source(('neural_teacher.py', 'neural_ppo.py', 'neural_arena.py')))
@@ -360,6 +408,8 @@ def main(argv=None):
     train.add_argument('--augmentation', choices=('none', 'd4'), default='none',
                        help='average each training update over eight square rotations/reflections')
     train.add_argument('--epochs', type=int, default=12)
+    train.add_argument('--loss-weighting', choices=('frame', 'bout'), default='frame',
+                       help='weight each trusted frame equally, or each continuous trusted hold/move bout in projected demonstrations')
     train.add_argument('--seed', type=int, default=387018)
     args = parser.parse_args(argv)
     try:
@@ -368,7 +418,7 @@ def main(argv=None):
                     games_per_map=args.games_per_map, seed=args.seed)
         else:
             report = fit(args.demos, args.output, initial=args.initial, epochs=args.epochs,
-                         seed=args.seed, augmentation=args.augmentation)
+                         seed=args.seed, augmentation=args.augmentation, loss_weighting=args.loss_weighting)
             print(f"Saved {args.output / 'model.npz'}; validation teacher agreement "
                   f"{report['after']['validation']['mean_room_accuracy']:.1%}.")
     except (OSError, ValueError, ImportError, KeyError) as error:

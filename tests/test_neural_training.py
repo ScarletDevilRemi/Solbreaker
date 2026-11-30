@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -40,7 +41,8 @@ class NeuralTrainingTests(unittest.TestCase):
                 raise KeyboardInterrupt
             callback(i, trainer._collect(task))
 
-    def native_room(self, game, map_key, seed, lineup, side, learner, opponent, *, sample_seed, decision_seconds):
+    def native_room(self, game, map_key, seed, lineup, side, learner, opponent, *, sample_seed, decision_seconds,
+                    combat_controller):
         from solbreaker.bot_elo_matches import PolicySpec
         from solbreaker.neural_ppo import NeuralPolicy
         label = 'win-seeking' if isinstance(opponent, PolicySpec) else 'neural' if isinstance(opponent, NeuralPolicy) else opponent
@@ -64,7 +66,12 @@ class NeuralTrainingTests(unittest.TestCase):
         finish = seed % 3
         score = .5 if finish == 0 else float(finish == side)
         terminal = .05 if finish == 0 else score
+        actor = 'supplies-only' if combat_controller == 'supplies' else None
+        rival = {'neural': actor, 'win-seeking':'win-seeking-pilot', 'stock':None}[label]
+        supplies = {str(team): dict(tactical=tactic, consumable_uses={'berserk': 0}, shell_switches=0)
+                    for team,tactic in ((side, actor),(3-side, rival))}
         return (dict(candidate_side=side, winner=finish, candidate_score=score, entry_sha256='synthetic',
+                     combat_controller=combat_controller, combat_supplies=supplies,
                      native=dict(finish_reason='synthetic', physics='native', native_ground_steps=42,
                                  seconds=12., ticks=3)),
                 dict(obs=obs, mask=mask, alive=alive, actions=np.stack(actions), logp=np.stack(logps),
@@ -181,6 +188,52 @@ class NeuralTrainingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Pending neural rollout plan'):
             trainer.train(self.game, out, matches=3, resume=True, progress=None)
         self.assertFalse(self.calls)
+
+    def test_combat_default_frozen_resume_sources_and_historical_stock_plans(self):
+        run = self.root / 'a'
+        state = self.start(matches=3)
+        self.assertEqual(state['configuration']['combat_controller'], 'supplies')
+        plan = trainer._read(run/'batches/00000001/plan.json')
+        self.assertEqual(plan['combat_controller'], 'supplies')
+        self.assertEqual(plan['combat_sources_sha256'], state['combat_sources_sha256'])
+        with self.assertRaisesRegex(ValueError,'original training configuration'):
+            trainer.train(self.game, run, resume=True,matches=3,combat_controller='stock')
+        with patch.object(trainer,'_combat_sources',return_value='0'*64):
+            with self.assertRaisesRegex(ValueError,'sources differ'):
+                trainer.train(self.game, run, resume=True,matches=3)
+            self.assertTrue(trainer.replay_update(run)['matches_committed_policy'])
+        historical = self.start('historical',matches=0)
+        del historical['configuration']['combat_controller'],historical['combat_sources_sha256']
+        folder=self.root/'historical'
+        trainer._save(folder/'state.json', historical)
+        old_plan = trainer._make_plan(historical, 3)
+        self.assertNotIn('combat_controller',old_plan)
+        self.assertNotIn('combat_sources_sha256',old_plan)
+        old_batch=folder/'batches/00000001'
+        old_batch.mkdir()
+        trainer._save(old_batch/'plan.json',old_plan)
+        with self.assertRaisesRegex(ValueError,'original training configuration'):
+            trainer.train(self.game,folder,resume=True,matches=3,combat_controller='supplies')
+        old=trainer.train(self.game,folder,resume=True,matches=3,combat_controller='stock',progress=None)
+        self.assertEqual(old['configuration'],historical['configuration'])
+        self.assertEqual(old_plan,trainer._read(old_batch/'plan.json'))
+        self.assertTrue(all(r['combat_controller']=='stock' for r in trainer._read(old_batch/'games.json')))
+        self.assertTrue(trainer.replay_update(folder)['matches_committed_policy'])
+
+    def test_portable_native_benchmark_keeps_its_stock_workload(self):
+        from solbreaker.neural_benchmark import benchmark_native
+
+        run = self.root / 'portable'
+        geometry = SimpleNamespace(geometry_path=self.position)
+        with patch('solbreaker.map_catalog.load_map_spec', return_value=geometry), \
+             patch('solbreaker.dvpl.read', return_value=b'fixture'), \
+             patch('solbreaker.neural_benchmark.hardware', return_value={}):
+            report = benchmark_native(self.game, run, workers=1, device='cpu',
+                                      position=self.position, capture_routes=self.routes)
+        self.assertEqual(report['combat_controller'], 'stock')
+        self.assertEqual(report['training_matches'], 4)
+        rows = [row for path in (run / 'batches').glob('*/games.json') for row in trainer._read(path)]
+        self.assertEqual([row['combat_controller'] for row in rows], ['stock'] * 4)
 
     def test_opponent_snapshots_and_reciprocal_seeds_in_frozen_plan(self):
         state = self.start(matches=0)
