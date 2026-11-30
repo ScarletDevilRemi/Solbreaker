@@ -2,7 +2,7 @@
 
 The standalone trainer runs full headless 7v7 Encounter games with Solbreaker's native server physics and an owned Blitz installation. PyTorch runs both inference and multi-agent PPO locally. Training has no account, Codex, LLM, Wargaming service or internet dependency after setup. The official Blitz client can remain closed.
 
-The first Mac pilot compared four controllers in 96 held-out games. [Measured outcomes and throughput](NEURAL_PILOT.md)
+The first Mac pilot compared four controllers in 96 held-out games. Four later checkpoints played the same opponents and openings for direct comparison. [First pilot and throughput](NEURAL_PILOT.md) · [Subsequent checkpoint comparisons](NEURAL_CONTINUATION.md)
 
 ## Start on the Mac
 
@@ -36,6 +36,17 @@ Press **Ctrl-C** in the foreground to interrupt. The run saves completed games i
 ```
 
 ## Continue overnight and preserve an evaluated checkpoint
+
+A verified working copy is ready on this Mac. These commands resume that copy in Terminal. The separate `pilot` directory retains the original 128-game result.
+
+```sh
+cd /Users/tianlehe/Documents/ChatGPT/rat
+nohup caffeinate -i .venv/bin/python -u -m solbreaker neural resume \
+  --game '/Applications/World of Tanks Blitz.app' --run runtime/neural-self-play/overnight-ready --workers 8 \
+  </dev/null >>runtime/neural-self-play/overnight-ready/overnight.log 2>&1 &
+```
+
+Use `.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/overnight-ready` to inspect the latest update, and replace `status` with `stop` to finish the current update and exit.
 
 A running trainer advances `state.json` and eventually prunes older model and Adam files. To preserve a confirmed result, keep its evaluation directory and make a working copy of the **stopped** training directory. If it is running, use `neural stop --run <directory>` and wait for that process to exit after its current batch. The example continues the pilot on the same Mac with its saved Adam state. Set `source_run` to another confirmed run to continue that checkpoint.
 
@@ -124,6 +135,8 @@ To create a new kit from a stopped run, use `export-batch` with an unused filena
 ```
 
 On Windows, place the transferred file in the checkout as `benchmark-transfer.zip` and compare its PowerShell hash below with the Mac hash for that specific file. Use the same source revision and CUDA-enabled PyTorch. The saved-batch test needs the Python environment and the archive. For the native games, set `$game` to an owned compatible resource installation and compare resource version, map hashes, lineup entries and ticks across machines.
+
+To use the Mac pilot's exact 11.22 resources on the PC, copy your own `World of Tanks Blitz.app` folder with its `Contents/Info.plist` and `Contents/Resources` intact. Set `$game` to that folder, for example `D:\Blitz\World of Tanks Blitz.app`. The Windows simulator reads the bundle as data. The example below uses a Windows depot instead.
 
 ```powershell
 Get-FileHash .\benchmark-transfer.zip -Algorithm SHA256
