@@ -20,6 +20,7 @@ docs/NATIVE_PHYSICS.md
 docs/NEURAL_CONTINUATION.md
 docs/NEURAL_PILOT.md
 docs/NEURAL_SELF_PLAY.md
+docs/NEURAL_SUPPLIES.md
 docs/SERVER.ru.md
 docs/SERVER_BENCHMARK.ru.md
 docs/SOURCES.md
