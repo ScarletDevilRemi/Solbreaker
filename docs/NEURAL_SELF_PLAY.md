@@ -105,6 +105,8 @@ To imitate the existing same-menu script's exact choices, collect its games with
 
 The fitter writes `model.npz` for `neural train --initial-policy` and `report.json` with per-action counts, hold/move confusion and personally visible-contact agreement. `--augmentation d4` averages each training update across the eight rotations and reflections of the minimap. Validation uses original coordinates. Teacher agreement measures imitation. Use matched native games to measure wins and draws.
 
+For projected incumbent demonstrations, `--loss-weighting bout` gives each contiguous trusted sequence of holding or moving equal total weight within its room. A missing label, forced choice or death ends the sequence. The actor still sees every available observation in order. Compare exact movement directions at the first decision of a sequence alongside the native game outcomes.
+
 ## Evaluate and verify movement
 
 ```sh
