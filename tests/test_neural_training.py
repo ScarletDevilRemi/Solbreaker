@@ -133,6 +133,42 @@ class NeuralTrainingTests(unittest.TestCase):
             trainer.train(self.game, self.root / 'a', matches=0, position_path=self.position, resume=True)
         self.assertEqual(trainer.read_checkpoint(self.root / 'a'), a)
 
+    def test_legacy_credit_replays_and_resumes_without_rewriting_the_original_config(self):
+        state = self.start(matches=3)
+        out = self.root / 'a'
+        del state['configuration']['gamma'], state['configuration']['gae_lambda']
+        trainer._save(out / 'state.json', state)
+        replay = trainer.replay_update(out)
+        self.assertTrue(replay['matches_committed_policy'])
+        self.assertIn(replay['optimizer_sha256'], state['optimizer'])
+        self.assertEqual((replay['update_metrics']['gamma'], replay['update_metrics']['gae_lambda']), (.99, .95))
+        with self.assertRaisesRegex(ValueError, 'original training configuration'):
+            trainer.train(self.game, out, resume=True, matches=6, gamma=1.)
+        resumed = trainer.train(self.game, out, resume=True, matches=6, progress=None)
+        direct = self.start('direct', matches=6)
+        for key in ('model', 'optimizer', 'rng', 'outcomes'):
+            self.assertEqual(resumed[key], direct[key])
+        self.assertEqual(resumed['configuration'], state['configuration'])
+
+    def test_full_episode_credit_is_frozen_and_replayed_through_real_ppo(self):
+        state = self.start(matches=3, gamma=1., gae_lambda=1.)
+        out = self.root / 'a'
+        for key in ('gamma', 'gae_lambda'):
+            self.assertEqual(state['configuration'][key], 1.)
+        replay = trainer.replay_update(out)
+        self.assertTrue(replay['matches_committed_policy'])
+        self.assertIn(replay['optimizer_sha256'], state['optimizer'])
+        self.assertEqual((replay['update_metrics']['gamma'], replay['update_metrics']['gae_lambda']), (1., 1.))
+        standard = self.start('standard', matches=3)
+        self.assertEqual(state['outcomes'], standard['outcomes'])
+        self.assertNotEqual(state['model'], standard['model'])
+        for opts in ({'gamma': .99}, {'gae_lambda': .95}):
+            with self.subTest(opts=opts), self.assertRaisesRegex(ValueError, 'original training configuration'):
+                trainer.train(self.game, out, resume=True, matches=3, **opts)
+        for opts in ({'gamma': -1}, {'gae_lambda': 1.01}, {'gamma': float('nan')}, {'gae_lambda': True}):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                trainer._options(['fort'], opts)
+
     def test_pending_plan_mismatch_fails_without_running_a_game(self):
         out = self.root / 'a'
         self.interrupt_after = 0

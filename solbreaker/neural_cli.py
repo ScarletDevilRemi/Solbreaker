@@ -33,7 +33,15 @@ def register(commands):
             p.add_argument('--seed', type=int)
             p.add_argument('--maps', nargs='+')
             p.add_argument('--games-per-update', type=int)
+            p.add_argument('--learning-rate', type=float, help='Adam learning rate for a new run')
+            p.add_argument('--frozen-neural-opponent', choices=('greedy', 'sample'),
+                           help='Choose how frozen neural opponents act. The learner samples in both modes (default: sample).')
             p.add_argument('--initial-policy', type=Path)
+            p.add_argument('--gamma', type=float, help='Discount per policy decision, 0 to 1 (default 0.99)')
+            p.add_argument(
+                '--gae-lambda', type=float,
+                help='Generalized advantage trace decay, 0 to 1 (default 0.95). Use 1 with --gamma 1 for full-episode credit.',
+            )
     for name, help_text in (
         ('status', 'Read committed outcomes and cumulative timings'),
         ('stop', 'Ask a detached trainer to stop after its current update'),
@@ -146,7 +154,11 @@ def dispatch(args):
             seed=args.seed,
             maps=args.maps,
             games_per_update=args.games_per_update,
+            learning_rate=args.learning_rate,
+            frozen_neural_opponent=args.frozen_neural_opponent,
             initial_policy=args.initial_policy,
+            gamma=args.gamma,
+            gae_lambda=args.gae_lambda,
             position_path=args.position,
             capture_route_path=args.capture_routes,
         )

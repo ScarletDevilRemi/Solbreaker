@@ -20,8 +20,10 @@ _FORMAT = 'solbreaker-neural-training-v1'
 _DEFAULT_MAPS = ('rudniki', 'fort', 'desert_train', 'canyon', 'pliego', 'lumber', 'skit', 'faust')
 _OPPONENTS = ('stock', 'win-seeking', 'neural')
 _CHECKPOINTS = Path(__file__).resolve().parents[1] / 'runtime/bot-elo/checkpoints'
+_LEGACY_CREDIT = dict(gamma=.99, gae_lambda=.95)
 _DEFAULTS = dict(seed=1, games_per_update=8, device='cpu', learning_rate=.0003,
-                 epochs=3, decision_seconds=4., snapshot_every=4)
+                 epochs=3, decision_seconds=4., snapshot_every=4, frozen_neural_opponent='sample',
+                 **_LEGACY_CREDIT)
 _ARTIFACT = re.compile(r'artifacts/([a-f0-9]{64})\.(policy\.npz|adam\.npz|position\.json|routes\.json)')
 _TRAJECTORY = ('obs', 'mask', 'alive', 'actions', 'logp', 'values', 'rewards', 'done', 'initial_memory')
 
@@ -79,9 +81,21 @@ def _number(name, value, low, high, *, integral=False):
         raise ValueError(f'{name} must be between {low} and {high}')
 
 
+def _credit_settings(config):
+    present = _LEGACY_CREDIT.keys() & config.keys()
+    if present and present != _LEGACY_CREDIT.keys():
+        raise ValueError('Incomplete saved MAPPO credit settings')
+    settings = {key: config.get(key, default) for key, default in _LEGACY_CREDIT.items()}
+    for key, value in settings.items():
+        _number(key, value, 0., 1.)
+    return settings
+
+
 def _options(maps, overrides, previous=None):
     from .map_catalog import supported_maps
-    config = dict(previous if previous else _DEFAULTS)
+    original = ({'frozen_neural_opponent': 'sample', **previous, **_credit_settings(previous)}
+                if previous is not None else _DEFAULTS)
+    config = dict(original)
     for k, value in overrides.items():
         if value is not None:
             config[k] = value
@@ -98,9 +112,12 @@ def _options(maps, overrides, previous=None):
         _number(name, config[name], low, high, integral=True)
     _number('learning_rate', config['learning_rate'], 1e-8, .05)
     _number('decision_seconds', config['decision_seconds'], 1., 30.)
+    _credit_settings(config)
     if config['device'] not in ('cpu', 'mps', 'cuda'):
         raise ValueError('Choose cpu, mps or cuda for neural training')
-    if previous and config != previous:
+    if config['frozen_neural_opponent'] not in ('sample', 'greedy'):
+        raise ValueError('Choose sample or greedy for the frozen neural opponent')
+    if previous is not None and config != original:
         raise ValueError('Resume requires the original training configuration')
     return config
 
@@ -161,9 +178,13 @@ def _make_plan(state, size):
         map_key = maps[(cfg['seed'] + pair) % len(maps)]
         kind = _OPPONENTS[(cfg['seed'] + index) % len(_OPPONENTS)]
         opponent = state['opponents'][int(rng.integers(len(state['opponents'])))] if kind == 'neural' else None
-        cases.append(dict(index=index, map=map_key, seed=seed, lineup=(pair // len(maps)) % 2,
-                          side=1 + ((index + cfg['seed']) % 2), opponent=kind, opponent_model=opponent,
-                          sample_seed=int(rng.integers(2**31))))
+        case = dict(index=index, map=map_key, seed=seed, lineup=(pair // len(maps)) % 2,
+                    side=1 + ((index + cfg['seed']) % 2), opponent=kind, opponent_model=opponent,
+                    sample_seed=int(rng.integers(2**31)))
+        # Older pending plans have no mode field and use the original sampling behavior.
+        if kind == 'neural' and 'frozen_neural_opponent' in cfg:
+            case['frozen_neural_opponent'] = cfg['frozen_neural_opponent']
+        cases.append(case)
     return dict(update=state['updates'] + 1, start_matches=state['matches'], model=state['model'],
                 optimizer=state['optimizer'], rng_before=state['rng'], rng_for_update=rng.bit_generator.state,
                 position=state['position'], capture_routes=state['capture_routes'], cases=cases)
@@ -198,6 +219,14 @@ def _case_path(directory, index):
     return directory / f'game-{index:08d}.npz'
 
 
+class _GreedyOpponent:
+    def __init__(self, policy):
+        self.policy = policy
+
+    def act(self, obs, mask, memory, rng, deterministic=False, *, alive=None):
+        return self.policy.act(obs, mask, memory, rng, deterministic=True, alive=alive)
+
+
 def _collect(task):
     """Write an atomic learner trajectory in the child, then return only compact metrics."""
     root, game, directory, plan, case, period = task
@@ -216,6 +245,8 @@ def _collect(task):
         opponent = PolicySpec('Frozen Win-seeking', position, 'win-seeking-pilot', capture_route=routes)
     elif opponent == 'neural':
         opponent = NeuralPolicy.from_bytes(_artifact(root, case['opponent_model']), device='cpu')
+        if case.get('frozen_neural_opponent', 'sample') == 'greedy':
+            opponent = _GreedyOpponent(opponent)
     start = time.monotonic()
     result, raw = collect_game(game, case['map'], case['seed'], case['lineup'], case['side'], learner,
                                opponent, sample_seed=case['sample_seed'], decision_seconds=period)
@@ -272,9 +303,10 @@ def _apply_update(root, cfg, plan, experiences):
     optimizer = optimizer_from_bytes(policy, _artifact(root, plan['optimizer']))
     rng = _generator(plan['rng_for_update'])
     start = time.monotonic()
-    stats = update_ppo(policy, optimizer, experiences, rng, epochs=cfg['epochs'])
+    credit = _credit_settings(cfg)
+    stats = update_ppo(policy, optimizer, experiences, rng, epochs=cfg['epochs'], **credit)
     elapsed = time.monotonic() - start
-    return policy.to_bytes(), optimizer_to_bytes(policy, optimizer), rng.bit_generator.state, dict(stats), elapsed
+    return policy.to_bytes(), optimizer_to_bytes(policy, optimizer), rng.bit_generator.state, dict(stats, **credit), elapsed
 
 
 def replay_update(run_dir, *, device=None):
@@ -529,7 +561,8 @@ def request_stop(run_dir):
 
 def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=None, updates=None, matches=None,
           position_path=None, capture_route_path=None, initial_policy=None, resume=False, device=None,
-          learning_rate=None, epochs=None, decision_seconds=None, snapshot_every=None, progress=print):
+          learning_rate=None, epochs=None, decision_seconds=None, snapshot_every=None, gamma=None,
+          gae_lambda=None, frozen_neural_opponent=None, progress=print):
     """Train to an absolute match/update target, or until interrupted when neither is given.
 
     A committed state.json references immutable policy/Adam bytes and the NumPy training RNG.
@@ -560,7 +593,8 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
     if lease is None:
         raise ValueError('Another trainer is using this run directory')
     overrides = dict(seed=seed, games_per_update=games_per_update, device=device, learning_rate=learning_rate,
-                     epochs=epochs, decision_seconds=decision_seconds, snapshot_every=snapshot_every)
+                     epochs=epochs, decision_seconds=decision_seconds, snapshot_every=snapshot_every,
+                     gamma=gamma, gae_lambda=gae_lambda, frozen_neural_opponent=frozen_neural_opponent)
     with lease:
         if not resume and any(x != lock_path for x in root.iterdir()):
             raise ValueError('Training output already exists. Use resume for an existing training run.')
