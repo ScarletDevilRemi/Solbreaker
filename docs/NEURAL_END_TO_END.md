@@ -69,3 +69,69 @@ Start a visual pilot with two optimizer passes per four complete games, Adam at 
 * Mix ordinary spawns with legal first-contact starts from day one. Both teams hand off together, and the scripted prefix earns no PPO credit. Rotate stock, win-seeking and archived neural opponents. Move the handoff earlier, then entirely to spawn as the learner begins creating its own engagements. In prior matched Fort Despair games, ordinary starts gave zero shots twice and first-contact starts gave 15 and 25 shots. All four drew. Use contact rate and learned-control use as diagnostics. Rank by full-game results. [Verified native curriculum](NEURAL_PLAYER_VIEW.md) · [Curriculum research](https://proceedings.mlr.press/v78/florensa17a.html)
 * **Vehicle-card tests.** Keep the image and dynamic HUD fixed. Changing the public own profile must reach the model, while changing a concealed tank or an unknown field must leave outputs identical. Permuting visible marker slots must permute target scores consistently. Compare full cards, stats only, name only and cards removed on identical games with identical real tanks and loadouts. Repeat with withheld vehicle families and public names masked. Check game outcomes by own tank and observed opponent. Examples with the same terrain and different tank profiles can test whether a learned model chooses different positions. A difference from randomly initialized weights establishes wiring only.
 * **Native evaluation.** Use fresh seeds, matched and equipped Tier X lineups, two compositions and both spawn sides. Compare the archived bot, a scripted controller with the same available controls, and the visual challenger against the same stock and win-seeking opponents. Three opening blocks give 72 separate development games across those combinations. Report outright wins, draws and losses, plus stock-anchored Elo (stock 100) with uncertainty clustered by opening block. Three blocks give weak uncertainty estimates. Preserve the best confirmed model and reserve fresh games for any later strength claim.
+
+## Run the offline trainer
+
+The first implementation trains a shared recurrent Blitz actor on continuous recorder trajectories. It also provides a separate synthetic HUD lesson with a saved visual checkpoint. The two objectives use separate fits. The game supplies a garage model ID, class, tier and nominal hull and verified turret statistics for the driven tank. Each numerical field has a known bit. The event-only cohort has no pixels or observed rival vehicle cards. Its recorder coordinates come from telemetry. Live visual play would require deriving observations from the game view at the precision a player can see.
+
+The forecaster predicts the tank's displacement over the next four seconds. A 386-parameter auxiliary head predicts a residual relative to continuing at the prior four-second velocity. Its gradients update the shared card encoder, HUD encoder and 192-unit GRU. The actor has 264,334 parameters and the separate team critic has 43,489. The forecast objective supplies zero human driving, trigger or targeting labels. A lower forecast error earns no gameplay rating.
+
+Run these commands from the repository root in the project's Python environment. Start with a fresh output directory when building a cohort. The extraction verifies supported 11.22 Encounter archives and writes a private manifest that binds every accepted sequence to its source. Existing archives stay in their original directory.
+
+```sh
+py="$PWD/.venv/bin/python"
+source_replays="$HOME/Downloads/training replays"
+game_resources="/Applications/World of Tanks Blitz.app/Contents/Resources"
+
+# Build a new cohort if one is needed. The November 29 snapshot is already in replays.
+"$py" -m solbreaker.neural_tank_replays --source "$source_replays" \
+  --game "$game_resources" --output runtime/tank-aware/replays-next
+
+# Standalone eight-hour run on a frozen cohort, using a new run directory.
+"$py" -m solbreaker.neural_tank_overnight start --detach --recorder-check \
+  --data runtime/tank-aware/replays --source "$source_replays" \
+  --game-resources "$game_resources" --run runtime/tank-aware/overnight-next --hours 8
+
+# Inspect, stop at a checkpoint, and resume the November 29 job.
+"$py" -m solbreaker.neural_tank_overnight status --run runtime/tank-aware/overnight
+"$py" -m solbreaker.neural_tank_overnight stop --run runtime/tank-aware/overnight
+"$py" -m solbreaker.neural_tank_overnight resume --detach --run runtime/tank-aware/overnight
+```
+
+The detached worker uses a temporary macOS login-session service, writes progress and logs under the run directory and makes zero LLM calls. Its deadline continues across pauses. Keep the Mac logged in. It holds an idle-sleep assertion while active. A pending macOS Downloads prompt appears in worker status as `waiting-for-folder-access`. The worker also accepts new finished replays in its private project directory, `overnight/incoming/` under the run parent. This inbox remains available while an external-folder prompt is pending. A denied or missing directory can be retried after access becomes available. Eight eligible new training games trigger a new comparison on the expanded immutable cohort. Existing validation, independent test and held-out model groups stay fixed. The supervisor can finish early comparisons and wait idle between arrivals.
+
+```sh
+# Reproduce just the first comparison, or resume it after Ctrl-C.
+"$py" -m solbreaker.neural_tank_training start --data runtime/tank-aware/replays \
+  --run runtime/tank-aware/repeat --steps 32 --epochs 48 --patience 8
+"$py" -m solbreaker.neural_tank_training resume --run runtime/tank-aware/repeat
+"$py" -m solbreaker.neural_tank_training status --run runtime/tank-aware/repeat
+"$py" -m solbreaker.neural_tank_training score --run runtime/tank-aware/cohort-00 --mode full --split validation
+
+# Independently fit the fixed flat-HUD diagnostic and held-out-board experiment.
+"$py" -m solbreaker.neural_tank_lesson --output runtime/tank-aware/lesson-repeat
+"$py" -m solbreaker.neural_tank_paired_lesson --output runtime/tank-aware/paired-repeat
+```
+
+Each comparison fits four actors from the same initialization and samples the same clips in the same order. Each arm receives full vehicle cards, stats only, model name only, or neither. This first comparison exposes the designated input for each entire clip. The proposed random name-dropout policy is a separate experiment. A clip holds eight consecutive one-second observations from one recording segment. The first four warm up the recurrent state and the last four contribute four-second endpoint labels. Training samples games uniformly. Development error gives each game equal weight. The validation error picks the best epoch of each arm and training stops after eight epochs without improvement. Independent test and vehicle-model partitions stay sealed. The optional recorder comparison holds one entire training recorder aside per fold. It compares the full-card and card-free models at the prespecified **final epoch 20** for both arms, with a maximum of eight folds.
+
+The fit saves model and optimizer state, RNG state, configuration, data fingerprint, progress, and each arm's best full forecaster and deployable actor/critic archive. The latter omits the training-only forecast head. A real stop at update 20 and resume through update 50 reproduced every model and Adam tensor and the CPU RNG of an uninterrupted run. Eleven actor tensors changed from initialization. The team critic received no updates.
+
+### First Mac results
+
+Of 34 frozen archives, 19 supported Encounter replays had enough continuous motion. Thirteen games from eight recorders supplied training, two games from two further recorders supplied validation, two games formed the independent test, and two were reserved for a held-out vehicle model. The four fits used 3,584 optimizer updates in 159 seconds total on the Mac. Their best validation epochs all happened to be 20. The table uses identical timestamps for all predictors within each column. The personal sample contains ten additional games from a single independent recorder and no overlapping arena. Smaller numbers represent better forecasts.
+
+| Four-second predictor | Hall of Fame validation, 252 positions | Supplied personal replays, 928 positions |
+| --- | ---: | ---: |
+| Remain stationary | 20.61 m | 14.62 m |
+| Continue prior velocity | 18.97 m | **11.04 m** |
+| Learned, full card | **16.11 m** | 11.72 m |
+| Learned, stats only | 16.12 m | — |
+| Learned, name only | 16.13 m | — |
+| Learned, cards removed | 16.13 m | 11.61 m |
+
+On the two development games the forecast with cards beat constant velocity on each game. On the ten personal replays it beat velocity in three. The difference between complete cards and no cards is too small here to establish a benefit from knowing armor. A further comparison excluded each of the eight original training recorders in turn. Over 1,472 scored positions, giving each recorder equal weight, the errors were 13.64 m with cards, 13.80 m without cards, and 13.80 m for constant velocity. Full cards beat the card-free model on seven of eight recorders and constant velocity on four of eight. This small movement result supports retaining the card inputs for later tests. All three comparisons leave actual armor positioning and battle outcomes unmeasured.
+
+The original visual lesson solved 12 of 16 prespecified button decisions. All four same-tile three-pixel offsets led to a false press. A separately trained actor on 48 new boards achieved 81.29% balanced button accuracy against 67.74% for the ready-lamp baseline. It selected the correct tile in 162/180 examples, compared with 144/180 for leaving the cursor in place and 10/180 for selecting the panel midpoint. Its overall promotion gate required both experiments to pass. A follow-up held the actor and decision threshold fixed and changed the training loss to explicitly distinguish paired examples from the same board. It scored 16/16 on its known-case diagnostic. A separately fitted checkpoint achieved 101/108 decisions on 18 fresh boards, with 93.75% balanced accuracy versus 87.5% for readiness alone. Five of 18 three-pixel offsets still triggered a press. This follow-up covered horizontal offsets on generated close-range panels and trained the button decision only.
+
+Native verification used the stock Mac client to render three official game replays. The player-view loader decoded 82 genuine frames, including six zoomed frames, from three distinct recorder partitions. Four continuous clips averaged 3.97 frames per second. These are playback observations with zero verified human control labels. The visual checkpoints have played zero controllable native matches. Local interactive graphical 11.22 battles still require compatible live battle entity definitions. The earlier native movement benchmark and the stock-anchored 400-Elo target remain separate. [Native build evidence](SOURCES.md)

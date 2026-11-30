@@ -538,6 +538,12 @@ solbreaker/neural_population.py
 solbreaker/neural_population_games.py
 solbreaker/neural_ppo.py
 solbreaker/neural_subspace.py
+solbreaker/neural_tank_lesson.py
+solbreaker/neural_tank_overnight.py
+solbreaker/neural_tank_paired_lesson.py
+solbreaker/neural_tank_policy.py
+solbreaker/neural_tank_replays.py
+solbreaker/neural_tank_training.py
 solbreaker/neural_teacher.py
 solbreaker/neural_training.py
 solbreaker/orientation.py
@@ -697,6 +703,12 @@ tests/test_neural_population.py
 tests/test_neural_population_games.py
 tests/test_neural_ppo.py
 tests/test_neural_subspace.py
+tests/test_neural_tank_lesson.py
+tests/test_neural_tank_overnight.py
+tests/test_neural_tank_paired_lesson.py
+tests/test_neural_tank_policy.py
+tests/test_neural_tank_replays.py
+tests/test_neural_tank_training.py
 tests/test_neural_teacher.py
 tests/test_neural_tools.py
 tests/test_neural_training.py

@@ -158,6 +158,8 @@ latest successful report to `runtime/multiplayer-check.json`.
 
 ### Train a neural team with self-play
 
+The tank-aware actor can learn from Hall of Fame recorder movement and synthetic HUD lessons. Start a resumable offline run on macOS and compare its four-second forecasts against simple baselines. [Results and overnight commands](docs/NEURAL_END_TO_END.md#run-the-offline-trainer)
+
 Run multi-agent PPO locally on full native seven-a-side games. The trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
 
 For the experimental player-view actor, replay shading annotations, and a training curriculum that hands control to both teams at first contact, see [Learning from the Blitz player view](docs/NEURAL_PLAYER_VIEW.md).
