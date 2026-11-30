@@ -19,6 +19,8 @@ Holland, Lagoon and Plant each supplied a new evaluation seed, two Tier X compos
 
 ## Training and controls
 
+In the original evaluation, the neural and same-menu scripted teams entered with manual consumables and alternate shells. They did not invoke the active supply controller. Win-seeking used it. New training runs connect the existing supply routines to the neural and scripted teams. Use the historical stock setting to reproduce the table above.
+
 The shared actor had 254,025 parameters, including attention over observed vehicles and a separate 192-unit GRU memory for each tank. The centralized critic had 46,849 parameters. The actor warm-start used 27 four-second heading or hold labels on verified friendly spawn pads from 5 training replays. Opening-label cross-entropy changed from 2.197 to 2.137. Training utility was 1 for a win, 0.05 for a draw and zero for a loss.
 
 Training finished **4/69/55 W/D/L** against the rotating opposition. Against stock it scored 4/22/17, against Win-seeking 0/5/38, and against frozen neural opponents 0/42/0. These games produced 55,445 live seat decisions with multiple legal choices and 540 optimizer steps. The trained weight archive has SHA-256 `7ad1c98952599cba393ea4c61f094ee7d931e6dae70933a6c95a7a464b526771`.

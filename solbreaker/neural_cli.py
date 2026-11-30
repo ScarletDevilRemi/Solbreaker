@@ -19,6 +19,8 @@ def register(commands):
         p.add_argument('--run', required=True, type=Path)
         p.add_argument('--workers', type=int, default=1)
         if name != 'benchmark-native':
+            p.add_argument('--combat-controller', choices=('stock', 'supplies'),
+                           help='Combat controls for movement policies. New runs default to supplies; resume uses the saved setting.')
             p.add_argument(
                 '--matches', type=int, help='Absolute training match target. Omit to run until interrupted.'
             )
@@ -64,6 +66,8 @@ def register(commands):
     p.add_argument('--maps', nargs='+', default=['holland', 'lagoon', 'plant'])
     p.add_argument('--seed', type=int, default=719384)
     p.add_argument('--blocks', type=int)
+    p.add_argument('--combat-controller', choices=('stock', 'supplies'),
+                   help='Evaluate using these combat controls. Omit to use the trained setting.')
     p.add_argument('--workers', type=int, default=1)
     p.add_argument(
         '--arms',
@@ -105,6 +109,7 @@ def dispatch(args):
             blocks=args.blocks,
             workers=args.workers,
             arms=args.arms,
+            combat_controller=args.combat_controller,
         )
     if args.operation == 'status':
         from .neural_benchmark import training_status
@@ -148,7 +153,8 @@ def dispatch(args):
             capture_routes=args.capture_routes,
             initial_policy=benchmark_initial,
         )
-    opts = dict(matches=args.matches, workers=args.workers, device=args.device)
+    opts = dict(matches=args.matches, workers=args.workers, device=args.device,
+                combat_controller=args.combat_controller)
     if args.operation == 'train':
         opts.update(
             seed=args.seed,
@@ -163,4 +169,6 @@ def dispatch(args):
             capture_route_path=args.capture_routes,
         )
     state = train(args.game, args.run, resume=args.operation == 'resume', **opts)
-    return {k: state[k] for k in ('matches', 'updates', 'model', 'outcomes', 'last_batch')}
+    from .neural_training import combat_controller
+    return dict(combat_controller=combat_controller(state['configuration']),
+                **{k: state[k] for k in ('matches', 'updates', 'model', 'outcomes', 'last_batch')})

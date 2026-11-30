@@ -14,7 +14,7 @@ import numpy as np
 
 MAP, SEED, SAMPLE_SEED = 'fort', 34764260, 56113
 SIDE, LINEUP, CADENCE = 1, 0, 4
-RULE = ('At the first team decision with a personally visible opponent, a sampled non-hold action '
+RULE = ('At eligible team decision {ordinal} with a personally visible opponent, a sampled non-hold action '
         'and absolute speed exceeding 1 m/s, choose the lowest such living slot. Replace only its '
         'chosen action by hold in the counterfactual arm, then return to the unchanged frozen '
         'policy at the next decision. No PPO update or subsequent intervention.')
@@ -32,10 +32,11 @@ class Observation:
 
 class ContactPolicy:
     """Return the model's original sample in both arms until the specified single decision."""
-    def __init__(self, model, observed, force_hold):
+    def __init__(self, model, observed, force_hold, decision_ordinal=1):
         self.model = model
         self.observed = observed
         self.force_hold = force_hold
+        self.remaining = decision_ordinal
 
     def act(self, obs, mask, memory, rng, deterministic=False, *, alive=None):
         actions, logp, values, hidden = self.model.act(obs, mask, memory, rng, deterministic, alive=alive)
@@ -45,6 +46,8 @@ class ContactPolicy:
                 trace.actor_prefix.update(array.tobytes())
             eligible = np.flatnonzero(alive & (obs[:, 15] > 0) & (actions != 0) & (np.abs(obs[:, 2]) > .05))
             if len(eligible):
+                self.remaining -= 1
+            if len(eligible) and self.remaining == 0:
                 slot = int(eligible[0])
                 trace.selection = dict(slot=slot, action=int(actions[slot]), legal=np.flatnonzero(mask[slot]).tolist(),
                                        visible=round(float(obs[slot, 15]) * 7), initial_speed=float(obs[slot, 2]) * 20.,
@@ -57,13 +60,13 @@ class ContactPolicy:
         return actions, logp, values, hidden
 
 
-def _arm(game, model, force_hold):
+def _arm(game, model, force_hold, combat_controller, decision_ordinal):
     from .arena import Arena
     from .bot_ai import BotDirector
     from .neural_arena import collect_game
 
     observed = Observation()
-    player = ContactPolicy(model, observed, force_hold)
+    player = ContactPolicy(model, observed, force_hold, decision_ordinal)
     original_step, original_decision = Arena.step, BotDirector._decide
     ticks = round(CADENCE / Arena.STEP)
 
@@ -92,7 +95,8 @@ def _arm(game, model, force_hold):
     # These observers wrap normal fixed-step functions only in this standalone process.
     with patch.object(Arena, 'step', step), patch.object(BotDirector, '_decide', decision):
         receipt, trajectory = collect_game(game, MAP, SEED, LINEUP, SIDE, player, 'stock',
-                                           sample_seed=SAMPLE_SEED, decision_seconds=CADENCE)
+                                           sample_seed=SAMPLE_SEED, decision_seconds=CADENCE,
+                                           combat_controller=combat_controller)
     if not observed.selection:
         raise ValueError('This checkpoint produced no qualifying visible-contact driving decision')
     if len(observed.positions) != ticks:
@@ -127,7 +131,8 @@ def _compare(first, second):
              if seen and hold.buttons[tick][1] and flags != hold.buttons[tick][0]]
     peak, peak_tick = max((math.dist(pos, hold.positions[tick]), tick) for tick, pos in learned.positions.items())
     if not diffs or peak <= .1:
-        raise ValueError('This pair did not demonstrate different controls in sight and over 0.1 m separation')
+        raise ValueError(f'This interval had {len(diffs)} differing inputs during contact and '
+                         f'{peak:.3f} m peak separation. Verification requires both a differing input and over 0.1 m.')
     tick = diffs[0]
     last = max(learned.positions)
     def result(room):
@@ -150,7 +155,13 @@ def main(argv=None):
     parser.add_argument('--game', type=Path, required=True, help='supported macOS .app or Steam depot folder')
     parser.add_argument('--model', type=Path, required=True, help='frozen neural .npz checkpoint')
     parser.add_argument('--output', type=Path, required=True, help='JSON receipt of matched inputs and observed movement')
+    parser.add_argument('--combat-controller', choices=('stock', 'supplies'), default='supplies',
+                        help='Underlying neural-team combat controller for both arms (default: supplies)')
+    parser.add_argument('--decision-ordinal', type=int, default=1,
+                        help='One-based qualifying team decision at which to compare the move with hold')
     args = parser.parse_args(argv)
+    if args.decision_ordinal < 1:
+        parser.error('--decision-ordinal must be positive')
     from .connection import atomic_write
     from .resource_source import resolve_resource_root
     try:
@@ -168,13 +179,15 @@ def main(argv=None):
         package = Path(__file__).parent
         sources = {name: sha256((package / name).read_bytes()).hexdigest() for name in
                    ('neural_contact.py', 'neural_arena.py', 'neural_ppo.py', 'bot_ai.py',
-                    'bot_elo_matches.py', 'bot_policy_evaluation.py', 'arena.py', 'bot_navigation.py')}
+                    'bot_elo_matches.py', 'bot_match_strategy.py', 'bot_elo_supplies.py',
+                    'bot_policy_evaluation.py', 'arena.py', 'bot_navigation.py')}
         protocol = dict(weights=sha256(raw).hexdigest(), map=MAP, seed=SEED, sample_seed=SAMPLE_SEED,
-                        lineup=LINEUP, side=SIDE, decision_cadence=CADENCE, intervention=RULE, rival='stock',
-                        physics='ordinary equipped mirrored Tier X seven-a-side native Encounter',
+                        lineup=LINEUP, side=SIDE, decision_cadence=CADENCE,
+                        intervention=RULE.format(ordinal=args.decision_ordinal), decision_ordinal=args.decision_ordinal, rival='stock',
+                        combat_controller=args.combat_controller, physics='ordinary equipped mirrored Tier X seven-a-side native Encounter',
                         native_adapter=sources['neural_arena.py'], NN=sources['neural_ppo.py'])
-        first = _arm(game, NeuralPolicy.from_bytes(raw), False)
-        second = _arm(game, NeuralPolicy.from_bytes(raw), True)
+        first = _arm(game, NeuralPolicy.from_bytes(raw), False, args.combat_controller, args.decision_ordinal)
+        second = _arm(game, NeuralPolicy.from_bytes(raw), True, args.combat_controller, args.decision_ordinal)
         receipt = _compare(first, second)
         receipt.update(protocol=protocol, source_sha256=sources, wall_seconds=time.perf_counter()-start,
                        receipt_type='Paired inference diagnostic only; the forced action is not sampled from the model and is never used for training.')
