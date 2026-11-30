@@ -2,7 +2,7 @@
 
 The standalone trainer runs full headless 7v7 Encounter games with Solbreaker's native server physics and an owned Blitz installation. PyTorch runs both inference and multi-agent PPO locally. Training has no account, Codex, LLM, Wargaming service or internet dependency after setup. The official Blitz client can remain closed.
 
-The first Mac pilot compared four controllers in 96 held-out games. [Measured outcomes and throughput](NEURAL_PILOT.md)
+The first Mac pilot compared four controllers in 96 held-out games. Four later checkpoints played the same opponents and openings for direct comparison. [First pilot and throughput](NEURAL_PILOT.md) · [Subsequent checkpoint comparisons](NEURAL_CONTINUATION.md)
 
 ## Start on the Mac
 
@@ -35,27 +35,42 @@ Press **Ctrl-C** in the foreground to interrupt. The run saves completed games i
 "$py" -u -m solbreaker neural resume --game "$game" --run "$runs/pilot-repeat" --workers 8 --matches 128
 ```
 
-## Leave the verified pilot training overnight
+## Continue overnight and preserve an evaluated checkpoint
 
-Run these commands in macOS Terminal. `caffeinate -i` prevents idle system sleep for the lifetime of the command. The trainer uses no match limit and keeps writing its log when Terminal or Codex closes. The archived pilot benchmark and evaluation retain the evaluated weights.
+A verified working copy is ready on this Mac. These commands resume that copy in Terminal. The separate `pilot` directory retains the original 128-game result.
 
 ```sh
 cd /Users/tianlehe/Documents/ChatGPT/rat
 nohup caffeinate -i .venv/bin/python -u -m solbreaker neural resume \
-  --game '/Applications/World of Tanks Blitz.app' \
-  --run runtime/neural-self-play/pilot --workers 8 \
-  </dev/null >>runtime/neural-self-play/overnight.log 2>&1 &
+  --game '/Applications/World of Tanks Blitz.app' --run runtime/neural-self-play/overnight-ready --workers 8 \
+  </dev/null >>runtime/neural-self-play/overnight-ready/overnight.log 2>&1 &
 ```
 
-Inspect the latest committed update, follow the log, or ask the trainer to finish its current batch and exit.
+Use `.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/overnight-ready` to inspect the latest update, and replace `status` with `stop` to finish the current update and exit.
+
+A running trainer advances `state.json` and eventually prunes older model and Adam files. To preserve a confirmed result, keep its evaluation directory and make a working copy of the **stopped** training directory. If it is running, use `neural stop --run <directory>` and wait for that process to exit after its current batch. The example continues the pilot on the same Mac with its saved Adam state. Set `source_run` to another confirmed run to continue that checkpoint.
 
 ```sh
-.venv/bin/python -m solbreaker neural status --run runtime/neural-self-play/pilot
-tail -f runtime/neural-self-play/overnight.log
-.venv/bin/python -m solbreaker neural stop --run runtime/neural-self-play/pilot
+runs=runtime/neural-self-play
+source_run="$runs/pilot"
+overnight="$runs/pilot-overnight"
+.venv/bin/python -c 'import shutil, sys; shutil.copytree(sys.argv[1], sys.argv[2])' "$source_run" "$overnight" &&
+  nohup caffeinate -i .venv/bin/python -u -m solbreaker neural resume \
+    --game '/Applications/World of Tanks Blitz.app' --run "$overnight" --workers 8 \
+    </dev/null >>"$overnight/overnight.log" 2>&1 &
 ```
 
-Each update keeps a small human-readable plan, game receipts and metrics. The latest training batch retains the full experience, its starting policy, Adam state and RNG for replay. The opponent pool retains the initialization plus up to seven frozen successors. A second trainer cannot write to the same run concurrently.
+The copy command requires a new destination. `nohup` keeps the trainer attached to its log when Terminal closes, and `caffeinate -i` prevents idle system sleep. Omitting `--matches` lets training continue until stopped. Use these commands in a new Terminal at the repository root.
+
+```sh
+overnight=runtime/neural-self-play/pilot-overnight
+.venv/bin/python -m solbreaker neural status --run "$overnight"
+tail -f "$overnight/overnight.log"
+# Run this separately to finish the current update and exit.
+.venv/bin/python -m solbreaker neural stop --run "$overnight"
+```
+
+Each update records its plan, game receipts and metrics. The latest batch retains full experience, its starting policy, Adam state and RNG. The opponent pool retains the initialization plus up to seven frozen successors. Evaluate later checkpoints in fresh output directories to preserve earlier results.
 
 ## Policy and learning objective
 
@@ -66,6 +81,29 @@ The **46,849-parameter team critic** pools the seven friendly observations to es
 The sparse terminal utilities are **1 for a win, 0.05 for a draw and 0 for a loss**. PPO uses Adam at 0.0003, three epochs per update, 16-decision recurrent windows, a 0.2 clipping threshold, discount 0.99 and GAE lambda 0.95. Each complete native game counts once in the outcome log. Longer matches contribute more decision windows to PPO. The scheduled opponents rotate among stock, the frozen Win-seeking incumbent, and an independently frozen neural checkpoint. Eight games per update and a snapshot every fourth update were fixed for the pilot.
 
 Imitation uses human opening movement from replay IDs assigned to training. The collector requires all seven friendly starts to match distinct authored scene pads, then reconstructs the native opening observation and legal menu. Each four-second target needs continuous samples and a uniquely supported reachable heading or an observed stationary interval. The simulated Tier X lineups can differ from the human vehicles. These labels describe the opening, with no claim about human intentions later in the battle.
+
+## Initialize from native teacher games
+
+This example records the frozen Win-seeking team playing stock in 32 ordinary Tier X games. Four games per map cover both lineups and both starting sides. The collector labels a seat only when its observed four-second motion supports a legal destination or hold. The fit retains unlabeled frames as recurrent context and trains on eligible labeled choices. The eight games on `karelia` and `rock` are reserved for validation.
+
+```sh
+demos="$runs/incumbent-imitation/demos"
+fit="$runs/incumbent-imitation/fit-repeat"
+"$py" -m solbreaker.neural_incumbent_teacher --game "$game" --baselines-from "$runs/pilot" \
+  --output "$demos" --training-maps rudniki fort desert_train canyon pliego lumber \
+  --validation-maps karelia rock --games-per-map 4 --seed 676031 --workers 2
+"$py" -m solbreaker.neural_teacher fit --demos "$demos" --output "$fit" \
+  --seed 387018 --epochs 12 --augmentation d4
+```
+
+To imitate the existing same-menu script's exact choices, collect its games with the command below and pass that output to the same `fit` command, using a fresh fit directory. Both collectors can resume their own saved schedule.
+
+```sh
+"$py" -m solbreaker.neural_teacher collect --game "$game" --output "$runs/scripted-imitation/demos" \
+  --training-maps fort rudniki desert_train --validation-maps canyon --games-per-map 1 --seed 387018
+```
+
+The fitter writes `model.npz` for `neural train --initial-policy` and `report.json` with per-action counts, hold/move confusion and personally visible-contact agreement. `--augmentation d4` averages each training update across the eight rotations and reflections of the minimap. Validation uses original coordinates. Teacher agreement measures imitation. Use matched native games to measure wins and draws.
 
 ## Evaluate and verify movement
 
@@ -84,7 +122,9 @@ The chess-scale Elo fit anchors stock at 100 and scores a draw as one half. It g
 
 The saved-batch benchmark replays exactly one multi-game update from the stored inputs, starting model, Adam and RNG. It performs an untimed warm-up and three timed updates. The end-to-end benchmark runs four complete games and two learning updates with a fixed seed. Both documented end-to-end commands also load the same byte-identical initial model and incumbent assets. It records both wall-clock throughput and native ticks, map geometry and lineup fingerprints. Native games with differing resources, match duration, or initial fingerprints are different realized workloads. Exact saved-batch replay is independent of the game installation.
 
-On the Mac, these examples write new results. Use a stopped run for export. The numeric kit contains the trained models, recent native experience and both incumbent weights. It excludes game assets and raw human replays.
+The original 128-game pilot kit is on the Mac at `runtime/neural-self-play/benchmark-transfer.zip` (11,789,092 bytes, SHA-256 `9f485502cfd2e198b196b1e657191cfeda31c97ef5f9c4610c1ca6d404e1c092`). Copy this ZIP from the Mac checkout to the RTX machine using a shared folder or USB drive. The kit is generated locally under the Git-ignored `runtime` directory. It contains numeric experience, model and optimizer checkpoints, and incumbent weights. Solbreaker source and game assets come from the separate installations.
+
+To create a new kit from a stopped run, use `export-batch` with an unused filename and keep the SHA-256 it prints. The commands below also benchmark the Mac.
 
 ```sh
 "$py" -m solbreaker neural export-batch --run "$runs/pilot" --output "$runs/benchmark-transfer-repeat.zip"
@@ -94,9 +134,12 @@ On the Mac, these examples write new results. Use a stopped run for export. The 
   --baselines-from "$runs/pilot" --workers 2 --device mps
 ```
 
-On Windows, use the same code revision and optional PyTorch dependency in a prepared native Solbreaker environment. Copy the exported zip to the checkout, then run these commands in PowerShell. Set `$game` to the owned compatible resource installation. For a strict matches/hour comparison, use the same game resources as the Mac and compare the recorded version, map hashes, matchup entries and ticks. The saved-batch test needs only the Python environment and the archive.
+On Windows, place the transferred file in the checkout as `benchmark-transfer.zip` and compare its PowerShell hash below with the Mac hash for that specific file. Use the same source revision and CUDA-enabled PyTorch. The saved-batch test needs the Python environment and the archive. For the native games, set `$game` to an owned compatible resource installation and compare resource version, map hashes, lineup entries and ticks across machines.
+
+To use the Mac pilot's exact 11.22 resources on the PC, copy your own `World of Tanks Blitz.app` folder with its `Contents/Info.plist` and `Contents/Resources` intact. Set `$game` to that folder, for example `D:\Blitz\World of Tanks Blitz.app`. The Windows simulator reads the bundle as data. The example below uses a Windows depot instead.
 
 ```powershell
+Get-FileHash .\benchmark-transfer.zip -Algorithm SHA256
 Expand-Archive .\benchmark-transfer.zip -DestinationPath .\runtime\neural-bench
 . .\tools\windows_python.ps1
 $py = Get-SolbreakerBundledPython
@@ -107,3 +150,28 @@ $game = 'C:\Games\World of Tanks Blitz'
 & $py -m solbreaker neural benchmark-update --run $batch --device cuda --repeats 3 --output .\runtime\rtx5060-update.json
 & $py -m solbreaker neural benchmark-native --game $game --run .\runtime\rtx5060-native --baselines-from $batch --workers 2 --device cuda
 ```
+
+## Continue learning from the pilot
+
+A new run can use full-match credit for terminal wins. With `--gamma 1 --gae-lambda 1`, the critic learns the final team utility at each decision, and PPO uses that utility minus the estimated team value for its advantage. The historical pilot and resumed checkpoints retain the original 0.99 and 0.95 settings. The longer credit horizon increases the variance across games.
+
+The policy that collected the final pilot batch sampled its most probable legal move on 14.22% of 3,264 decisions with a choice. On those same observations, the final checkpoint assigned its most probable move a mean probability of 12.90%. The following initializer increases the probability of following that move during exploration. It rescales the actor’s output projections, verifies unchanged greedy choices on the retained batch and saves a separate model. A fresh `neural train --initial-policy` imports the specified actor and critic and creates a new Adam optimizer, RNG sequence and opponent pool. This applies to both calibrated and teacher-fitted initializers. Use `neural resume` on the original run or a stopped copy when you want the exact learned Adam moments, training RNG and frozen opponents.
+
+For a new run, `--frozen-neural-opponent greedy` makes the frozen neural opponent take its most probable legal action. The learner continues to sample from its current policy. The default `sample` also samples the frozen neural opponent. Stock and Win-seeking games keep their own controllers. This setting is stored at run creation and retained on resume. The example below uses the historical sampled-opponent setting. For a teacher-initialized run, use `--initial-policy "$fit/model.npz" --frozen-neural-opponent greedy` with a fresh run and evaluation directory.
+
+```sh
+py=.venv/bin/python
+game='/Applications/World of Tanks Blitz.app'
+runs=runtime/neural-self-play
+"$py" -m solbreaker.neural_exploration --run "$runs/pilot" --target 0.65 --output "$runs/calibration-repeat"
+"$py" -m solbreaker neural train --game "$game" --run "$runs/outcome-repeat" \
+  --baselines-from "$runs/pilot" --initial-policy "$runs/calibration-repeat/model.npz" \
+  --maps rudniki fort desert_train canyon --seed 947302 --workers 8 --games-per-update 8 \
+  --gamma 1 --gae-lambda 1 --learning-rate 0.00005 --matches 128
+"$py" -m solbreaker neural evaluate --game "$game" --run "$runs/outcome-repeat" \
+  --output "$runs/eval-outcome-repeat" --maps holland lagoon plant --seed 719384 --workers 8 --arms trained
+"$py" -m solbreaker.neural_compare --reference "$runs/evaluation" \
+  --candidate outcome-repeat "$runs/eval-outcome-repeat" --output "$runs/comparison-repeat.json"
+```
+
+The comparison verifies each frozen candidate, matched opening, native entry fingerprint and sealed outcome. It recomputes one stock-anchored ladder, counts calibration games once, and reports how often each candidate scored higher or lower than the original pilot on the same assignment. Repeated games on these known development openings are useful for checkpoint selection. A strength claim needs independent games on fresh openings.
