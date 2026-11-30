@@ -67,9 +67,11 @@ def _initialize(root, game, base, initial, config):
         or not 0 <= config['seed'] < 2**63
         or not config['maps']
         or len(set(config['maps'])) != len(config['maps'])
-        or set(config['maps']) - set(supported_maps())
     ):
         raise ValueError('Invalid population size, radius, seed, blocks or map pool')
+    missing = set(config['maps']) - set(supported_maps(game))
+    if missing:
+        raise ValueError('Training maps unavailable in the selected installation: ' + ', '.join(sorted(missing)))
     src = read_checkpoint(base)
     raw = Path(initial).read_bytes() if initial else _artifact(base, src['model'])
     inputs = {key: _artifact(base, src[key]) for key in ('position', 'capture_routes')}

@@ -6,10 +6,32 @@ from unittest.mock import patch
 
 import numpy as np
 
+from solbreaker.dvpl import encode
 from solbreaker.neural_population import _choose, _propose, _score, run
 
 
+def installed_game(root):
+    game = root / 'game'
+    (game / 'Data').mkdir(parents=True)
+    (game / 'wotblitz.exe').touch()
+    (game / 'Data/maps.yaml.dvpl').write_bytes(encode(
+        b'maps:\n  rudniki: {id: 6, avaliableInTrainingRoom: true}\n'
+        b'  fort: {id: 8, avaliableInTrainingRoom: true}\n'
+    ))
+    return game
+
+
 class PopulationTests(unittest.TestCase):
+    def test_unavailable_installed_map_is_rejected_before_committing_run(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = installed_game(root)
+            run_dir = root / 'run'
+            config = dict(seed=4, dimensions=4, pairs=1, blocks=2, radius=1, maps=['rudniki', 'user_map'])
+            with self.assertRaisesRegex(ValueError, 'unavailable in the selected installation: user_map'):
+                run(game, run_dir, base=root / 'unread-base', config=config, generations=0)
+            self.assertEqual({p.name for p in run_dir.iterdir()}, {'.elo-series.lock'})
+
     def test_symmetric_proposals_and_terminal_utility(self):
         c = np.array([1.0, 2.0, 3.0])
         proposals = _propose(c, 771, 40, 2, 0.75)
@@ -33,9 +55,7 @@ class PopulationTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            game = root / 'game'
-            game.mkdir()
-            (game / 'wotblitz.exe').touch()
+            game = installed_game(root)
             base = root / 'base'
             (base / 'artifacts').mkdir(parents=True)
             model_ref = _store(base, NeuralPolicy(seed=2).to_bytes(), 'policy.npz')

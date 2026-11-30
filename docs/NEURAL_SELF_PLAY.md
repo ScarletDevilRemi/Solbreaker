@@ -182,7 +182,7 @@ The comparison verifies each frozen candidate, matched opening, native entry fin
 
 The population trainer starts from an existing PPO checkpoint and changes the recurrent actor's two output projections. The GRU, vehicle encoders, team critic, menu and native controllers keep the pilot architecture. A coefficient vector and a fixed random basis reconstruct each ordinary numeric checkpoint. The trainer searches opposite perturbations along the same direction. Every candidate including the parent plays both sides of identical native openings. A win is worth 1, a draw 0.05 and a loss 0. The highest-scoring challenger must also outscore its parent on fresh training openings before the trainer saves it as the new parent.
 
-Start or resume with the same local installation. `--generations` is an absolute stopping target. Omit it to keep training. Ctrl-C interrupts a run. Resuming rechecks completed room receipts and plays the missing games in the current generation. Keep the same worker code, resources and numerical basis for a partially completed stage.
+The commands below use the completed pilot on this Mac. On another checkout, point `--baselines-from` at an existing PPO run or the `saved-run` directory from the benchmark kit. Start or resume with the same local installation. `--generations` is an absolute stopping target. Omit it to keep training. Ctrl-C interrupts a run. Resuming rechecks completed room receipts and plays the missing games in the current generation. Keep the same worker code, resources and numerical basis for a partially completed stage.
 
 ```sh
 cd /Users/tianlehe/Documents/ChatGPT/rat
