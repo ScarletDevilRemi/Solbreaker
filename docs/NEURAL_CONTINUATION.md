@@ -35,3 +35,15 @@ The team received a utility of 1 for a win, 0.05 for a draw and 0 for a loss. El
 The imitation-initialized PPO run stopped at match 24. A real macOS Terminal shell resumed it with `nohup caffeinate -i`, closed its standard input and redirected output to a file. The shell exited. macOS reported the trainer under PID 1, and the process committed new model and Adam archives at match 32. It reached match 128 and stopped at the requested limit. This verifies the launch method from Terminal in addition to the pilot's SIGINT and resume test.
 
 The standalone run instructions include the overnight command and the saved-batch and end-to-end RTX benchmarks. [Terminal guide](NEURAL_SELF_PLAY.md) · [Original pilot and measured throughput](NEURAL_PILOT.md)
+
+## Does better movement imitation win more games?
+
+In eight validation rooms, weighting each continuous sequence of holding or moving equally raised the number of correctly predicted movement starts from 134 to 172 out of 296. Both actor fits got 579 of 840 labeled frames right. The sequence-weighted model also moved on 78 of 363 true hold frames, up from 43. This comparison used the same demonstrations, recurrent architecture, initialization and training budget.
+
+Each frozen actor then played the same 24 development games. The sequence-weighted model scored 1/9/2 W/D/L against stock and 1/4/7 against Win-seeking. The frame-weighted fit scored 2/8/2 and 1/3/8 respectively. Both finished below the original PPO pilot. The match receipts and the six-arm stock-anchored fit are in `runtime/neural-self-play/population-study/bout-screen.json`.
+
+## Training directly on greedy outcomes
+
+Eight generations of symmetric weight perturbations around the archived PPO pilot played 280 native training games with the original combat configuration. Each proposal and the parent played the same four side-swapped assignments. In seven generations a challenger earned a second comparison on four new training assignments. All seven tied their parent there. Generation six selected the parent in the first stage. The acceptance rule retained the original weights throughout. The final model matched the archived pilot byte-for-byte, so its existing 24 development games still describe its performance.
+
+The frozen result, per-generation decisions and game receipts are under `runtime/neural-self-play/population-study/search`. No confirmation games were consumed.
