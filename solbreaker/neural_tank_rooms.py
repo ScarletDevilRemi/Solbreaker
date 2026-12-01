@@ -27,7 +27,7 @@ def digest(path):
 
 class RoomActor:
     """One recurrent state per tank. Slow choices condition the fast logits."""
-    def __init__(self, director, team, policy, cards, *, slots=None):
+    def __init__(self, director, team, policy, cards, *, slots=None, drive_only=False):
         from .neural_tank_controls import TankTeamControls
         from .neural_tank_room_view import TankRoomView
 
@@ -39,8 +39,14 @@ class RoomActor:
         self.stats = Counter()
         self.choices = {name:Counter() for name in FAST_HEADS}
         self.choice_hash = hashlib.sha256()
-        options = {} if slots is None else {'slots': slots}
-        self.controls = TankTeamControls(director, team, self.tick, **options)
+        if drive_only:
+            from .neural_tank_drive_controls import StudentDriveControls
+            if slots is not None:
+                raise ValueError('The stock-combat comparison requires seven controlled drivers')
+            self.controls = StudentDriveControls(director, team, self.tick)
+        else:
+            options = {} if slots is None else {'slots': slots}
+            self.controls = TankTeamControls(director, team, self.tick, **options)
 
     @torch.inference_mode()
     def tick(self, controls, now):
@@ -111,6 +117,11 @@ def play(task):
     torch.set_num_threads(1)
     game, case, arm, asset = task
     controller = None
+    candidate = PolicySpec(arm)
+    teacher = asset and 'teacher_archive' in asset
+    if teacher:
+        from .neural_tank_room_demos import load_teacher
+        candidate = load_teacher(Path(asset['teacher_archive']))
 
     def started(director, entries):
         nonlocal controller
@@ -121,16 +132,16 @@ def play(task):
         kits = {(r['team'],r['slot']):kit(r) for r in entries}
         if len(kits) != 14 or any(kits[1,i] != kits[2,i] or kits[1,i]['tier'] != 10 for i in range(7)):
             raise RuntimeError('Mismatched equipped Tier X seats')
-        if asset:
+        if asset and not teacher:
             cards = garage(game)
             model = load_policy(asset['path'], asset['sha256'], cards.sha256)
-            controller = RoomActor(director, case['side'], model, cards)
+            controller = RoomActor(director, case['side'], model, cards, drive_only=asset.get('drive_only', False))
 
     report = run_game(Path(game), case['map'], case['seed'], case['lineup'], case['side'],
-                      PolicySpec(arm), PolicySpec('stock'), on_start=started)
+                      candidate, PolicySpec('stock'), on_start=started)
     native = report['native']
     activity = controller.activity() if controller else None
-    if asset and (not activity or not activity['counts']['alive_seat_decisions']):
+    if asset and not teacher and (not activity or not activity['counts']['alive_seat_decisions']):
         raise RuntimeError('Native match finished without a policy decision')
     return dict(case=case, arm=arm, model_sha256=asset['sha256'] if asset else None,
                 outcome='draw' if not report['winner'] else 'win' if report['winner']==case['side'] else 'loss',
@@ -165,6 +176,9 @@ def main(argv=None):
     parser.add_argument('--maps', nargs='+', default=['fort','rudniki'])
     parser.add_argument('--seed', type=int, default=2026113001)
     parser.add_argument('--workers', type=int, default=2)
+    parser.add_argument('--with-stock-combat', action='store_true',
+                        help='also evaluate each actor driving while the stock controller handles combat')
+    parser.add_argument('--teacher-archive', type=Path, help='also evaluate the pinned Win-seeking teacher')
     args = parser.parse_args(argv)
     if args.workers < 1 or args.seed < 0 or len(set(args.maps)) != len(args.maps):
         parser.error('Use positive worker count, nonnegative seed, and distinct maps')
@@ -175,9 +189,18 @@ def main(argv=None):
     models = {}
     for name, path in args.model:
         p = Path(path).resolve()
-        if name=='stock' or name in models or not re.fullmatch('[A-Za-z0-9_-]+',name):
+        if name in ('stock','teacher') or name.endswith('-stock-combat') or name in models or not re.fullmatch('[A-Za-z0-9_-]+',name):
             parser.error('Use distinct model names composed of letters, numbers, underscores and hyphens')
         models[name] = dict(path=str(p), sha256=digest(p))
+        if args.with_stock_combat:
+            models[name+'-stock-combat'] = dict(models[name], drive_only=True)
+    if args.teacher_archive:
+        from .neural_incumbent_teacher import POSITION, ROUTES
+        from .neural_tank_room_demos import load_teacher
+        archive = args.teacher_archive.resolve()
+        load_teacher(archive)
+        models['teacher'] = dict(teacher_archive=str(archive), position_sha256=POSITION, routes_sha256=ROUTES,
+                                 sha256=hashlib.sha256(f'win-seeking/{POSITION}/{ROUTES}'.encode()).hexdigest())
     tasks = []
     for i, map_key in enumerate(args.maps):
         for lineup in (0,1):
@@ -189,6 +212,10 @@ def main(argv=None):
     source = Path(__file__).parent
     modules = ('neural_tank_rooms','neural_tank_room_view','neural_tank_controls','neural_tank_policy',
                'bot_ai','arena','bot_elo_matches','bot_policy_evaluation')
+    if args.with_stock_combat:
+        modules += ('neural_tank_drive_controls',)
+    if args.teacher_archive:
+        modules += ('neural_tank_room_demos','bot_match_strategy','bot_capture_memory')
     protocol = dict(format='solbreaker-tank-headless-rooms-v1', game=str(game), models=models, maps=args.maps,
                     seed=args.seed, lineups=2, side_swap=True, opponent='stock', deterministic='argmax',
                     fast_hz=10, tactical_hz=1, actual_rgb_frames=0, checkpoints_frozen=True,

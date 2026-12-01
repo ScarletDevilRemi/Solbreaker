@@ -170,3 +170,62 @@ runs="runtime/tank-aware/overnight"
 ```
 
 The control check runs a four-second opening three times. It records the selected seat's actions, replays them unchanged, then changes only its drive input after the first second. The other thirteen stock seats use the same opening and RNG throughout. The receipt includes each comparison and the measured difference in native hull positions.
+
+## Learn driving buttons from a frozen teacher
+
+The driving pilot starts from the replay-trained tank actor. It records the archived Win-seeking bot in local Tier X games against stock. At each 10 Hz decision the recorder saves the student's available observations after perception, then records the drive and turn flags actually consumed by physics on that tick. Missing and conflicting labels are masked per axis. The other six control heads receive no labels. One repeat of a recorded game with recording disabled reproduced every starting vehicle, both scorecards and all 13,309 ticks.
+
+The Mac pilot used eight training games on Desert Sands and Canyon, two validation games on Mayan Ruins (`rock`) and two held-out games on Rockfield (`karelia`). Every game in a partition stayed together, including all seven seat histories. The fitter saw 219,784 training labels across 109,892 living-seat decisions. Each of 16 epochs took 96 steps with batches of 256 examples. The best validation epoch was 13. Only the six rows for the two three-way decisions could change, totaling 1,362 parameters in the 264,334-parameter actor. The complete recurrent actor still runs in each game. On the two held-out sides of one opening, mean per-game balanced recall rose from 33.1% to 43.2% for drive and from 33.3% to 36.5% for turn. Both buttons were correct together 43.2% of the time. Always choosing neutral on both scored 43.5%. Frames within a game are highly correlated.
+
+These commands reproduce the demonstration, fit, held-out score and matched native evaluation. Use a new directory for a new experiment. Rerunning the same collection or evaluation resumes finished rooms. Rerunning an interrupted fit restores the last completed epoch. The stock-combat arm uses the student for driving while ordinary stock AI handles combat. The direct arm uses all eight of the student's control heads. The `--teacher-archive` arm runs the original frozen teacher. Four stock mirrors provide controls for the two maps and lineups.
+
+```sh
+py="$PWD/.venv/bin/python"
+game='/Applications/World of Tanks Blitz.app'
+archive=runtime/neural-self-play/pilot
+initial=runtime/tank-aware/overnight/fit-010/best-full-19.npz
+pilot=runtime/tank-aware/teacher-repeat
+"$py" -m solbreaker.neural_tank_room_demos --game "$game" --baselines-from "$archive" \
+  --training-maps desert_train canyon --validation-maps rock --test-maps karelia \
+  --seed 2026120107 --workers 1 --output "$pilot/demos"
+"$py" -m solbreaker.neural_tank_button_imitation fit --demos "$pilot/demos" \
+  --initial "$initial" --output "$pilot/imitation"
+"$py" -m solbreaker.neural_tank_button_imitation score --demos "$pilot/demos" \
+  --initial "$initial" --output "$pilot/imitation"
+"$py" -m solbreaker.neural_tank_rooms --game "$game" \
+  --model replay "$initial" --model imitation "$pilot/imitation/student.npz" \
+  --with-stock-combat --teacher-archive "$archive" --maps fort rudniki \
+  --seed 2026120191 --workers 1 --output "$pilot/rooms"
+```
+
+The completed native comparison used Fort Despair and Mines. Each candidate faced stock eight times. The four stock-mirror repeats in a second process produced identical scorecards. Distances are per tank per game. Damage is per team per game.
+
+| Controller | Wins | Draws | Losses | Distance | Damage |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Replay actor, all controls | 0 | 5 | 3 | 0.01 m | 0 |
+| Imitation actor, all controls | 0 | 1 | 7 | 139.70 m | 0 |
+| Replay actor driving, stock combat | 1 | 6 | 1 | 0.01 m | 8,936 |
+| Imitation actor driving, stock combat | 1 | 6 | 1 | 140.64 m | 10,634 |
+| Frozen Win-seeking teacher | 5 | 3 | 0 | 417.05 m | 10,872 |
+
+The imitation actor changed native driving. Its unsupervised combat heads scored zero hits in 1,021 shots. With stock handling combat the added movement produced more damage, with the same aggregate game results. On these two opening blocks the historical teacher's descriptive stock-anchored Elo was 355, with a conservative 95% interval from −385 to 2,256. The teacher remains the baseline.
+
+## Test the zoom and timing lesson on a synthetic board
+
+The headless room currently supplies no rendered scope view. The local 11.22 replay captures include six visible zoomed frames, with no synchronized original button labels or measured on-screen ring radius. The following small offline exercise uses a 5×7 board with explicit clear, blocked, background and unknown tiles. Its labels can be inspected without launching the game.
+
+The teacher chooses a central cell of the largest rectangle made entirely of clear cells. A convex union of whole square cells on this grid is a rectangle. The teacher requests zoom on entry, waits for the selected cell and a ready indicator, then emits one button press when more than 80% of the displayed disk is clear or its radius has visibly settled after shrinking. Exactly 80% waits for further evidence. All cells inside the disk contribute to its area, including background and cells beyond the board. Unknown disk cells mask the decision. The plateau test uses five or more observations spanning at least 400 ms. A matching toy event acknowledges the press and prompts zoom-out. These are definitions for the synthetic exercise. Continuous shapes and game UI timings require separate measurements.
+
+```sh
+py="$PWD/.venv/bin/python"
+"$py" -m solbreaker.neural_tank_board_teacher --output runtime/tank-aware/board-repeat
+"$py" -m solbreaker.neural_tank_board_readout --output runtime/tank-aware/readout-repeat
+```
+
+The teacher produced 38 acknowledged presses and 120 supervised waits in 41 examples. Its independent button and zoom learner trained on 256 boards and scored once on 128 unseen board geometries. It recognized 92 of 118 presses and 580 of 682 waits, yielding 84.0% overall and 81.5% balanced accuracy. Always waiting scored 85.25% overall. For zoom it recognized 128/128 entry requests, 117/118 exits and 2,251/2,254 holds. The exercise supplies an explicit start cue and a synthetic acknowledgment. These scores measure decisions along authored sequences. None of these heads has been evaluated on a rendered private-room battle.
+
+A separate 37,921-parameter convolutional model learns which of the 35 cells to select. It trained on 4,096 authored boards and was evaluated on 1,024 distinct boards, with translated and mirrored copies grouped before splitting. It matched the teacher's exact center on 919 boards (89.75%). The strongest simple comparison, choosing the densest clear 3×3 neighborhood, scored 312/1,024 (30.47%). All 105 other learned choices landed on clear cells. On the reserved board with a blocked middle cell, it selected the center of the right-hand rectangle. The left-hand rectangle was equally large and won the teacher's tie-break. Both choices avoided the middle cell.
+
+```sh
+.venv/bin/python -m solbreaker.neural_tank_tile_imitation train --output runtime/tank-aware/tiles-repeat
+```
