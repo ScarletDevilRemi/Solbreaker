@@ -1,9 +1,10 @@
-"""Bounded offline Blitz training as finished local replay files arrive."""
+"""Offline Blitz training as finished local replay files arrive."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -40,6 +41,11 @@ def _nap(seconds, stop):
         time.sleep(min(1., max(0., until - time.monotonic())))
 
 
+def _deadline(state):
+    # Keep the original finite deadline in the JSON run history.
+    return math.inf if state.get('watch', False) else state['deadline']
+
+
 def _inspect_source(root, state, stop):
     """A macOS folder-permission prompt can block readdir indefinitely. Keep the supervisor responsive."""
     def pending_inbox():
@@ -54,12 +60,13 @@ def _inspect_source(root, state, stop):
     if local is not None:
         return local
     output = root/'scan.json'
+    until = _deadline(state)
     output.unlink(missing_ok=True)
     child = subprocess.Popen([sys.executable, '-m', 'solbreaker.neural_tank_overnight', 'scan', '--source', state['source'],
                               '--output', str(output)])
     try:
         while child.poll() is None:
-            if stop() or time.time() >= state['deadline']:
+            if stop() or time.time() >= until:
                 return None
             try:
                 child.wait(timeout=5.)
@@ -95,9 +102,11 @@ def _fit(data, run, until, stop, *, fold=None):
         settings = (['--epochs', '48', '--patience', '8'] if fold is None else
                     ['--fold-index', str(fold), '--epochs', '20', '--patience', '20', '--modes', 'full', 'none'])
         args = ['start', '--data', str(data), '--steps', '32', *settings]
+    command = [sys.executable, '-u', '-m', 'solbreaker.neural_tank_training', *args, '--run', str(run)]
+    if sys.platform == 'darwin' and until == math.inf:
+        command = ['/usr/bin/caffeinate', '-i', *command]
     with (run/'fit.log').open('a') as log:
-        process = subprocess.Popen([sys.executable, '-u', '-m', 'solbreaker.neural_tank_training',
-                                    *args, '--run', str(run)], stdout=log, stderr=log)
+        process = subprocess.Popen(command, stdout=log, stderr=log)
         while process.poll() is None:
             if stop() or time.time() >= until:
                 (run/'STOP').touch()
@@ -110,19 +119,20 @@ def _fit(data, run, until, stop, *, fold=None):
 def supervise(root, state, stop):
     from .neural_tank_replays import InsufficientNewGames, build_dataset, prepare_expansion
     source = Path(state['source'])
+    until = _deadline(state)
     (root/'incoming').mkdir(mode=0o700, exist_ok=True)
-    while not stop() and time.time() < state['deadline']:
+    while not stop() and time.time() < until:
         current = state['cohorts'][-1]
         data = Path(current['data'])
         if not current.get('completed'):
             state['status'] = 'fitting'
             _write(root/'status.json', state)
-            outcome = _fit(data, Path(current['fit']), state['deadline'], stop)
+            outcome = _fit(data, Path(current['fit']), until, stop)
             if outcome == 'running':
                 continue
             if outcome == 'completed':
                 current['completed'] = True
-            elif stop() or time.time() >= state['deadline']:
+            elif stop() or time.time() >= until:
                 break
             else:
                 raise RuntimeError(f'Fit unexpectedly ended with status {outcome}')
@@ -133,7 +143,7 @@ def supervise(root, state, stop):
                 fit = root/f'recorder-{index:02d}'
                 state.update(status='checking-vehicle-cards-by-recorder', current_fold=index)
                 _write(root/'status.json', state)
-                outcome = _fit(data, fit, state['deadline'], stop, fold=index)
+                outcome = _fit(data, fit, until, stop, fold=index)
                 if outcome == 'completed':
                     # Use the prespecified final epoch. Selecting the best on the omitted
                     # recorder would leak its labels into the fold's model selection.
@@ -142,7 +152,7 @@ def supervise(root, state, stop):
                         raise ValueError('Recorder fold missing a prespecified final result')
                     check['folds'].append(metrics)
                     _write(root/'status.json', state)
-                elif outcome != 'running' and not stop() and time.time() < state['deadline']:
+                elif outcome != 'running' and not stop() and time.time() < until:
                     raise RuntimeError(f'Recorder check unexpectedly ended with status {outcome}')
                 continue
         state.update(status='scanning-replay-folder', checked_at=time.time())
@@ -153,7 +163,7 @@ def supervise(root, state, stop):
         if isinstance(snapshot, dict) and 'error' in snapshot:
             state.update(status='waiting-for-folder-access', last_scan_error=snapshot['error'])
             _write(root/'status.json', state)
-            _nap(min(state['poll_seconds'], state['deadline'] - time.time()), stop)
+            _nap(min(state['poll_seconds'], until - time.time()), stop)
             continue
         if isinstance(snapshot, dict):
             intake = Path(snapshot['inbox'])
@@ -190,20 +200,28 @@ def supervise(root, state, stop):
                 continue
             state[stamp_key] = stamp
         _write(root/'status.json', state)
-        _nap(min(state['poll_seconds'], state['deadline'] - time.time()), stop)
+        _nap(min(state['poll_seconds'], until - time.time()), stop)
     state.update(status='paused' if stop() else 'time-budget-complete', finished_at=time.time())
     _write(root/'status.json', state)
 
 
-def _launch_macos(root):
+def _launch_macos(root, *, watch=False):
     """Register a user-session job that exits once, leaving the login configuration untouched."""
     label = 'local.solbreaker.tank.' + hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
+    # launchctl kickstart reuses the original program, even if its plist changed.
+    # A distinct label keeps a previously registered bounded caffeinate wrapper out of watch mode.
+    if watch:
+        label += '.watch.v2'
     domain = f'gui/{os.getuid()}'
     service = domain + '/' + label
-    plist = root/'worker.plist'
+    plist = root/('worker-watch.plist' if watch else 'worker.plist')
+    command = [sys.executable, '-u', '-m', 'solbreaker.neural_tank_overnight', 'resume', '--run', str(root)]
+    if watch:
+        command.append('--launchd-child')
+    else:
+        command = ['/usr/bin/caffeinate', '-i', *command]
     spec = dict(Label=label, RunAtLoad=True, KeepAlive=False, WorkingDirectory=str(Path(__file__).resolve().parents[1]),
-                ProgramArguments=['/usr/bin/caffeinate', '-i', sys.executable, '-u', '-m',
-                                  'solbreaker.neural_tank_overnight', 'resume', '--run', str(root)],
+                ProgramArguments=command,
                 StandardOutPath=str(root/'stdout.log'), StandardErrorPath=str(root/'stderr.log'))
     atomic_write(plist, plistlib.dumps(spec))
     known = subprocess.run(['launchctl', 'print', service], capture_output=True)
@@ -229,8 +247,11 @@ def main(argv=None):
     start.add_argument('--min-new-games', type=int, default=8)
     start.add_argument('--poll-seconds', type=int, default=180)
     resume = sub.add_parser('resume')
+    resume.add_argument('--watch', action='store_true',
+                        help='watch this run for finished replays until stopped, including on subsequent resumes')
+    resume.add_argument('--launchd-child', action='store_true', help=argparse.SUPPRESS)
     for p in (start,resume):
-        p.add_argument('--detach', action='store_true', help='run under macOS launchd until the deadline')
+        p.add_argument('--detach', action='store_true', help='run under macOS launchd')
         p.add_argument('--recorder-check', action='store_true',
                        help='compare full vs absent cards at epoch 20 on up to eight omitted training recorders')
     for p in (start, resume, sub.add_parser('status'), sub.add_parser('stop')):
@@ -279,9 +300,14 @@ def main(argv=None):
             _write(path, state)
         else:
             state = _read(path)
+            if args.watch:
+                state['watch'] = True
             state.pop('error', None)
             state.pop('finished_at', None)
-            (root/'STOP').unlink(missing_ok=True)
+            # Explicit resume cleared the previous stop before scheduling the watch job.
+            # A newer stop can be issued while launchd is starting this child.
+            if not args.launchd_child:
+                (root/'STOP').unlink(missing_ok=True)
         if args.recorder_check and 'recorder_check' not in state:
             n = _read(Path(state['first_dataset'])/'summary.json')['splits']['train']['recorders']
             if n < 2:
@@ -302,7 +328,7 @@ def main(argv=None):
                 for s, handler in previous.items():
                     signal.signal(s, handler)
             return
-    _launch_macos(root)
+    _launch_macos(root, watch=state.get('watch', False))
 
 
 if __name__ == '__main__':

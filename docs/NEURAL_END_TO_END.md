@@ -98,7 +98,15 @@ game_resources="/Applications/World of Tanks Blitz.app/Contents/Resources"
 "$py" -m solbreaker.neural_tank_overnight resume --detach --run runtime/tank-aware/overnight
 ```
 
-The detached worker uses a temporary macOS login-session service, writes progress and logs under the run directory and makes zero LLM calls. Its deadline continues across pauses. Keep the Mac logged in. It holds an idle-sleep assertion while active. A pending macOS Downloads prompt appears in worker status as `waiting-for-folder-access`. The worker also accepts new finished replays in its private project directory, `overnight/incoming/` under the run parent. This inbox remains available while an external-folder prompt is pending. A denied or missing directory can be retried after access becomes available. Eight eligible new training games trigger a new comparison on the expanded immutable cohort. Existing validation, independent test and held-out model groups stay fixed. The supervisor can finish early comparisons and wait idle between arrivals.
+A bounded run keeps its original deadline across pauses. To keep accepting new replays until you stop the worker, resume the existing run with `--watch`, even if its original deadline has passed.
+
+```sh
+"$py" -m solbreaker.neural_tank_overnight resume --watch --detach --run runtime/tank-aware/overnight
+```
+
+The run remembers watch mode. Use the same `stop` command to pause it at a checkpoint and `resume --detach` to continue watching. Keep the Mac logged in. A detached watch allows the Mac to sleep between fits and checks for arrivals after wake. It prevents idle sleep while running a fit. A detached bounded run prevents idle sleep throughout its time budget.
+
+The detached worker uses a temporary macOS login-session service, writes progress and logs under the run directory and makes zero LLM calls. A pending macOS Downloads prompt appears in worker status as `waiting-for-folder-access`. The worker also accepts new finished replays in its private project directory, `overnight/incoming/` under the run parent. This inbox remains available while an external-folder prompt is pending. A denied or missing directory can be retried after access becomes available. Eight eligible new training games trigger a new comparison on the expanded immutable cohort. Existing validation, independent test and held-out model groups stay fixed.
 
 ```sh
 # Reproduce just the first comparison, or resume it after Ctrl-C.
