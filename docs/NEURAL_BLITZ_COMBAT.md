@@ -127,3 +127,72 @@ The overnight report compares three frozen checkpoints and two controls on the s
 ```
 
 On macOS the optional `--notify-macos` requests one local notification with final wins, draws, losses and average team damage after the report and replay have been saved. The computer's notification settings control whether a banner appears. The submission status is saved separately in `notification.json`.
+
+## Compare learning from native choices
+
+The conditional fitter starts from a frozen combat checkpoint. The optimizer may change the 32 weights of the last shared slot-scoring layer. It trains only on witnessed choices between at least two visible roster slots. The per-slot logit change is bounded by 0.2. The other actor weights and the team critic carry over from the parent. Validation holds out entire games.
+
+The first collector observes stock playing stock. Each label records the first ordinary game submission during the one-second policy interval. The second collector runs the frozen policy, records the stock director's first suggested slot before the policy decides which one to use, and filters out suggestions whose visible choices or status changed. This captures the states the deployed policy visits after choosing the same opponent for several seconds. These suggestions are teacher preferences. Native game outcomes measure whether imitating them helps the team win.
+
+```sh
+py="$PWD/.venv/bin/python"
+game='/Applications/World of Tanks Blitz.app'
+exper=runtime/blitz-combat/choice-experiment
+parent=runtime/blitz-combat/dec01-night/checkpoints/a332cc15c69b1737032671321a8a37e1dc07cf4b03b01a6e85ba2fcccdeafc87.policy.npz
+
+"$py" -m solbreaker.neural_blitz_combat_teacher --game "$game" --output "$exper/stock" --workers 3
+"$py" -m solbreaker.neural_blitz_choice_fit --parent "$parent" --evidence "$exper/stock" --output "$exper/stock-fit"
+"$py" -m solbreaker.neural_blitz_choice_diagnostics --parent "$parent" --evidence "$exper/stock" \
+  --output "$exper/overfit.json" --overfit-comparison
+```
+
+Each shadow collection command plays a complete native game. Use a fresh output directory for each. The following shell schedule reproduces the 12-game training split and four-game validation split on the Mac. Separate invocations can run concurrently.
+
+```sh
+collect_group() {
+  local split=$1 games=$2 offset=$3 i=0 map
+  while [ "$i" -lt "$games" ]; do
+    case $((i % 4)) in
+      0) map=desert_train ;;
+      1) map=canyon ;;
+      2) map=pliego ;;
+      3) map=lumber ;;
+    esac
+    "$py" -m solbreaker.neural_blitz_choice_shadow --game "$game" --weights "$parent" \
+      --output "$exper/shadow/$(printf '%s-%02d' "$split" "$i")" --map "$map" \
+      --seed $((offset + 1371 + i * 4177)) --side $((1 + (i / 2 + i / 4) % 2)) \
+      --lineup $(((i + i / 4) % 2)) || return 1
+    i=$((i + 1))
+  done
+}
+collect_group train 12 206100000
+collect_group validation 4 208100000
+"$py" -m solbreaker.neural_blitz_shadow_fit --parent "$parent" \
+  --train "$exper"/shadow/train-* --validation "$exper"/shadow/validation-* --output "$exper/shadow-fit"
+```
+
+Adding `--verify-parity` to a shadow collection replays that opening without instrumentation and checks the scorecard, every seat's final statistics and the native simulation clock. For a paired strength screen, run `solbreaker.neural_blitz_combat_screen` first with `--arm before --weights "$parent"` and then with `--arm after --weights "$candidate"`. Supply the same `--game`, `--output`, `--seed`, `--maps` and `--workers` to both calls. Each controller faces stock with the same Tier X roster and equipment in both spawns for each of two lineups. The game results and Elo intervals group the four related assignments by map and seed. Use fresh seeds for independent confirmation.
+
+### Mac development results, 1 December 2026
+
+Both fits of the bounded last layer produced the same checkpoint, `1818291d`. Only one of its 32 trainable scalars moved. The stock-event data contributed 743 choices in 24 training rooms. Collection during incumbent play contributed 4,278 choices in 12 training rooms, including 4,157 for which the previous choice was still visible. In four held-out rooms, the checkpoint matched 23 of 146 teacher switches, up from six for the incumbent.
+
+| Frozen policy versus stock | Wins | Draws | Losses | Stock-anchored Elo (95% interval) | Team damage/game |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Overnight incumbent, `a332cc15` | 5 | 12 | 7 | 71 (−370 to 485) | 10,488 |
+| Bounded scoring update, `1818291d` | 4 | 16 | 4 | 100 (−326 to 526) | 11,337 |
+
+The 24 assignments per arm covered six map/seed groups with stock fixed at 100 Elo. Three losses and one win became draws. With a win worth 1 and a draw worth 0.05, mean match utility fell from 0.233 to 0.200. The incumbent remains the baseline. Fresh confirmation games were reserved.
+
+A second fit allowed the complete scoring head to adapt. Its 2,657 changed weights reproduced byte for byte on a second fit. On eight fresh offline games this model retained the previous visible choice every time. It matched zero of 978 teacher switches. The unchanged incumbent matched two. This failed the requirement to improve switch recognition before simulating additional native games. A tiny diagnostic trained on 16 distinct training decisions reached 16/16 with eligible-slot label smoothing. The larger held-out set exposes a separate generalization problem.
+
+Use a fresh output directory when reproducing the full scoring-head fit and its held-out assessment from the local pilot plans.
+
+```sh
+audit=runtime/verification/replay-choice-audit
+"$py" -m solbreaker.neural_blitz_shadow_student fit --parent "$parent" \
+  --train-plan "$audit/shadow-cohort/plan.json" --output "$exper/whole-scorer"
+"$py" -m solbreaker.neural_blitz_shadow_student assess --parent "$parent" \
+  --train-plan "$audit/shadow-cohort/plan.json" --holdout-plan "$audit/refresh-holdout/plan.json" \
+  --output "$exper/whole-scorer"
+```

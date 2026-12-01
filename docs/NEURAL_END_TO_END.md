@@ -231,3 +231,18 @@ A separate 37,921-parameter convolutional model learns which of the 35 cells to 
 ```
 
 The [native combat trainer](NEURAL_BLITZ_COMBAT.md) provides a separate supervised and on-policy path for choosing a visible game opponent or waiting in actual headless Tier X matches. It uses stock game aiming and a shared roster-choice network. Its checkpoints have a different input and action schema from the 264,334-parameter tank actor above.
+
+## Check which human replays can teach each task
+
+Run this read-only audit against a replay inbox. The optional frozen dataset supplies stable battle identities so the report can count genuinely new games. The output contains aggregate counts.
+
+```sh
+.venv/bin/python -m solbreaker.bot_replay_choice_audit "$HOME/Downloads/training replays" \
+  --reference runtime/tank-aware/overnight/data-019
+```
+
+The 535-file December 1 inbox contains 535 distinct battles. The archive metadata identifies 510 as bonus type 1. Of those, 262 use in-stream gameplay code 1. The current movement decoder supports code 0, leaving 248 candidates. Fifteen lack a complete owner or period sequence, and one lacks the required movement or vehicle teams. The remaining 232 match all 232 accepted battles in the earlier 529-file dataset by stable arena identity. All six arrivals use gameplay code 1.
+
+The 232 accepted replays contain 2,914 confirmed recorder projectiles. At 2,371 of those events the client had received state for at least two live opponents. Impact feedback can identify a recipient afterward. The supported replay decoders leave the player's opponent nomination and the full set personally visible at the prior decision time unknown. The audit therefore supplies zero labels for the combat ranker. Training on its native decision log provides those fields directly.
+
+On the historical ten-game sample from one recorder, the four-second movement forecast averaged 10.88 game metres of error for fit-019, 10.80 m for fit-006 and 11.04 m for constant velocity. Fit-019 trained on 226 games, up from 119 for fit-006. It beat fit-006 in four of the ten games and constant velocity in six. The comparison used 232 clips and 928 scored positions reconstructed from the saved trajectories and equipment. Every per-game score from the earlier fit-006 evaluation reproduced within 0.000002 m. The evidence for battle strength comes from paired native matches.
