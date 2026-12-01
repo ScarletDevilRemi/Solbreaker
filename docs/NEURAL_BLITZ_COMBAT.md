@@ -95,3 +95,35 @@ The overnight run continued the from-scratch checkpoint at match 16. Its local r
 .venv/bin/python -m solbreaker.neural_blitz_combat_train status --run runtime/blitz-combat/overnight-run
 tail -f runtime/blitz-combat/night.stdout.log
 ```
+
+## Watch a match from all seven RL seats
+
+Open the sample's `index.html` in a browser. The file contains the whole match and works offline. Choose a bot, switch between its chase camera and the map, or jump to that seat's next shot. Switching seats keeps the battle clock in place. Full screen renders at the display resolution. The Mac browser played the Fort Despair sample on a 3840 × 2160 canvas. Rendering happens during playback and adds no graphics cost to training.
+
+The camera and vehicles are schematic reconstructions from measured terrain and native simulator events. The recorder samples vehicle poses at 10 Hz, preserves each seat's observations of opponents and saves the network's actual one-second decisions. The camera follows the tank's recorded orientation. Bots in this experiment have no player-operated camera. Open the map for an overhead view of the capture circle, teammate positions and opponents visible to the selected bot.
+
+The December pilot viewer is at `runtime/blitz-combat/replay-pilot/index.html`. It records the match-16 scratch policy on the first Fort Despair assignment. Seven separate compressed seat files and their checksum manifest accompany the self-contained viewer. The collector reruns one sealed evaluation assignment and requires identical starting entries, policy, scorecards, ticks, finish, damage, and controller counts before it publishes any verified recording.
+
+To collect the same material for another saved evaluation, use its arm name and zero-based case index. Both commands below run from the repository root.
+
+```sh
+py="$PWD/.venv/bin/python"
+game='/Applications/World of Tanks Blitz.app'
+recording=runtime/blitz-combat/my-recording
+"$py" -m solbreaker.neural_blitz_combat_replay --evaluation runtime/blitz-combat/pilot-eval \
+  --arm scratch --case-index 0 --output "$recording" --game "$game"
+"$py" -m solbreaker.neural_blitz_combat_viewer --recording "$recording" --game "$game"
+```
+
+The Blitz client renders a genuine `.wotbreplay` from its own resources and lets you change graphics settings during playback. The stock Mac client needs a compatible recording stream. Headless Solbreaker evaluation rooms run without connected Blitz clients and produce no such stream. [Wargaming replay guide](https://wargaming.net/support/en/products/wotb/article/16386/) · [Verified Mac playback and live battle compatibility](SOURCES.md#native-mac-replays)
+
+## Morning report
+
+The overnight report compares three frozen checkpoints and two controls on the same 16 assignments. Of the 80 evaluation games, 16 pit the final checkpoint directly against stock. The first final assignment is selected before its outcome is known. Once evaluation completes, the reporter verifies the scorecards, records all seven perspectives for that assignment, and writes `README.md`, `results.json` and `sample/index.html` in its output directory.
+
+```sh
+.venv/bin/python -u -m solbreaker.neural_blitz_combat_morning \
+  --night runtime/blitz-combat/dec01-night --output runtime/blitz-combat/morning --wait --notify-macos
+```
+
+On macOS the optional `--notify-macos` requests one local notification with final wins, draws, losses and average team damage after the report and replay have been saved. The computer's notification settings control whether a banner appears. The submission status is saved separately in `notification.json`.

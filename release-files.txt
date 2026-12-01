@@ -319,6 +319,8 @@ solbreaker/armor_native.py
 solbreaker/assets/auto-recovery.packed.webp
 solbreaker/assets/benchmark-report.html
 solbreaker/assets/build-11.21.0.1235_7376187-files.json.gz
+solbreaker/assets/combat-room-chase.js
+solbreaker/assets/combat-room-replay.html
 solbreaker/assets/icon-source.json
 solbreaker/assets/launcher-cover-source.json
 solbreaker/assets/launcher-cover.png
@@ -523,10 +525,14 @@ solbreaker/neural_aim_lesson.py
 solbreaker/neural_arena.py
 solbreaker/neural_benchmark.py
 solbreaker/neural_blitz_combat_eval.py
+solbreaker/neural_blitz_combat_morning.py
 solbreaker/neural_blitz_combat_night.py
 solbreaker/neural_blitz_combat_ppo.py
+solbreaker/neural_blitz_combat_replay.py
 solbreaker/neural_blitz_combat_room.py
 solbreaker/neural_blitz_combat_train.py
+solbreaker/neural_blitz_combat_viewer.py
+solbreaker/neural_blitz_replay_terrain.py
 solbreaker/neural_cli.py
 solbreaker/neural_compare.py
 solbreaker/neural_contact.py
@@ -678,6 +684,7 @@ tests/test_captures.py
 tests/test_client_repairs.py
 tests/test_client_x11_input.py
 tests/test_collision_queries.py
+tests/test_combat_room_chase.cjs
 tests/test_contact_queries.py
 tests/test_dependencies.py
 tests/test_desktop.py
@@ -706,10 +713,14 @@ tests/test_navigation_failures.py
 tests/test_neural_aim_lesson.py
 tests/test_neural_arena.py
 tests/test_neural_blitz_combat_eval.py
+tests/test_neural_blitz_combat_morning.py
 tests/test_neural_blitz_combat_night.py
 tests/test_neural_blitz_combat_ppo.py
+tests/test_neural_blitz_combat_replay.py
 tests/test_neural_blitz_combat_room.py
 tests/test_neural_blitz_combat_train.py
+tests/test_neural_blitz_combat_viewer.py
+tests/test_neural_blitz_replay_terrain.py
 tests/test_neural_contact.py
 tests/test_neural_contact_curriculum.py
 tests/test_neural_curriculum_training.py
