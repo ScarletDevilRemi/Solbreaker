@@ -82,9 +82,10 @@ The two learning runs used the same initial random weights, opponents, 16 PPO tr
 | Uniform legal choices | 0 | 4 | 4 | 7,141 | 31.9 |
 | Stock imitation before PPO | 0 | 2 | 6 | 0.75 | 0.0 |
 | Stock imitation plus PPO | 0 | 3 | 5 | 3,405 | 12.3 |
+| Random weights before PPO (additional eight games) | 0 | 5 | 3 | 6,284 | 25.5 |
 | PPO from random weights | 1 | 5 | 2 | 11,027 | 62.6 |
 
-Both wins in the table came from eliminations. The two maps supplied one seed each, so these games support a choice of starting checkpoint for a longer experiment. They give little precision on the 400 stock-anchored Elo target.
+An additional eight games tested the original random weights on the same assignments as the five-arm comparison, bringing the total to 48. After two PPO updates that team dealt more damage in all eight pairs. Its result improved in four, stayed the same in two and worsened in two, for a gain from 2.5 to 3.5 chess points out of eight. Both wins in the table came from eliminations. The two maps supplied one seed each, so these games support a choice of starting checkpoint for a longer experiment. They give little precision on the 400 stock-anchored Elo target.
 
 On a separate stock trajectory, imitation allowed engagement on just 7 of 46 intervals with a recorded submission. After PPO it allowed 14. The from-scratch checkpoint allowed all 46, plus every one of the 539 intervals without a submission. An idle interval can include a reload or another game constraint. More hours of imitation on these labels could reinforce a reluctance to shoot. A fresh copy of the actor fit all 16 noncontradictory examples in a small memorization check.
 
