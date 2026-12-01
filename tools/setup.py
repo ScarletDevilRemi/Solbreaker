@@ -58,7 +58,7 @@ def install(args):
                 raise ValueError('The native macOS game client uses the installed Mac app')
             resources = resolve_resource_root(args.game)
             if resources.parts[-2:] != ('Contents', 'Resources'):
-                raise ValueError('Select the World of Tanks Blitz 11.22.189 native macOS app')
+                raise ValueError('Select the World of Tanks Blitz 11.21.220 or 11.22.189 native macOS app')
             bundle = resources.parent.parent
             if any(path.resolve().is_relative_to(bundle) for path in (args.state, args.client)):
                 raise ValueError('Choose server state and client directories outside the original app')

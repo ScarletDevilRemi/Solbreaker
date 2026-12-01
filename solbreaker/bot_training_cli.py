@@ -187,7 +187,7 @@ def serve_combat_roster(path=None, side=None):
 
 @contextmanager
 def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None, position_path=None,
-                   capture_route_path=None, *, match_strategy=None):
+                   capture_route_path=None, *, match_strategy=None, practice_fittings=False):
     from .bot_match_strategy import MatchStrategy
 
     key = 'SOLBREAKER_BOT_MATCH_STRATEGY'
@@ -195,18 +195,22 @@ def serve_policies(movement_path=None, target_path=None, gate_path=None, opening
     selected = previous if match_strategy is None else match_strategy
     if selected and selected not in MatchStrategy.VARIANTS:
         raise ValueError(f'Unknown bot match strategy {selected!r}. Choose from {", ".join(MatchStrategy.VARIANTS)}')
+    changes = {}
+    if match_strategy is not None:
+        changes[key] = match_strategy
+    if practice_fittings:
+        changes['SOLBREAKER_PRACTICE_FITTINGS'] = '1'
+    old = {name: os.environ.get(name) for name in changes}
     with _serve_models(movement_path, target_path, gate_path, opening_path, position_path, capture_route_path):
-        if match_strategy is None:
-            yield
-            return
-        os.environ[key] = match_strategy
+        os.environ.update(changes)
         try:
             yield
         finally:
-            if previous is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = previous
+            for name, value in old.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 @contextmanager

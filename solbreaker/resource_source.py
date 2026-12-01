@@ -7,7 +7,7 @@ import stat
 from xml.etree import ElementTree as ET
 from xml.parsers.expat import ExpatError
 
-from .build_info import BUILD_ID, BUILD_SHA256, MACOS_BUILD_SHA256, MACOS_VERSION, STEAM_DEPOT, VERSION
+from .build_info import BUILD_ID, BUILD_SHA256, MACOS_BUNDLE_VERSIONS, MACOS_PINS, STEAM_DEPOT, VERSION
 
 _VEHICLES = Path('Data/XML/item_defs/vehicles')
 _NAME = re.compile(r'[A-Za-z0-9_-]+')
@@ -86,9 +86,14 @@ def inspect_game(game):
 
 def resolve_resource_root(selection):
     """Return the Data tree's parent for a Windows depot or the supported Mac app."""
+    return resource_location(selection)[0]
+
+
+def resource_location(selection):
+    """Resolve a depot or app and return its short Mac bundle version, if present."""
     path = Path(selection).expanduser()
     if (path / 'wotblitz.exe').is_file():
-        return path
+        return path, None
     bundle = path.parent.parent if path.parts[-2:] == ('Contents', 'Resources') else path
     contents = bundle / 'Contents'
     if bundle.suffix.lower() == '.app' and (contents / 'Info.plist').is_file():
@@ -98,25 +103,26 @@ def resolve_resource_root(selection):
             except (ValueError, ExpatError, plistlib.InvalidFileException) as error:
                 raise ValueError('Cannot read the game bundle Info.plist') from error
         if (isinstance(info, dict) and info.get('CFBundleIdentifier') == 'net.wargaming.wotblitz.macos'
-                and info.get('CFBundleVersion') == '11.22.189'
+                and isinstance(info.get('CFBundleVersion'), str)
+                and info.get('CFBundleVersion') in MACOS_BUNDLE_VERSIONS
                 and info.get('CFBundleExecutable') == 'World of Tanks Blitz'):
-            return contents / 'Resources'
-        raise ValueError('Select the World of Tanks Blitz 11.22.189 macOS app or the compatible Steam depot.')
-    raise ValueError(f'Select the World of Tanks Blitz 11.22.189 macOS app or Steam depot {STEAM_DEPOT}.')
+            return contents / 'Resources', info['CFBundleVersion']
+        raise ValueError('Select the World of Tanks Blitz 11.21.220 or 11.22.189 macOS app or the compatible Steam depot.')
+    raise ValueError(f'Select the World of Tanks Blitz 11.21.220 or 11.22.189 macOS app or Steam depot {STEAM_DEPOT}.')
 
 
 def inspect_server_game(selection):
     from . import dvpl
 
-    game = resolve_resource_root(Path(selection).expanduser().resolve(strict=True))
-    if (game / 'wotblitz.exe').is_file():
+    game, bundle_version = resource_location(Path(selection).expanduser().resolve(strict=True))
+    if bundle_version is None:
         return inspect_game(game)
     executable = game.parent / 'MacOS/World of Tanks Blitz'
     with executable.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     version = dvpl.read(game / 'Data/version.txt.dvpl').decode().strip()
-    if digest != MACOS_BUILD_SHA256 or version != MACOS_VERSION:
-        raise ValueError('The macOS game executable or resources differ from the verified 11.22.189 build.')
+    if MACOS_PINS.get(version) != digest or bundle_version != version.partition('_')[0]:
+        raise ValueError('The macOS game executable or resources differ from the pinned Mac builds.')
     validate_vehicle_catalog(game)
     return dict(game=str(game), version=version, exe_sha256=digest)
 

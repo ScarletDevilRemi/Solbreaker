@@ -353,6 +353,7 @@ class Arena:
             raise ValueError('Vehicle scenes must match the arena accounts and share a map')
         entity_assets = {}
         slots = dict.fromkeys(TEAMS,0)
+        mixed_npc_loadout = False
         for i,account in enumerate(accounts):
             team = teams[i]
             player = Player(account['id'],account['nickname'],entity_base+101+i,entity_base+200+i,team)
@@ -430,11 +431,15 @@ class Arena:
                     if (not bot_enabled or any(not isinstance(row, BotVehicle) for row in self.bot_roster)
                             or [(row.team, row.slot) for row in self.bot_roster] != slots):
                         raise ValueError('Bot vehicle recipe does not match the training roster')
-                    if (use_local_bot_policy and self.battle_mode == 'encounter' and bot_game is not None
-                            and os.getenv('SOLBREAKER_BOT_MATCH_STRATEGY')):
-                        from .bot_room_equipment import equip_roster
-                        self.bot_roster, self.bot_scene_settings = equip_roster(
-                            bot_game, self.bot_roster, self.bot_scene_settings)
+                    if use_local_bot_policy and self.battle_mode == 'encounter' and bot_game is not None:
+                        from .bot_room_equipment import equip_roster, mixed_combat_roster
+                        mixed_npc_loadout = mixed_combat_roster(self, self.bot_roster,
+                                                               use_local_bot_policy=use_local_bot_policy)
+                        strategy = os.getenv('SOLBREAKER_BOT_MATCH_STRATEGY')
+                        if mixed_npc_loadout or strategy:
+                            self.bot_roster, self.bot_scene_settings = equip_roster(
+                                bot_game, self.bot_roster, self.bot_scene_settings,
+                                mixed_room=mixed_npc_loadout)
                     if not build_world and own.definition is not None:
                         own.health = own.max_health = own.definition.health
                         own.gun = GunAim(own.definition.aiming)
@@ -472,6 +477,9 @@ class Arena:
                         definition = practice_definitions[choice]
                     actual_descriptor = definition.descriptor if definition is not None else own.descriptor
                     target = self.vehicles[eid] = Vehicle(eid,None,name,team,actual_descriptor,pose)
+                    if mixed_npc_loadout:
+                        from .camouflage import bot_paint
+                        target.camouflage = bot_paint(bot_game, definition, self.map_id, team, slot)
                     self.spawn_slots[eid] = (team, slot)
                     if self.practice:
                         self.practice_slots.add(eid)

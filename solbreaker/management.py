@@ -229,21 +229,22 @@ def required(value, label):
 
 def macos_client_status(game, client, connection):
     """Return prepare/launch availability using small metadata files only."""
-    from .build_info import MACOS_BUILD_SHA256, MACOS_VERSION
+    from .build_info import MACOS_PINS
     from .connection import read_connection_profile
-    from .resource_source import resolve_resource_root
+    from .resource_source import resource_location
     try:
         profile = read_connection_profile(connection)
-        if (not isinstance(profile, dict) or profile.get('game_version') != MACOS_VERSION
-                or profile.get('exe_sha256') != MACOS_BUILD_SHA256):
+        if (not isinstance(profile, dict) or not isinstance(profile.get('game_version'), str)
+                or profile['game_version'] not in MACOS_PINS
+                or profile.get('exe_sha256') != MACOS_PINS[profile['game_version']]):
             return False, False
     except (OSError, ValueError):
         return False, False
     from .macos_client import is_prepared
     prepared = bool(client) and is_prepared(Path(client).expanduser(), connection=connection)
     try:
-        source = resolve_resource_root(Path(game).expanduser())
-        can_prepare = bool(client) and source.parts[-2:] == ('Contents', 'Resources')
+        _, bundle_version = resource_location(Path(game).expanduser())
+        can_prepare = bool(client) and bundle_version == profile['game_version'].partition('_')[0]
     except (OSError, ValueError):
         can_prepare = False
     return can_prepare, prepared

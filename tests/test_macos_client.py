@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from solbreaker import dvpl, macos_client, macos_game_login
+from solbreaker.build_info import MACOS_11_21_VERSION, MACOS_VERSION, graphical_battle_blocked
 from solbreaker.connection import key_id
 
 
@@ -26,6 +27,8 @@ class NativeGameTests(unittest.TestCase):
         binary = contents / 'MacOS' / macos_client.EXECUTABLE
         binary.parent.mkdir()
         binary.write_bytes(b'unmodified game code')
+        self.pin = dict(version=MACOS_VERSION, exe_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+        (data / 'version.txt.dvpl').write_bytes(dvpl.encode(MACOS_VERSION.encode()))
         (contents / 'Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': 'net.wargaming.wotblitz.macos',
             'CFBundleExecutable': macos_client.EXECUTABLE, 'CFBundleURLTypes': ['example'],
@@ -37,8 +40,8 @@ class NativeGameTests(unittest.TestCase):
         (contents / '_MASReceipt/receipt').write_bytes(b'publisher receipt')
         pub = rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key()
         pem = pub.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-        self.profile = dict(version=1, game_version=macos_client.PIN['version'],
-                            exe_sha256=macos_client.PIN['exe_sha256'], server_id=key_id(pem),
+        self.profile = dict(version=1, game_version=self.pin['version'],
+                            exe_sha256=self.pin['exe_sha256'], server_id=key_id(pem),
                             login_public_key=pem.decode(), advertise=dict(http='http://127.0.0.1:18080',
                             login='127.0.0.1:20016', base='127.0.0.1:20017'))
         self.connection = self.root / 'connection.json'
@@ -56,9 +59,8 @@ class NativeGameTests(unittest.TestCase):
                 shutil.copytree(args[-2], args[-1])
             return ''
 
-        self.enterContext(patch.object(macos_client, '_source', return_value=self.app))
-        self.enterContext(patch.object(macos_client, 'MACOS_BUILD_SHA256',
-                                      hashlib.sha256(binary.read_bytes()).hexdigest()))
+        self.enterContext(patch.object(macos_client, '_source', return_value=(self.app, self.pin)))
+        self.enterContext(patch.dict(macos_client.MACOS_PINS, {MACOS_VERSION: self.pin['exe_sha256']}))
         self.enterContext(patch.object(macos_client, '_run', side_effect=run))
         self.enterContext(patch.object(macos_client, 'report'))
         self.resources = self.enterContext(patch.object(macos_client, '_install_resources'))
@@ -143,6 +145,28 @@ class NativeGameTests(unittest.TestCase):
         profile.unlink()
         profile.symlink_to(self.connection)
         self.assertFalse(macos_client.is_prepared(self.lab))
+
+    def test_archived_build_has_its_own_profile_and_destination(self):
+        self.prepare()
+        self.pin['version'] = MACOS_11_21_VERSION
+        with patch.dict(macos_client.MACOS_PINS, {MACOS_11_21_VERSION: self.pin['exe_sha256']}):
+            second = self.root / 'archived'
+            with self.assertRaisesRegex(ValueError, 'different pinned client build'):
+                macos_client.prepare(self.app, second, self.connection)
+            self.profile['game_version'] = MACOS_11_21_VERSION
+            self.connection.write_text(json.dumps(self.profile))
+            with self.assertRaisesRegex(ValueError, 'separate client folder'):
+                self.prepare()
+            with self.assertRaisesRegex(ValueError, 'resources changed'):
+                macos_client.prepare(self.app, second, self.connection)
+            (self.app/'Contents/Resources/Data/version.txt.dvpl').write_bytes(dvpl.encode(MACOS_11_21_VERSION.encode()))
+            macos_client.prepare(self.app, second, self.connection)
+            a, _, a_info = macos_client._read_state(self.lab)
+            b, _, b_info = macos_client._read_state(second)
+            self.assertEqual((a['version'], b['version']), (MACOS_VERSION, MACOS_11_21_VERSION))
+            self.assertNotEqual(a_info['CFBundleIdentifier'], b_info['CFBundleIdentifier'])
+            self.assertTrue(graphical_battle_blocked(b))
+            self.assertEqual(self.resources.call_args.args[3], MACOS_11_21_VERSION)
 
     def test_failed_reconfiguration_preserves_existing_app_and_server_profile(self):
         self.prepare()

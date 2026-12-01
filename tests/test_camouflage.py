@@ -11,13 +11,50 @@ from solbreaker.account import command_response
 from solbreaker.arena import Arena
 from solbreaker.base import BaseEndpoint
 from solbreaker.battle import pb_int, spawn_message_parts
-from solbreaker.camouflage import _paint_catalog, compatible_paints, unlocked_paints
+from solbreaker.camouflage import (_paint_catalog, _seasonal_choices, bot_paint, compatible_paints,
+                                  equip_missing_camouflage, unlocked_paints)
 from solbreaker.garage import GarageStore
 from solbreaker.profile import account_snapshot
 from solbreaker.storage import AccountStore
 
 
 class CamouflageTests(unittest.TestCase):
+    def test_practice_bot_uses_stable_compatible_seasonal_or_fallback_paint(self):
+        game, tank = Path('/game'), SimpleNamespace(nation='usa', name='tank')
+        self.addCleanup(_seasonal_choices.cache_clear)
+        paints = [('common', 248, {'winter', 'summer', 'desert'}), ('summer1', 504, {'summer'}),
+                  ('summer2', 760, {'summer'})]
+        with patch('solbreaker.camouflage._compatible', return_value=iter(paints)) as catalog:
+            self.assertEqual(bot_paint(game, tank, 3, 1, 0), 504)
+            self.assertEqual(bot_paint(game, tank, 3, 2, 0), 760)
+            self.assertEqual(bot_paint(game, tank, 3, 1, 0), 504)
+            catalog.assert_called_once_with(game, 'usa', 'tank', 1)
+        with patch('solbreaker.camouflage._compatible', return_value=paints[:1]):
+            self.assertEqual(bot_paint(game, tank, 2, 1, 0), 248)
+        with patch('solbreaker.camouflage._compatible', return_value=[]):
+            self.assertEqual(bot_paint(game, tank, 9, 1, 0), 0)
+
+    def test_practice_human_equips_just_one_vehicle_and_preserves_existing_choices(self):
+        garage = Mock()
+        row = dict(id=2, type_cd=14113)
+        def select(**fields):
+            garage.snapshot.return_value = {'vehicles': [dict(id=1, type_cd=20), dict(row, **fields)]}
+            return equip_missing_camouflage(garage, 4, 2, Path('/game'), paint='example')
+        with patch('solbreaker.camouflage.compatible_paints', return_value={'example': 52728}):
+            self.assertEqual(select(), 52728)
+            garage.set_camouflage.assert_called_once_with(4, 2, 52728)
+            for selected in (dict(camouflage=0), dict(camouflage=504), dict(camouflage_slots=[0,760,0])):
+                self.assertIsNone(select(**selected))
+            self.assertEqual(garage.set_camouflage.call_count, 1)
+        with patch('solbreaker.camouflage.compatible_paints', return_value={}):
+            with self.assertRaisesRegex(ValueError, 'incompatible'):
+                select()
+            self.assertEqual(garage.set_camouflage.call_count, 1)
+            self.assertIsNone(equip_missing_camouflage(garage, 4, 2, Path('/game')))
+        with patch('solbreaker.camouflage.compatible_paints', return_value={'all_seasons': 504}):
+            self.assertEqual(equip_missing_camouflage(garage, 4, 2, Path('/game')), 504)
+            garage.set_camouflage.assert_called_with(4, 2, 504)
+
     def test_hidden_legendary_paint_is_unlocked_only_for_compatible_tanks(self):
         game = Path('/test-game')
         catalog = b'''<root><camouflages>

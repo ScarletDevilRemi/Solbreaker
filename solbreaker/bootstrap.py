@@ -17,7 +17,7 @@ from .resource_source import inspect_server_game
 from .storage import AccountStore
 from .training_config import TrainingConfig, save_training_config, training_config_path
 from .vehicle_data import load_vehicle
-from .build_info import LEGACY_SERVER_NAME, MACOS_VERSION
+from .build_info import LEGACY_SERVER_NAME, MACOS_PINS
 
 
 def _local_urls(value, base):
@@ -65,7 +65,7 @@ def prepare(game, root, *, http_port=18080, login_port=20016, vehicle='usa/M2_lt
     root = Path(root).expanduser().absolute()
     if root.exists() or root.is_symlink():
         raise ValueError('Choose a new, absent server state directory')
-    source = game.parent.parent if facts['version'] == MACOS_VERSION else game
+    source = game.parent.parent if facts['version'] in MACOS_PINS else game
     resolved = root.resolve()
     if resolved == source or source in resolved.parents or resolved in source.parents:
         raise ValueError('Server state must be separate from game resources')

@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 
 from cryptography.exceptions import UnsupportedAlgorithm
 
-from .build_info import BUILD_SHA256, MACOS_BUILD_SHA256, MACOS_VERSION, VERSION
+from .build_info import BUILD_SHA256, MACOS_PINS, VERSION
 from .connection import CONNECTION_PROFILE_MAX_BYTES, validate_connection_profile
 from .network import PRIVATE, VPN_NETWORKS, ipv4, vpn_network
 
@@ -28,7 +28,7 @@ PORT = 39068
 MAGIC = b'Solbreaker-LAN\x01'
 NONCE_SIZE = 16
 MAX_SERVERS = 16
-BUILD_PINS = {VERSION: BUILD_SHA256, MACOS_VERSION: MACOS_BUILD_SHA256}
+BUILD_PINS = {VERSION: BUILD_SHA256, **MACOS_PINS}
 TAILNET = ipaddress.IPv4Network('100.64.0.0/10')
 
 

@@ -335,6 +335,7 @@ solbreaker/assets/solbreaker-spread.packed.webp
 solbreaker/assets/solbreaker-spread@2x.packed.webp
 solbreaker/assets/solbreaker.ico
 solbreaker/assets/solbreaker.png
+solbreaker/assets/tier-x-practice-fittings.json
 solbreaker/assets/time-stop-clock.packed.webp
 solbreaker/auth.py
 solbreaker/ballistics.py
@@ -576,6 +577,7 @@ solbreaker/physics_proxy.py
 solbreaker/platform_io.py
 solbreaker/platform_runtime.py
 solbreaker/practice_catalog.py
+solbreaker/practice_garage.py
 solbreaker/profile.py
 solbreaker/progression.py
 solbreaker/proving_ground_horizon.py
@@ -617,6 +619,7 @@ solbreaker/supremacy.py
 solbreaker/tech_tree.py
 solbreaker/terminal.py
 solbreaker/terrain.py
+solbreaker/tier_x_fittings.py
 solbreaker/time_stop.py
 solbreaker/time_stop_worker.py
 solbreaker/tls.py
@@ -756,6 +759,7 @@ tests/test_neural_tools.py
 tests/test_neural_training.py
 tests/test_owner_input_batch.py
 tests/test_packaging.py
+tests/test_practice_garage.py
 tests/test_profile_redirects.py
 tests/test_proving_ground_foliage.py
 tests/test_proving_ground_hangar.py
@@ -771,6 +775,7 @@ tests/test_social_chat.py
 tests/test_static_visibility.py
 tests/test_steam_depot.py
 tests/test_terminal.py
+tests/test_tier_x_fittings.py
 tests/test_time_stop.py
 tests/test_train_bot_path.py
 tests/test_training_reentry.py
@@ -788,6 +793,7 @@ tools/build_native.py
 tools/build_proving_ground.py
 tools/build_release.py
 tools/build_support_checks.py
+tools/build_tier_x_fittings.py
 tools/create-shortcut.vbs
 tools/install_dependencies.py
 tools/launch_gui.pyw

@@ -82,15 +82,18 @@ def unlocked_paints(game):
 
 
 def compatible_paints(game, type_cd, *, slot=None):
+    nation, name = vehicle_key(game, type_cd)
+    return {tag: ident for tag, ident, _ in _compatible(game, nation, name, slot)}
+
+
+def _compatible(game, nation, name, slot):
     if slot is not None and slot not in CAMOUFLAGE_SLOTS:
         raise ValueError('Unsupported camouflage slot')
     required = _ALL_SEASONS if slot is None else {SEASONS[slot]}
-    nation, name = vehicle_key(game, type_cd)
     vehicles = game / 'Data/XML/item_defs/vehicles'
     tank = ET.fromstring(read(vehicles / nation / 'list.xml.dvpl')).find(name)
     tags = set(tank.findtext('tags', '').split())
     tier = int(tank.findtext('level'))
-    paints = {}
     for tag, compact_id, seasons, includes, excludes in _paint_catalog(game):
         if not required <= seasons:
             continue
@@ -98,8 +101,41 @@ def compatible_paints(game, type_cd, *, slot=None):
             continue
         if any(_matches(block, nation, name, tags, tier) for block in excludes):
             continue
-        paints[tag] = compact_id
-    return paints
+        yield tag, compact_id, seasons
+
+
+@lru_cache(maxsize=512)
+def _seasonal_choices(game, nation, name, slot):
+    paints = tuple(_compatible(game, nation, name, slot))
+    seasonal = tuple(ident for _, ident, seasons in paints if seasons == {SEASONS[slot]})
+    return seasonal or tuple(ident for _, ident, _ in paints)
+
+
+def bot_paint(game, definition, map_id, team, spawn_slot):
+    """Choose a catalog paint for this map, reproducibly in the owner and its mirror."""
+    from .map_catalog import map_camouflage_slot
+
+    choices = _seasonal_choices(Path(game), definition.nation, definition.name, map_camouflage_slot(map_id))
+    return choices[(spawn_slot + team - 1) % len(choices)] if choices else 0
+
+
+def equip_missing_camouflage(garage, account_id, inventory_id, game, *, paint=None):
+    """Equip an explicit practice vehicle under the caller's exclusive account lock."""
+    vehicle = next((row for row in garage.snapshot(account_id)['vehicles'] if row['id'] == inventory_id), None)
+    if vehicle is None:
+        raise ValueError('Vehicle is not in the garage')
+    if 'camouflage_slots' in vehicle or 'camouflage' in vehicle:
+        return None
+    choices = compatible_paints(Path(game), vehicle['type_cd'])
+    if paint is None:
+        if not choices:
+            return None
+        ordered = sorted(choices)
+        paint = ordered[(vehicle['type_cd'] >> 8) % len(ordered)]
+    if paint not in choices:
+        raise ValueError('Unknown or incompatible all-season paint')
+    garage.set_camouflage(account_id, inventory_id, choices[paint])
+    return choices[paint]
 
 
 def battle_paint(vehicle, map_id):

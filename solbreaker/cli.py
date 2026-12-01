@@ -69,6 +69,8 @@ def main(argv=None):
     routes.add_argument('--output', required=True, type=Path, help='destination for the learned route model')
     evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches with side-swapped bot policies')
     evaluate.add_argument('--game', required=True, type=Path, help='installed game resources or Mac app')
+    serve.add_argument('--practice-fittings', action='store_true',
+                       help='equip NPCs in regular local 7v7 practice rooms with compatible game items')
     for command in (serve, multiplayer, evaluate):
         command.add_argument('--movement-policy', type=Path, help='local learned movement model for training bots')
         command.add_argument('--movement-gate', type=Path, help='simulator-fitted gate for the matching movement model')
@@ -322,7 +324,7 @@ def main(argv=None):
                 with (
                     serve_policies(args.movement_policy, args.target_policy, args.movement_gate,
                                    args.opening_policy, args.position_policy, args.capture_route_policy,
-                                   match_strategy=args.bot_match_strategy),
+                                   match_strategy=args.bot_match_strategy, practice_fittings=args.practice_fittings),
                     serve_combat_roster(args.combat_roster_policy, args.combat_roster_side),
                 ):
                     asyncio.run(serve_cli(args.state.resolve(), stop_on_stdin=args.stop_on_stdin,

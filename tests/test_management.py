@@ -290,7 +290,7 @@ class ManagementTests(unittest.TestCase):
 
     def test_server_uses_mac_resource_root_and_checks_both_build_fingerprints(self):
         from solbreaker import dvpl
-        from solbreaker.build_info import MACOS_VERSION
+        from solbreaker.build_info import MACOS_11_21_VERSION, MACOS_PINS, MACOS_VERSION
         from solbreaker.resource_source import inspect_server_game
         import hashlib
         with TemporaryDirectory() as folder:
@@ -307,12 +307,15 @@ class ManagementTests(unittest.TestCase):
             version_file = resources/'Data/version.txt.dvpl'
             version_file.write_bytes(dvpl.encode(MACOS_VERSION.encode()))
             digest = hashlib.sha256(exe.read_bytes()).hexdigest()
-            with (patch('solbreaker.resource_source.MACOS_BUILD_SHA256', digest),
+            with (patch.dict(MACOS_PINS, {MACOS_VERSION: digest, MACOS_11_21_VERSION: digest}),
                   patch('solbreaker.resource_source.validate_vehicle_catalog') as validate):
                 self.assertEqual(inspect_server_game(app), inspect_server_game(resources))
                 validate.assert_called_with(resources)
                 version_file.write_bytes(dvpl.encode(b'other version'))
                 with self.assertRaises(ValueError):
+                    inspect_server_game(app)
+                version_file.write_bytes(dvpl.encode(MACOS_11_21_VERSION.encode()))
+                with self.assertRaisesRegex(ValueError, 'pinned Mac builds'):
                     inspect_server_game(app)
                 version_file.write_bytes(dvpl.encode(MACOS_VERSION.encode()))
                 exe.write_bytes(b'other executable')
