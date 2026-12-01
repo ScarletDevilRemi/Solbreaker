@@ -367,6 +367,7 @@ solbreaker/bot_macro.py
 solbreaker/bot_match_strategy.py
 solbreaker/bot_objective_access.py
 solbreaker/bot_objective_route.py
+solbreaker/bot_room_combat_policy.py
 solbreaker/bot_room_equipment.py
 solbreaker/bot_movement.py
 solbreaker/bot_navigation.py
@@ -655,6 +656,7 @@ tests/test_bot_macro.py
 tests/test_bot_match_strategy.py
 tests/test_bot_objective_access.py
 tests/test_bot_objective_route.py
+tests/test_bot_room_combat_policy.py
 tests/test_bot_room_equipment.py
 tests/test_bot_opening.py
 tests/test_bot_reference.py

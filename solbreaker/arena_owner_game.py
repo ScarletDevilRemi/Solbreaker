@@ -439,6 +439,8 @@ class GameArenaFactory:
             roster_ms = (time.monotonic()-roster_started)*1000
             while arena.building:
                 arena.advance_build()
+            from .bot_room_combat_policy import attach_configured
+            combat = attach_configured(arena)
         except BaseException:
             if arena is not None:
                 arena.close()
@@ -452,5 +454,5 @@ class GameArenaFactory:
             navigation_cpu_ms=getattr(arena, '_navigation_cpu_ms', 0.),
             arena_ms=(time.monotonic()-started)*1000, **scene.cache_metrics,
             **getattr(navigation, 'build_timings', {}),
-            **arena.world.build_timings)
+            **arena.world.build_timings, **(combat.startup_metrics if combat is not None else {}))
         return handler

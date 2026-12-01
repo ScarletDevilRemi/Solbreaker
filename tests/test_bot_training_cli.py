@@ -14,6 +14,37 @@ from solbreaker import bot_training_cli as cli
 
 
 class BotCommandTests(unittest.TestCase):
+    def test_serve_pins_frozen_combat_weights_until_server_exit(self):
+        from solbreaker.cli import main
+        try:
+            from solbreaker.neural_blitz_combat_ppo import CombatPolicy
+        except ImportError:
+            self.skipTest('optional neural runtime unavailable')
+
+        model_key = 'SOLBREAKER_COMBAT_ROSTER_POLICY'
+        side_key = 'SOLBREAKER_COMBAT_ROSTER_SIDE'
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {side_key: '2'}, clear=True):
+            model = Path(tmp) / 'frozen.policy.npz'
+            weights = CombatPolicy(12).to_bytes()
+            model.write_bytes(weights)
+            snapshots = []
+
+            async def observe(*args, **kwargs):
+                snapshot = Path(os.environ[model_key])
+                snapshots.append(snapshot)
+                model.write_bytes(b'replaced while serving')
+                self.assertEqual(snapshot.read_bytes(), weights)
+                self.assertEqual(os.environ[side_key], 'both')
+
+            with patch('solbreaker.server.serve_cli', observe), patch('logging.basicConfig'), redirect_stderr(StringIO()):
+                main(['serve', '--combat-roster-policy', str(model), '--combat-roster-side', 'both'])
+            self.assertEqual(len(snapshots), 1)
+            self.assertFalse(snapshots[0].exists())
+            self.assertNotIn(model_key, os.environ)
+            self.assertEqual(os.environ[side_key], '2')
+            with self.assertRaisesRegex(ValueError, 'requires a combat roster policy'), cli.serve_combat_roster():
+                self.fail('side-only configuration reached the server')
+
     def test_opposing_position_models_pin_the_bytes_used_by_each_side(self):
         from solbreaker.bot_position_policy import PositionPolicy, WIDTH
         from solbreaker.cli import main

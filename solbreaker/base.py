@@ -2147,6 +2147,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     def finish_load(self,job):
         self.validate_load(job)
+        from .bot_room_combat_policy import attach_configured
+        try:
+            combat = attach_configured(job.arena)
+        except (OSError, ValueError, RuntimeError, ImportError) as error:
+            self.fail_load(job, f'Combat roster policy could not be attached: {error}')
+            return
         for addr,client in job.context:
             client.queue_pending = False
             client.phase = 'battle_pending'
@@ -2166,7 +2172,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                               navigation_ms=getattr(job.arena, 'navigation_build_ms', 0.),
                               navigation_cpu_ms=getattr(job.arena, '_navigation_cpu_ms', 0.),
                               **getattr(navigation, 'build_timings', {}),
-                              **detail, **getattr(world, 'build_timings', {}))
+                              **detail, **getattr(world, 'build_timings', {}),
+                              **(combat.startup_metrics if combat is not None else {}))
 
     def fail_load(self,job,reason):
         arena = job.arena

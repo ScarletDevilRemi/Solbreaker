@@ -32,6 +32,10 @@ def main(argv=None):
     serve.add_argument('--resource-client', type=Path, help='prepared full client to use for server resources')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
+    serve.add_argument('--combat-roster-policy', type=Path,
+                       help='frozen Blitz combat .policy.npz for bots in 7v7 Encounter training rooms')
+    serve.add_argument('--combat-roster-side', choices=('both', '1', '2'),
+                       help='which teams use the combat policy (default: both)')
     multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
     multiplayer.add_argument('--state', type=Path, default=Path('data'), help='prepared server state (default: data)')
     multiplayer.add_argument('--output', type=Path, help='also save the JSON report to this file')
@@ -310,14 +314,17 @@ def main(argv=None):
             logging.basicConfig(level=logging.INFO, format='%(message)s', handlers=handlers, force=True)
             from . import diagnostics
             from .server import serve_cli
-            from .bot_training_cli import serve_policies
+            from .bot_training_cli import serve_combat_roster, serve_policies
             try:
                 path = diagnostics.directory(args.state.resolve(), args.diagnostic_log)
                 if path is not None:
                     diagnostics.install(path)
-                with serve_policies(args.movement_policy, args.target_policy, args.movement_gate,
-                                    args.opening_policy, args.position_policy, args.capture_route_policy,
-                                    match_strategy=args.bot_match_strategy):
+                with (
+                    serve_policies(args.movement_policy, args.target_policy, args.movement_gate,
+                                   args.opening_policy, args.position_policy, args.capture_route_policy,
+                                   match_strategy=args.bot_match_strategy),
+                    serve_combat_roster(args.combat_roster_policy, args.combat_roster_side),
+                ):
                     asyncio.run(serve_cli(args.state.resolve(), stop_on_stdin=args.stop_on_stdin,
                                           sandbox=args.sandbox, resource_client=args.resource_client))
             finally:
