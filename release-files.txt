@@ -17,6 +17,7 @@ docs/CLIENT_PATCHES.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
 docs/NATIVE_PHYSICS.md
+docs/NEURAL_BLITZ_COMBAT.md
 docs/NEURAL_CONTINUATION.md
 docs/NEURAL_END_TO_END.md
 docs/NEURAL_PILOT.md
@@ -521,6 +522,11 @@ solbreaker/network.py
 solbreaker/neural_aim_lesson.py
 solbreaker/neural_arena.py
 solbreaker/neural_benchmark.py
+solbreaker/neural_blitz_combat_eval.py
+solbreaker/neural_blitz_combat_night.py
+solbreaker/neural_blitz_combat_ppo.py
+solbreaker/neural_blitz_combat_room.py
+solbreaker/neural_blitz_combat_train.py
 solbreaker/neural_cli.py
 solbreaker/neural_compare.py
 solbreaker/neural_contact.py
@@ -699,6 +705,11 @@ tests/test_navigation_cache.py
 tests/test_navigation_failures.py
 tests/test_neural_aim_lesson.py
 tests/test_neural_arena.py
+tests/test_neural_blitz_combat_eval.py
+tests/test_neural_blitz_combat_night.py
+tests/test_neural_blitz_combat_ppo.py
+tests/test_neural_blitz_combat_room.py
+tests/test_neural_blitz_combat_train.py
 tests/test_neural_contact.py
 tests/test_neural_contact_curriculum.py
 tests/test_neural_curriculum_training.py

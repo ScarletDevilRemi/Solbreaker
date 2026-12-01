@@ -162,6 +162,8 @@ The tank-aware actor can learn from Hall of Fame recorder movement and synthetic
 
 Run multi-agent PPO locally on full native seven-a-side games. The trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
 
+The combat trainer gives each bot a choice once per second to engage a visible opponent or hold fire. It supports both stock imitation and learning from random weights, with a damage reward that fades as training progresses. [Combat training and overnight evaluation](docs/NEURAL_BLITZ_COMBAT.md)
+
 For the experimental player-view actor, replay shading annotations, and a training curriculum that hands control to both teams at first contact, see [Learning from the Blitz player view](docs/NEURAL_PLAYER_VIEW.md).
 
 ### Train bots from native Mac replays

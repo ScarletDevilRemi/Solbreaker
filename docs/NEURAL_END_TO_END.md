@@ -229,3 +229,5 @@ A separate 37,921-parameter convolutional model learns which of the 35 cells to 
 ```sh
 .venv/bin/python -m solbreaker.neural_tank_tile_imitation train --output runtime/tank-aware/tiles-repeat
 ```
+
+The [native combat trainer](NEURAL_BLITZ_COMBAT.md) provides a separate supervised and on-policy path for choosing a visible game opponent or waiting in actual headless Tier X matches. It uses stock game aiming and a shared roster-choice network. Its checkpoints have a different input and action schema from the 264,334-parameter tank actor above.
