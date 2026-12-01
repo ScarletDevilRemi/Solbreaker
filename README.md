@@ -155,6 +155,14 @@ On macOS the launcher runs the battle simulation in a dedicated process and
 keeps the game's network connection on its own event loop. It also enables
 the project's native movement and terrain-query optimizations.
 
+For a normal macOS window, quit the private game, then pass `--windowed` to
+`launch-client`. This sets the private game's saved display preference. You can
+switch back with the game's Window menu.
+
+```sh
+.venv/bin/python -m solbreaker launch-client --lab /path/to/prepared-client --windowed
+```
+
 To prepare a player's garage, stop its local server and run the following command
 with that practice account's numeric ID. It uses the garage's usual credit
 prices. A full pass over a fresh Tier X collection costs roughly 274 million

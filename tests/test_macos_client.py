@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -124,6 +125,67 @@ class NativeGameTests(unittest.TestCase):
         macos_client._run.side_effect = denied
         self.assertEqual(macos_client.launch(self.lab), 0)
         self.assertEqual(self.calls[-1][-3:], ['--args', '-AppleLanguages', '(en)'])
+
+    def test_windowed_launch_preserves_other_graphics_settings_and_retries(self):
+        from solbreaker.macos_window import configure_windowed
+        from solbreaker.dava_scene import Archive
+
+        self.prepare()
+        project = self.root / 'DAVAProject'
+        cache = project / 'cache'
+        cache.mkdir(parents=True)
+        startup = project / 'startupOptions.archive'
+        native = cache / 'game_options_local_options.dat'
+        backup = native.with_suffix('.dat.bk')
+        header = b'KA\x01\x00' + struct.pack('<I', 2)
+        def string(value):
+            return b'\x04' + struct.pack('<I', len(value)) + value
+        startup.write_bytes(header + string(b'vsync') + b'\x01\x01' + string(b'fullscreen') + b'\x01\x01')
+        local = header + string(b'Fullscreen') + string(b'true') + string(b'FPSLimit') + string(b'60')
+        native.write_bytes(local)
+        backup.write_bytes(local.replace(b'true', b'junk'))
+        original = startup.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'fullscreen setting'):
+            configure_windowed(project)
+        self.assertEqual(startup.read_bytes(), original)
+        self.assertEqual(native.read_bytes(), local)
+        backup.write_bytes(local)
+        with patch.object(macos_client, '_project_directory', return_value=project):
+            self.assertEqual(macos_client.launch(self.lab, windowed=True), 0)
+        self.assertEqual(self.calls[-1], ['/usr/bin/open', '-W', '-a', str(self.lab / macos_client.APP)])
+        self.assertEqual(startup.read_bytes(), original[:-1] + b'\x00')
+        self.assertEqual(Archive(native.read_bytes()).load(), dict(FPSLimit='60', Fullscreen='false'))
+        self.assertEqual(backup.read_bytes(), native.read_bytes())
+        with patch('solbreaker.macos_window.atomic_write') as write:
+            configure_windowed(project)
+            write.assert_not_called()
+
+    def test_windowed_launch_refuses_running_client_and_non_mac(self):
+        from solbreaker.management_tasks import launch_client
+        self.prepare()
+        original = macos_client._run.side_effect
+        macos_client._run.side_effect = lambda args: 'running' if args[0]=='/usr/bin/lsappinfo' else original(args)
+        with patch('solbreaker.macos_window.configure_windowed') as configure:
+            with self.assertRaisesRegex(ValueError, 'Quit this private game'):
+                macos_client.launch(self.lab, windowed=True)
+            configure.assert_not_called()
+        self.assertTrue(all(args[0] != '/usr/bin/open' for args in self.calls))
+        with patch('solbreaker.management_tasks.native_macos_client', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'requires a prepared native macOS game'):
+                launch_client(self.lab, windowed=True)
+
+    def test_windowed_option_seeds_missing_keys_in_an_initialized_profile(self):
+        from solbreaker.dava_scene import Archive
+        from solbreaker.macos_window import configure_windowed
+        project = self.root / 'DAVAProject'
+        with self.assertRaisesRegex(ValueError, 'initialize'):
+            configure_windowed(project)
+        (project / 'cache').mkdir(parents=True)
+        configure_windowed(project)
+        self.assertEqual(Archive((project / 'startupOptions.archive').read_bytes()).load(), {'fullscreen': 0})
+        local = project / 'cache/game_options_local_options.dat'
+        self.assertEqual(Archive(local.read_bytes()).load(), {'Fullscreen': 'false'})
+        self.assertFalse(local.with_suffix('.dat.bk').exists())
 
     def test_rejects_donor_destination_and_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, 'outside the original'):

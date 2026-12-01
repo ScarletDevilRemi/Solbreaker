@@ -460,6 +460,7 @@ solbreaker/macos_game_keyboard.py
 solbreaker/macos_game_login.py
 solbreaker/macos_game_map.py
 solbreaker/macos_metrics.py
+solbreaker/macos_window.py
 solbreaker/mad_games.py
 solbreaker/management.py
 solbreaker/management_tasks.py

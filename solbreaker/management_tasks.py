@@ -88,12 +88,16 @@ def refresh_client_resources(lab, manifest, lighting):
         install_motion_blur(lab, manifest)
 
 
-def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None, refresh_lan=False):
+def launch_client(lab, *, auto_login=None, profile=None, url=None, lighting=None, replay=None,
+                  refresh_lan=False, windowed=False):
     if native_macos_client():
         from .macos_client import launch
         if auto_login is not None or lighting is not None:
             raise ValueError('These Proton/Windows game settings do not apply to the native Mac game')
-        return launch(lab, profile=profile, url=url, replay=replay, refresh_lan=refresh_lan)
+        return launch(lab, profile=profile, url=url, replay=replay, refresh_lan=refresh_lan,
+                      windowed=windowed)
+    if windowed:
+        raise ValueError('--windowed requires a prepared native macOS game')
     if replay is not None:
         replay = Path(replay).expanduser().resolve()
         if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':

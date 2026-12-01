@@ -312,7 +312,7 @@ def connect(lab, *, profile=None, url=None):
     return dict(server_id=selected['server_id'], restart_required=changed)
 
 
-def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
+def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False, windowed=False):
     lab = Path(lab).expanduser().resolve(strict=True)
     if not is_prepared(lab):
         raise ValueError('Select a prepared native macOS game client folder')
@@ -331,6 +331,11 @@ def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
             if not replay.is_file() or replay.suffix.lower() != '.wotbreplay':
                 raise ValueError('Select a .wotbreplay file')
             args.append(str(replay))
+        if windowed:
+            from .macos_window import configure_windowed
+            if _run(['/usr/bin/lsappinfo', 'find', 'bundleid=' + identity]).strip():
+                raise ValueError('Quit this private game before launching it in a window')
+            configure_windowed(_project_directory(identity))
         if not _seed_app_language(identity):
             # Finder uses the app preference. If macOS restricts preference
             # access, this launcher can still supply a process-only default.
@@ -342,6 +347,9 @@ def launch(lab, *, profile=None, url=None, replay=None, refresh_lan=False):
 def replay_directory(lab):
     """Locate recordings in the active game copy's App Sandbox container."""
     _, _, info = _read_state(Path(lab).expanduser().resolve(strict=True))
-    identity = info['CFBundleIdentifier']
+    return _project_directory(info['CFBundleIdentifier']) / 'replays'
+
+
+def _project_directory(identity):
     container = Path.home() / 'Library/Containers' / identity / 'Data'
-    return container / 'Library/Application Support' / identity / 'DAVAProject/replays'
+    return container / 'Library/Application Support' / identity / 'DAVAProject'
