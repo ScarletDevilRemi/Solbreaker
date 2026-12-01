@@ -143,3 +143,30 @@ On the two development games the forecast with cards beat constant velocity on e
 The original visual lesson solved 12 of 16 prespecified button decisions. All four same-tile three-pixel offsets led to a false press. A separately trained actor on 48 new boards achieved 81.29% balanced button accuracy against 67.74% for the ready-lamp baseline. It selected the correct tile in 162/180 examples, compared with 144/180 for leaving the cursor in place and 10/180 for selecting the panel midpoint. Its overall promotion gate required both experiments to pass. A follow-up held the actor and decision threshold fixed and changed the training loss to explicitly distinguish paired examples from the same board. It scored 16/16 on its known-case diagnostic. A separately fitted checkpoint achieved 101/108 decisions on 18 fresh boards, with 93.75% balanced accuracy versus 87.5% for readiness alone. Five of 18 three-pixel offsets still triggered a press. This follow-up covered horizontal offsets on generated close-range panels and trained the button decision only.
 
 Native verification used the stock Mac client to render three official game replays. The player-view loader decoded 82 genuine frames, including six zoomed frames, from three distinct recorder partitions. Four continuous clips averaged 3.97 frames per second. These are playback observations with zero verified human control labels. The visual checkpoints have played zero controllable native matches. Local interactive graphical 11.22 battles still require compatible live battle entity definitions. The earlier native movement benchmark and the stock-anchored 400-Elo target remain separate. [Native build evidence](SOURCES.md)
+
+## Run native training-room games with frozen actor weights
+
+The headless evaluator installs the tank actor as the exclusive driver for seven local seats. The other seven run the ordinary stock controller. Both teams receive identical Tier X vehicles and equipment at each opening. Each checkpoint receives the same two lineups and both spawn sides on each map. The evaluator also runs one stock mirror per map and lineup. Each game writes a native scorecard, per-tank distance, shot and damage counts, and a receipt of the actor's inputs.
+
+This measures the policy with **game telemetry and no rendered viewport**. The actor receives its own garage card, causal movement history, allied minimap information and personally observed rival identities. Numeric marker fields without a verified mapping and all three image embeddings are unavailable. Tactical target and map-goal choices condition the fast heads at 1 Hz. The actor supplies game controls at 10 Hz through the normal local player command handler. Drive, turn, ammunition, consumables and fire inputs reach the game. The two camera outputs request manual turret traverse and gun elevation as fractions of each tank's in-game joint speed. The adapter has no camera pixels, zoom, target lock or stock aim assistance. A fire request produces a shot only when the ordinary game rules allow one.
+
+The supervised movement checkpoint optimized an auxiliary four-second displacement readout. This evaluation loads the actor's shared recurrent weights and runs its game-control heads directly. Those output weights retained their initialization during the movement fit. The separate synthetic button checkpoint was trained independently. The headless run does not combine its weights with the movement checkpoint.
+
+From the repository root, the following commands reproduce the November 30 pilot and test one seat's control of the simulated hull. Choose a new output path when evaluating a different opening protocol or code revision.
+
+```sh
+py="$PWD/.venv/bin/python"
+game="/Applications/World of Tanks Blitz.app"
+runs="runtime/tank-aware/overnight"
+"$py" -m solbreaker.neural_tank_rooms --game "$game" \
+  --model current "$runs/fit-006/best-full-46.npz" \
+  --model previous "$runs/fit-005/best-full-22.npz" \
+  --model initial "$runs/fit-006/initial.npz" \
+  --maps fort rudniki --seed 2026113001 --workers 3 \
+  --output runtime/tank-aware/room-pilot/series
+"$py" -m solbreaker.neural_tank_room_probe --game "$game" \
+  --model "$runs/fit-006/best-full-46.npz" \
+  --output runtime/tank-aware/room-pilot/control-proof-repeat.json
+```
+
+The control check runs a four-second opening three times. It records the selected seat's actions, replays them unchanged, then changes only its drive input after the first second. The other thirteen stock seats use the same opening and RNG throughout. The receipt includes each comparison and the measured difference in native hull positions.

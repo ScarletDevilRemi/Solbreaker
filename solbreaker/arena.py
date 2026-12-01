@@ -6791,6 +6791,9 @@ class Arena:
                                                       or self.aim_hit(bot)[0] == target.entity_id):
                             self._activate_boss_role_ability(bot, state, now)
                 self._training_bot_fire(bot,target,now,self.training_bots[eid])
+            if direct_teams := getattr(self.bot_director, 'direct_control_teams', None):
+                for controller in direct_teams.values():
+                    controller.finish_tick(now)
             for bot, gunner, target in self._practice_gunner_pairs():
                 self._training_bot_fire(bot, target, now, gunner)
         elif self.world is not None:
