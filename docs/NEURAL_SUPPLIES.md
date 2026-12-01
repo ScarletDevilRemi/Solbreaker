@@ -2,6 +2,45 @@
 
 The first Mac pilot fitted the movement policy with all 14 Tier X vehicles equipped. The neural and same-menu scripted controllers carried multiple shells and manual items, but never called the routines that selected a shell or activated an item. The Win-seeking reference did. Those original weights, optimizer states and scores remain archived. New runs call the existing supply routines for both neural teams and for the same-menu script.
 
+## Equipment in headless search training
+
+Each native opening mirrors seven Tier X builds. The trainer samples from 13 vehicles, with a common nine-device layout, three compatible provisions, Adrenaline, a repair kit, a restoration kit and a full standard/premium/HE rack. The entry check inspects the actual arena vehicles before their first simulation tick. The mixed human practice room uses a separate catalog of individual vehicle fittings drawn from replays.
+
+On the installed Mac 11.22 assets, the training builds added 4.97–11.00% to starting HP across the 13 vehicles and shortened the game's reload timer by 12.87–13.99% relative to the same research modules with empty loadouts. In one independent native Fort Despair check, the frozen movement actor's team used 18 Adrenalines and seven repair kits. Its opponent, stock movement with the same supplies controller, used 12 Adrenalines, six repairs and six restorations. The sides made 79 and 27 shell selections. These are selection counts, including changes between shots.
+
+The movement network chooses destinations. The existing supplies controller handles active inventory for neural teams, including frozen neural opponents. The historical stock Elo opponent carries the matched gear and retains its original action controller. Comparisons that enable active supplies for stock must identify that opponent separately.
+
+### Run a prepared search campaign with Codex closed
+
+Set `engine` to the absolute directory of the frozen source snapshot and `campaign` to its prepared campaign directory. Run this from the project checkout with its virtual environment installed. The helper preserves that interpreter's virtual environment, including when the interpreter is a symlink.
+
+```sh
+py="$PWD/.venv/bin/python"
+"$py" tools/launch_search_campaign.py prepare --engine-root "$engine" --python "$py" --campaign "$campaign"
+/usr/bin/plutil -lint "$campaign/search-campaign.plist"
+/bin/launchctl bootstrap "gui/$(id -u)" "$campaign/search-campaign.plist"
+```
+
+The user LaunchAgent starts on bootstrap. It runs `caffeinate -i` for the duration of the trainer, at nice level 5 with low-priority disk I/O. On a failed campaign process it retries after 30 seconds, then 120 seconds, before recording a terminal failure. Closing Codex or Terminal leaves the job running in the logged-in macOS session. The Mac must remain powered and awake.
+
+```sh
+label=$(/usr/bin/plutil -extract Label raw "$campaign/search-campaign.plist")
+/bin/launchctl print "gui/$(id -u)/$label"
+(cd "$engine" && "$py" -m solbreaker.neural_search_campaign status --campaign "$campaign")
+cat "$campaign/launcher-status.json"
+tail -n 20 "$campaign/launcher.stdout.log" "$campaign/launcher.stderr.log"
+(cd "$engine" && "$py" -m solbreaker.neural_search_campaign stop --campaign "$campaign")
+```
+
+The stop command finishes the current native batch or evaluation boundary. To resume an intentionally paused service once the campaign status reads `paused`, clear its stop request and kick-start the loaded job. The original wall-clock deadline still applies.
+
+```sh
+rm -f "$campaign/stop-request"
+/bin/launchctl kickstart "gui/$(id -u)/$label"
+```
+
+After a completed campaign, unload its service with `/bin/launchctl bootout "gui/$(id -u)/$label"`. Its checkpoints, scorecards and logs stay in the campaign directory.
+
 ## Matched native evaluation
 
 The starting and final actors each won five of their 24 games. The starting actor drew ten and lost nine. The final actor drew eight and lost eleven. Under the predeclared win-first selection with draws as the tiebreaker, the starting actor stays the preferred neural checkpoint on these openings.

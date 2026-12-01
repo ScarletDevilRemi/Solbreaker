@@ -22,6 +22,7 @@ docs/NEURAL_CONTINUATION.md
 docs/NEURAL_END_TO_END.md
 docs/NEURAL_PILOT.md
 docs/NEURAL_PLAYER_VIEW.md
+docs/NEURAL_SEARCH_CAMPAIGN.md
 docs/NEURAL_SELF_PLAY.md
 docs/NEURAL_SUPPLIES.md
 docs/SERVER.ru.md
@@ -560,6 +561,9 @@ solbreaker/neural_player_view.py
 solbreaker/neural_population.py
 solbreaker/neural_population_games.py
 solbreaker/neural_ppo.py
+solbreaker/neural_search_campaign.py
+solbreaker/neural_search_metrics.py
+solbreaker/neural_search_rewards.py
 solbreaker/neural_subspace.py
 solbreaker/neural_tank_board_readout.py
 solbreaker/neural_tank_board_teacher.py
@@ -756,6 +760,9 @@ tests/test_neural_player_view.py
 tests/test_neural_population.py
 tests/test_neural_population_games.py
 tests/test_neural_ppo.py
+tests/test_neural_search_campaign.py
+tests/test_neural_search_metrics.py
+tests/test_neural_search_rewards.py
 tests/test_neural_subspace.py
 tests/test_neural_tank_board_teacher.py
 tests/test_neural_tank_button_imitation.py
@@ -785,6 +792,7 @@ tests/test_proving_ground_rules.py
 tests/test_registration.py
 tests/test_runtime_flags.py
 tests/test_sandbox.py
+tests/test_search_campaign_launcher.py
 tests/test_server_benchmark.py
 tests/test_server_identity.py
 tests/test_setup.py
@@ -814,6 +822,7 @@ tools/build_tier_x_fittings.py
 tools/create-shortcut.vbs
 tools/install_dependencies.py
 tools/launch_gui.pyw
+tools/launch_search_campaign.py
 tools/launcher-python.sh
 tools/macos_launcher.m
 tools/package_source.py

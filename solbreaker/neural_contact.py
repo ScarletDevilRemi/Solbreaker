@@ -18,6 +18,9 @@ RULE = ('At eligible team decision {ordinal} with a personally visible opponent,
         'and absolute speed exceeding 1 m/s, choose the lowest such living slot. Replace only its '
         'chosen action by hold in the counterfactual arm, then return to the unchanged frozen '
         'policy at the next decision. No PPO update or subsequent intervention.')
+SEARCH_RULE = ('Before any of the 14 seats has observed a rival, take the first eligible team decision '
+               'at ordinal {ordinal} with a moving, living seat sampling a non-hold action. Change only '
+               'the lowest eligible seat to hold for one policy period. Compare movement only before either team sees a rival.')
 
 
 @dataclass
@@ -28,15 +31,17 @@ class Observation:
     selection: dict = field(default_factory=dict)
     positions: dict = field(default_factory=dict)
     buttons: dict = field(default_factory=dict)
+    first_sighting_tick: int | None = None
 
 
 class ContactPolicy:
     """Return the model's original sample in both arms until the specified single decision."""
-    def __init__(self, model, observed, force_hold, decision_ordinal=1):
+    def __init__(self, model, observed, force_hold, decision_ordinal=1, pre_contact=False):
         self.model = model
         self.observed = observed
         self.force_hold = force_hold
         self.remaining = decision_ordinal
+        self.pre_contact = pre_contact
 
     def act(self, obs, mask, memory, rng, deterministic=False, *, alive=None):
         actions, logp, values, hidden = self.model.act(obs, mask, memory, rng, deterministic, alive=alive)
@@ -44,7 +49,10 @@ class ContactPolicy:
         if not trace.selection:
             for array in (obs, mask, memory, actions, logp, values, hidden):
                 trace.actor_prefix.update(array.tobytes())
-            eligible = np.flatnonzero(alive & (obs[:, 15] > 0) & (actions != 0) & (np.abs(obs[:, 2]) > .05))
+            visibility = obs[:, 15] > 0
+            if self.pre_contact:
+                visibility = np.full_like(visibility, trace.first_sighting_tick is None and not visibility.any())
+            eligible = np.flatnonzero(alive & visibility & (actions != 0) & (np.abs(obs[:, 2]) > .05))
             if len(eligible):
                 self.remaining -= 1
             if len(eligible) and self.remaining == 0:
@@ -60,13 +68,13 @@ class ContactPolicy:
         return actions, logp, values, hidden
 
 
-def _arm(game, model, force_hold, combat_controller, decision_ordinal):
+def _arm(game, model, force_hold, combat_controller, decision_ordinal, pre_contact=False):
     from .arena import Arena
     from .bot_ai import BotDirector
     from .neural_arena import collect_game
 
     observed = Observation()
-    player = ContactPolicy(model, observed, force_hold, decision_ordinal)
+    player = ContactPolicy(model, observed, force_hold, decision_ordinal, pre_contact)
     original_step, original_decision = Arena.step, BotDirector._decide
     ticks = round(CADENCE / Arena.STEP)
 
@@ -80,6 +88,9 @@ def _arm(game, model, force_hold, combat_controller, decision_ordinal):
         original_step(arena, now, **kwargs)
         if not arena.started:
             return
+        if (pre_contact and observed.first_sighting_tick is None and
+                any(ai.visible and arena.vehicles[eid].alive for eid, ai in arena.training_bots.items())):
+            observed.first_sighting_tick = arena.step_count
         if not observed.selection:
             for entity, (team, slot) in sorted(arena.spawn_slots.items(), key=lambda item: item[1]):
                 tank = arena.vehicles[entity]
@@ -98,13 +109,13 @@ def _arm(game, model, force_hold, combat_controller, decision_ordinal):
                                            sample_seed=SAMPLE_SEED, decision_seconds=CADENCE,
                                            combat_controller=combat_controller)
     if not observed.selection:
-        raise ValueError('This checkpoint produced no qualifying visible-contact driving decision')
+        raise ValueError('This checkpoint produced no qualifying driving decision in the selected phase')
     if len(observed.positions) != ticks:
         raise ValueError('The room ended before one complete post-intervention interval')
     return receipt, trajectory, observed
 
 
-def _compare(first, second):
+def _compare(first, second, pre_contact=False):
     original, a, learned = first
     control, b, hold = second
     selected = learned.selection
@@ -127,20 +138,29 @@ def _compare(first, second):
     if (different != [slot] or a['actions'][frame, slot] != selected['action']
             or selected['action'] == 0 or b['actions'][frame, slot] != 0):
         raise ValueError('The intervention must replace one original moving action with hold')
+    before = min((tick for tick in (learned.first_sighting_tick, hold.first_sighting_tick) if tick is not None),
+                 default=math.inf) if pre_contact else math.inf
     diffs = [tick for tick, (flags, seen) in learned.buttons.items()
-             if seen and hold.buttons[tick][1] and flags != hold.buttons[tick][0]]
-    peak, peak_tick = max((math.dist(pos, hold.positions[tick]), tick) for tick, pos in learned.positions.items())
+             if tick < before and seen == (not pre_contact) and hold.buttons[tick][1] == (not pre_contact)
+             and flags != hold.buttons[tick][0]]
+    comparable = [tick for tick in learned.positions if tick < before]
+    if not comparable:
+        raise ValueError('The intervention did not precede first sight')
+    peak, peak_tick = max((math.dist(learned.positions[tick], hold.positions[tick]), tick) for tick in comparable)
     if not diffs or peak <= .1:
-        raise ValueError(f'This interval had {len(diffs)} differing inputs during contact and '
+        raise ValueError(f'This interval had {len(diffs)} differing inputs during the selected phase and '
                          f'{peak:.3f} m peak separation. Verification requires both a differing input and over 0.1 m.')
     tick = diffs[0]
-    last = max(learned.positions)
+    last = max(comparable)
     def result(room):
         return dict(score=room['candidate_score'], ticks=room['native']['ticks'])
     return dict(matched_entry=original['entry_sha256'], starting_seats=len(original['entry']),
                 first_intervention=selected, time_seconds=float(frame * CADENCE),
                 initial_observations_logp_values_actions_match_through_sample=True,
-                learned=selected['action'], counterfactual=0, actual_visible_differing_inputs=len(diffs),
+                learned=selected['action'], counterfactual=0,
+                **({'pre_contact_differing_inputs':len(diffs), 'ticks_before_either_team_saw_rival':len(comparable),
+                    'first_team_sighting_tick':{'learned':learned.first_sighting_tick, 'hold':hold.first_sighting_tick}}
+                   if pre_contact else {'actual_visible_differing_inputs':len(diffs)}),
                 first_actual_button_difference=dict(tick=tick, learned=learned.buttons[tick][0], hold=hold.buttons[tick][0]),
                 native_ticks_observed_before_next_policy_step=len(learned.positions), peak_tick=peak_tick,
                 peak_separation_metres=peak, final_separation_metres=math.dist(learned.positions[last], hold.positions[last]),
@@ -159,6 +179,7 @@ def main(argv=None):
                         help='Underlying neural-team combat controller for both arms (default: supplies)')
     parser.add_argument('--decision-ordinal', type=int, default=1,
                         help='One-based qualifying team decision at which to compare the move with hold')
+    parser.add_argument('--pre-contact', action='store_true', help='Compare motion before either team sees a rival')
     args = parser.parse_args(argv)
     if args.decision_ordinal < 1:
         parser.error('--decision-ordinal must be positive')
@@ -183,19 +204,21 @@ def main(argv=None):
                     'bot_policy_evaluation.py', 'arena.py', 'bot_navigation.py')}
         protocol = dict(weights=sha256(raw).hexdigest(), map=MAP, seed=SEED, sample_seed=SAMPLE_SEED,
                         lineup=LINEUP, side=SIDE, decision_cadence=CADENCE,
-                        intervention=RULE.format(ordinal=args.decision_ordinal), decision_ordinal=args.decision_ordinal, rival='stock',
+                        intervention=(SEARCH_RULE if args.pre_contact else RULE).format(ordinal=args.decision_ordinal),
+                        decision_ordinal=args.decision_ordinal, rival='stock',
                         combat_controller=args.combat_controller, physics='ordinary equipped mirrored Tier X seven-a-side native Encounter',
                         native_adapter=sources['neural_arena.py'], NN=sources['neural_ppo.py'])
-        first = _arm(game, NeuralPolicy.from_bytes(raw), False, args.combat_controller, args.decision_ordinal)
-        second = _arm(game, NeuralPolicy.from_bytes(raw), True, args.combat_controller, args.decision_ordinal)
-        receipt = _compare(first, second)
+        first = _arm(game, NeuralPolicy.from_bytes(raw), False, args.combat_controller, args.decision_ordinal, args.pre_contact)
+        second = _arm(game, NeuralPolicy.from_bytes(raw), True, args.combat_controller, args.decision_ordinal, args.pre_contact)
+        receipt = _compare(first, second, args.pre_contact)
         receipt.update(protocol=protocol, source_sha256=sources, wall_seconds=time.perf_counter()-start,
                        receipt_type='Paired inference diagnostic only; the forced action is not sampled from the model and is never used for training.')
         args.output.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(args.output, (json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + '\n').encode())
     except (OSError, ValueError, ImportError) as error:
         parser.exit(1, f'{error}\n')
-    print(f"Verified {receipt['actual_visible_differing_inputs']} differing inputs during contact and "
+    differences = receipt['pre_contact_differing_inputs' if args.pre_contact else 'actual_visible_differing_inputs']
+    print(f"Verified {differences} differing inputs during the selected phase and "
           f"{receipt['peak_separation_metres']:.3f} m peak separation. Receipt saved to {args.output}.")
 
 

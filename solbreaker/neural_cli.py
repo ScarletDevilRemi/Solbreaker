@@ -32,6 +32,8 @@ def register(commands):
             p.add_argument('--position', type=Path)
             p.add_argument('--capture-routes', type=Path)
         if name == 'train':
+            p.add_argument('--search-curriculum', action='store_true', default=None,
+                           help='Fade a small public map discovery and first-contact reward over 1,024 games.')
             p.add_argument('--seed', type=int)
             p.add_argument('--maps', nargs='+')
             p.add_argument('--games-per-update', type=int)
@@ -163,6 +165,7 @@ def dispatch(args):
             learning_rate=args.learning_rate,
             frozen_neural_opponent=args.frozen_neural_opponent,
             initial_policy=args.initial_policy,
+            search_curriculum=args.search_curriculum,
             gamma=args.gamma,
             gae_lambda=args.gae_lambda,
             position_path=args.position,

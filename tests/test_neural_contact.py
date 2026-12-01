@@ -64,6 +64,22 @@ class ContactProofTests(unittest.TestCase):
         self.assertEqual(evidence['final_separation_metres'], 2.)
         self.assertEqual(evidence['actual_visible_differing_inputs'], 1)
 
+    def test_pre_contact_comparison_only_counts_ticks_before_either_team_detects_any_rival(self):
+        first, second = self.arms()
+        for _, _, trace in (first, second):
+            trace.first_sighting_tick = 242
+            flags, _ = trace.buttons[240]
+            trace.buttons[240] = (flags, False)
+            trace.positions[242] = (500., 0., 0.)
+        first[2].positions[242] = (0., 0., 0.)
+        result = _compare(first, second, pre_contact=True)
+        self.assertEqual(result['peak_separation_metres'], 2.)
+        self.assertEqual(result['ticks_before_either_team_saw_rival'], 2)
+        self.assertEqual(result['pre_contact_differing_inputs'], 1)
+        second[2].first_sighting_tick = 240
+        with self.assertRaisesRegex(ValueError, 'precede first sight'):
+            _compare(first, second, pre_contact=True)
+
     def test_changed_prefix_hidden_contact_or_extra_intervention_fails(self):
         for reason in ('entries', 'observations', 'extra', 'visibility', 'separation'):
             with self.subTest(reason=reason), self.assertRaises(ValueError):

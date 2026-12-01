@@ -124,6 +124,23 @@ class NeuralTrainingTests(unittest.TestCase):
         self.assertEqual(result, same)
         self.assertEqual(len(self.calls), 4)
 
+    def test_search_update_is_replayable_and_commit_callback_yields_at_a_boundary(self):
+        called = []
+        def stop(state):
+            called.append(state['updates'])
+            return True
+        s = self.start(search_curriculum=True, gamma=1., gae_lambda=1., matches=12, on_commit=stop)
+        self.assertEqual(called, [1])
+        self.assertEqual(s['matches'], 3)
+        directory = self.root / 'a'
+        metrics = json.loads((directory / s['last_batch'] / 'metrics.json').read_bytes())
+        self.assertEqual(len(metrics['update_metrics']['search_rewards']), 3)
+        result = trainer.replay_update(directory)
+        self.assertEqual(result['policy_sha256'], Path(s['model']).name.split('.')[0])
+        self.assertEqual(result['optimizer_sha256'], Path(s['optimizer']).name.split('.')[0])
+        with self.assertRaisesRegex(ValueError, 'original training configuration'):
+            trainer.train(self.game, directory, resume=True, search_curriculum=False, updates=2)
+
     def test_existing_output_changed_inputs_and_config_are_rejected(self):
         output = self.root / 'occupied'
         output.mkdir()
