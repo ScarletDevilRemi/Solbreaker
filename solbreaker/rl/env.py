@@ -20,7 +20,9 @@ Action (per policy seat, a dict of ints):
 =============  =========  =====================================================
 
 Rewards are returned per component (see ``REWARD_COMPONENTS``); a timeout counts as
-a loss for both teams. ``privileged_state()`` exposes full state for critics and is
+a loss for both teams. All components except ``spotting_assist`` and ``win`` are deltas of
+the server's own per-tank tally (``TALLY_FIELDS``); ``info['tally']`` carries the cumulative
+tally for all 14 tanks. ``privileged_state()`` exposes full state for critics and is
 never mixed into the actor observation.
 """
 from __future__ import annotations
@@ -45,7 +47,12 @@ LOOK_PITCHES = (-.06, 0., .06)                            # radians relative to 
 LOOK_DISTANCE = 300.
 ACTION_SIZES = dict(drive=9, target=8, cell=GRID * GRID, lead=len(LEAD_FORWARD) * len(LEAD_SIDE),
                     look=LOOK_YAWS * len(LOOK_PITCHES), fire=2, shell=4, consumable=4)
-REWARD_COMPONENTS = ('damage_dealt', 'damage_received', 'kills', 'spotting_damage', 'capture_points', 'win')
+REWARD_COMPONENTS = ('damage_dealt', 'damage_received', 'kills', 'tracking_assist', 'spotting_assist',
+                     'damage_blocked', 'capture_points', 'defense_points', 'win')
+# Reward components read as deltas of the server's own per-vehicle battle tally.
+TALLY_FIELDS = dict(damage_dealt='damage', damage_received='damage_received', kills='kills',
+                    tracking_assist='assisted_damage', damage_blocked='blocked_damage',
+                    capture_points='capture_points', defense_points='defense_points')
 
 
 def noop_action():
@@ -92,7 +99,8 @@ class BlitzEnv:
         self.shader = Shader(arena) if self.shading_enabled else None
         self.targets = {seat: None for seat in match.accounts}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}
-        self._capture = {eid: v.capture_points for eid, v in arena.vehicles.items()}
+        self._tally = {eid: self._read_tally(v) for eid, v in arena.vehicles.items()}
+        self.spotting_assist = dict.fromkeys(arena.vehicles, 0.)
         self._rewards = None
         return {seat: self._observe(seat) for seat in match.accounts}
 
@@ -170,6 +178,7 @@ class BlitzEnv:
 
         match.advance(TICKS_PER_STEP, on_tick=on_tick)
         after_ticks = time.perf_counter()
+        self._tally_deltas()
         terminated = bool(arena.finished_at)
         if terminated:
             for seat in match.accounts:
@@ -186,45 +195,64 @@ class BlitzEnv:
         truncations = {seat: False for seat in match.accounts}
         truncations['__all__'] = False
         info = dict(tick=arena.step_count, winner=arena.winner if terminated else None,
-                    finish_reason=arena.finish_reason if terminated else None)
+                    finish_reason=arena.finish_reason if terminated else None, tally=self.tally())
         return observations, self._rewards, terminations, truncations, info
 
-    def _score(self, events):
-        arena, match = self.match.arena, self.match
-        rewards = self._rewards
-        seat_of = match.entity_seat
-        for event in events:
-            if event.kind == 'health' and event.target in self._health:
-                before, after = self._health[event.target], event.data['health']
-                self._health[event.target] = after
-                damage = before - after
-                if damage <= 0:
-                    continue
-                victim = arena.vehicles[event.target]
-                shooter = arena.vehicles.get(event.actor)
-                victim_seat = seat_of.get(event.target)
-                if victim_seat in rewards:
-                    rewards[victim_seat]['damage_received'] += damage
-                if shooter is None or shooter.team == victim.team:
-                    continue
-                shooter_seat = seat_of.get(event.actor)
-                if shooter_seat in rewards:
-                    rewards[shooter_seat]['damage_dealt'] += damage
-                spotter = arena.last_spotters.get(event.target)
-                spotter_seat = seat_of.get(spotter)
-                if spotter_seat in rewards and spotter != event.actor and spotter_seat[0] == shooter.team:
-                    rewards[spotter_seat]['spotting_damage'] += damage
-            elif event.kind == 'killed':
-                killer_seat = seat_of.get(event.actor)
-                victim = arena.vehicles.get(event.target)
-                killer = arena.vehicles.get(event.actor)
-                if killer_seat in rewards and victim is not None and killer is not None and killer.team != victim.team:
-                    rewards[killer_seat]['kills'] += 1
-        for seat in rewards:
+    @staticmethod
+    def _read_tally(vehicle):
+        return {name: float(getattr(vehicle, field, 0) or 0) for name, field in TALLY_FIELDS.items()}
+
+    def tally(self):
+        """Cumulative per-tank battle tally for all 14 seats (stock bots included)."""
+        match, arena = self.match, self.match.arena
+        out = {}
+        for seat, entity in match.seats.items():
+            row = self._read_tally(arena.vehicles[entity])
+            row['spotting_assist'] = self.spotting_assist[entity]
+            out[seat] = row
+        return out
+
+    def _tally_deltas(self):
+        match, arena = self.match, self.match.arena
+        for seat in self._rewards:
             entity = match.seats[seat]
-            points = arena.vehicles[entity].capture_points
-            rewards[seat]['capture_points'] += points - self._capture[entity]
-            self._capture[entity] = points
+            now = self._read_tally(arena.vehicles[entity])
+            before = self._tally[entity]
+            for name, value in now.items():
+                self._rewards[seat][name] += value - before[name]
+            self._tally[entity] = now
+        for entity, vehicle in arena.vehicles.items():
+            if match.entity_seat.get(entity) not in self._rewards:
+                self._tally[entity] = self._read_tally(vehicle)
+
+    def _score(self, events):
+        """Spotting assist: enemy damage dealt by a teammate to a target this tank spotted.
+
+        The server tally has no spotting assist (its ``assisted_damage`` is tracking only),
+        so it is credited here from ``arena.last_spotters`` (the latest observer that
+        spotted the target). Everything else comes from the server tally.
+        """
+        arena = self.match.arena
+        seat_of = self.match.entity_seat
+        for event in events:
+            if event.kind != 'health' or event.target not in self._health:
+                continue
+            before, after = self._health[event.target], event.data['health']
+            self._health[event.target] = after
+            damage = before - after
+            if damage <= 0:
+                continue
+            victim = arena.vehicles[event.target]
+            shooter = arena.vehicles.get(event.actor)
+            if shooter is None or shooter.team == victim.team:
+                continue
+            spotter = arena.last_spotters.get(event.target)
+            if spotter is None or spotter == event.actor or arena.vehicles[spotter].team != shooter.team:
+                continue
+            self.spotting_assist[spotter] += damage
+            spotter_seat = seat_of.get(spotter)
+            if spotter_seat in self._rewards:
+                self._rewards[spotter_seat]['spotting_assist'] += damage
 
     # -- observations ------------------------------------------------------
     def _observe(self, seat):
