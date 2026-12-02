@@ -109,3 +109,17 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
 - 04:20 Win-seeking vs stock (ChatGPT engine), 150 of 208 games: 85 W / 43 D / 22 L (score 0.71).
 - 04:25 Win-seeking vs stock (ChatGPT engine), final 208 games: 116 W / 59 D / 33 L, Elo 247
   [210, 284]; side 1 Elo 446, side 2 Elo 113. Our-engine check started (120 games, 5 workers).
+- 05:05 BC run 2 finished (55 min, 5 863 steps of 32 x 32-step windows, 40 stock games, held-out
+  games split by game). Held-out, teacher-forced: drive 68.2 %, target 84.9 %, look 81.1 %; cell
+  top-1 11.0 %, **top-3 31.4 %, distance from the predicted cell centre to the teacher's aim pixel
+  mean 6.9 / median 5.7 px on the 48-px target grid**; sub 9.8 %. Fire (139 held-out teacher shots,
+  0.37 % of steps): average precision 0.094; at the stored threshold 0.6 (best +-1-step F1):
+  recall 37 % (37 % within +-1 step), precision 9.5 % (17.8 % within +-1 step), balanced accuracy
+  0.68, fire rate 1.45 %. At 0.3: recall 68 %, precision 12.6 % (+-1). Extra fire commands while
+  the gun is reloading are no-ops in the game, so low step precision overstates the closed-loop cost.
+- 05:05 Coordinator asks for training-side imbalance handling, not only a threshold: run 2 already
+  used class weight 30 on fire; a focal variant (`--fire-loss focal`) is added for the next run.
+- 05:05 Win-seeking side split: in the all-stock teacher games, team 1 also wins by capture 11 times
+  vs team 2 once (101 games; eliminations 14 vs 12), and team 1's spawn is not generally nearer
+  the circle (-45..+49 m by map). So the engine itself seems to favour team 1 at capture, and
+  Win-seeking, which presses capture, gains most there. Root cause being traced.
