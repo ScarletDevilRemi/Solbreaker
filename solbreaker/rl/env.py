@@ -47,6 +47,7 @@ from .shading_raster import FINE, RasterShader
 
 SUB = FINE // GRID                     # 4 x 4 sub-cells per aim cell
 ENEMY_SHADING_PERIOD = 5               # steps between refreshes of the per-enemy coarse shading
+FINE_SHADING_PERIOD = 1                # steps a target's fine shading may be reused (1 = always fresh)
 
 TICKS_PER_STEP = 6
 FORWARD, BACKWARD, LEFT, RIGHT = 1, 2, 4, 8
@@ -112,6 +113,7 @@ class BlitzEnv:
         self.shader = RasterShader(arena) if self.shading_enabled else None
         self.targets = {seat: None for seat in match.accounts}
         self._enemy_memo = {}
+        self._fine_memo = {}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}
         self._tally = {eid: self._read_tally(v) for eid, v in arena.vehicles.items()}
         self.spotting_assist = dict.fromkeys(arena.vehicles, 0.)
@@ -282,7 +284,13 @@ class BlitzEnv:
         visible = view.visible_enemies() if own.alive else ()
         if self.shader is not None and target is not None and target in visible:
             shade_started = time.perf_counter()
-            classes, _ = self.shader.shade(own, arena.vehicles[target], FINE)
+            step = self.timings['steps']
+            kept = self._fine_memo.get(seat)
+            if kept is not None and kept[1] == target and step - kept[0] < FINE_SHADING_PERIOD:
+                classes = kept[2]
+            else:
+                classes, _ = self.shader.shade(own, arena.vehicles[target], FINE)
+                self._fine_memo[seat] = (step, target, classes)
             self.timings['shading'] += time.perf_counter() - shade_started
             shading[classes, np.arange(FINE)[:, None], np.arange(FINE)[None, :]] = 1.
             valid = True

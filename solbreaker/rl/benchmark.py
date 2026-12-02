@@ -31,7 +31,7 @@ def _rss_mb():
     return peak / (1 << 20) if sys.platform == 'darwin' else peak / 1024
 
 
-def play(game, mode, map_key, seed, *, max_ticks=None, shading=True, resources=None):
+def play(game, mode, map_key, seed, *, max_ticks=None, shading=True, resources=None, sticky=0):
     load_start = os.getloadavg()[0]
     started = time.perf_counter()
     if mode == 'stock':
@@ -56,8 +56,20 @@ def play(game, mode, map_key, seed, *, max_ticks=None, shading=True, resources=N
             limit = max_ticks or 10 ** 9
             ticks_started = time.perf_counter()
             steps = 0
+            held = {}
             while env.match.tick < limit:
-                obs, _, terminated, _, _ = env.step({s: random_action(rng, obs[s]) for s in obs})
+                actions = {s: random_action(rng, obs[s]) for s in obs}
+                if sticky:
+                    # A stickier random policy: keep each seat's target (and aim cell) for
+                    # ``sticky`` steps while it stays legal, as a real policy mostly would.
+                    for s, a in actions.items():
+                        kept = held.get(s)
+                        if kept and kept[0] > 0 and obs[s]['action_mask_target'][kept[1]['target']]:
+                            a.update(kept[1])
+                            held[s] = (kept[0] - 1, kept[1])
+                        else:
+                            held[s] = (sticky - 1, dict(target=a['target'], cell=a['cell'], sub=a['sub']))
+                obs, _, terminated, _, _ = env.step(actions)
                 steps += 1
                 if terminated['__all__']:
                     break
@@ -84,7 +96,7 @@ def _worker(args):
     try:
         for seed in args.seeds:
             row = play(args.game, args.mode, args.map, seed, max_ticks=args.max_ticks,
-                       shading=not args.no_shading, resources=resources)
+                       shading=not args.no_shading, resources=resources, sticky=args.sticky)
             print(json.dumps(row), flush=True)
     finally:
         if resources is not None:
@@ -172,6 +184,7 @@ def main(argv=None):
         p.add_argument('--max-ticks', type=int)
     g.add_argument('--seeds', type=int, nargs='+', default=[1])
     g.add_argument('--no-shading', action='store_true')
+    g.add_argument('--sticky', type=int, default=0, help='random mode: hold each target for N steps')
     s.add_argument('--workers', type=lambda v: [int(x) for x in v.split(',')], default=[1, 4, 8, 10])
     s.add_argument('--seed', type=int, default=100)
     s.add_argument('--output')

@@ -422,14 +422,18 @@ class RasterShader(Shader):
         from ..armor import ArmorHit
         rows = np.flatnonzero(need)
         tri = T[rows, last[rows]]
-        result = np.zeros(len(rows), bool)
         definition = getattr(target, 'definition', None)
-        for i, (row, k) in enumerate(zip(rows, tri)):
-            plate = (getattr(definition, 'name', id(definition)), shell.kind, float(shell.caliber),
-                     tuple(map(float, shell.penetration)), float(shell.damage),
-                     s.names[s.part[k]], int(s.material[k]), round(float(s.thickness[k]), 1))
+        prefix = (getattr(definition, 'name', id(definition)), shell.kind, float(shell.caliber),
+                  tuple(map(float, shell.penetration)), float(shell.damage))
+        # One lookup per distinct struck plate (part, material, thickness to 0.1 mm).
+        plates = np.stack([s.part[tri], s.material[tri], np.round(s.thickness[tri] * 10).astype(int)], axis=1)
+        unique, first, inverse = np.unique(plates, axis=0, return_index=True, return_inverse=True)
+        values = np.zeros(len(unique), bool)
+        for u, (part, material, tenths) in enumerate(unique):
+            plate = prefix + (s.names[part], int(material), tenths / 10.)
             value = self._splash.get(plate)
             if value is None:
+                row, k = rows[first[u]], tri[first[u]]
                 distance = float(Tt[row, last[row]])
                 point = origin + directions[row] * distance
                 normal = s.normal[k] @ rotation.T
@@ -438,8 +442,8 @@ class RasterShader(Shader):
                 blast = model.blast(hit.point, shell, target.pose, target.gun.yaw, target.gun.pitch, _NominalRng,
                                     contact=hit, rotation=rotation, movable_state=movable)
                 value = self._splash[plate] = blast.damage > 0
-            result[i] = value
-        return result
+            values[u] = value
+        return values[np.ravel(inverse)]
 
     def _vehicles_block(self, shooter, target, origin, plane, n, hit_pixels, first_t):
         arena = self.arena
