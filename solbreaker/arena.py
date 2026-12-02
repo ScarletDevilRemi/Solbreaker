@@ -3541,7 +3541,11 @@ class Arena:
                         frame = self.uprising.rewind_frame(bot.entity_id, now)
                         if frame is not None and frame.health - bot.health >= bot.max_health * .15:
                             self._activate_uprising_time_jump(bot, ability, now)
-            self._fire_vehicle(bot,now)
+            scope = getattr(getattr(self, 'bot_director', None), 'scope_policy', None)
+            if scope is not None and scope.controls(bot):
+                scope.submit(bot, controller, target, now, self._fire_vehicle)
+            else:
+                self._fire_vehicle(bot,now)
 
     def _training_bot_mad_attack(self, bot, target, now):
         if self.gun_destroyed(bot) or bot.pump_times and not bot.clip or bot.burst_pending:

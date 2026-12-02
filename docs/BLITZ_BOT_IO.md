@@ -76,9 +76,9 @@ In the T-22 replay, a reader using one Shoot at Green image and the shipping pal
 
 The seven contiguous cells supplied one offline patch-center selection. The displayed dispersion ring measured 281.47 pixels in radius with 29 of its 32 dots detected. A box containing the entire displayed opponent covered at most 73.47% of that disk, ruling out the 80% condition at that pause. Gun readiness and a settled ring were unknown. Five rows of square cells covering the ring diameter lost the narrow green strip entirely. Selecting the patch at its original resolution preserved the evidence.
 
-The frozen Win-seeking controller reproduced five wins, three draws and zero losses against stock on the eight archived Fort Despair and Mines assignments. In a separate ordinary Fort Despair room, the observer counted 9,275 living-seat decisions with an opponent visible and zero scope images. Neither the aim-only nor the aim-and-wait variant has exercised its intervention in a native match. The live-compatible Mac 11.21 client exposes an older red highlight and an undocumented inversion flag. The 11.22 replay client supplies Shoot at Green and returned error 126 on the local M48 Middleburg recording made with 11.21. The private server currently supports graphical battle entry on 11.21. [Build profiles](../solbreaker/build_info.py) · [Recorded-frame assay](../solbreaker/neural_tank_palette_check.py)
+The frozen Win-seeking controller reproduced five wins, three draws and zero losses against stock on the eight archived Fort Despair and Mines assignments. In a separate Fort Despair room, the observer counted 9,275 living-seat decisions with an opponent visible and zero scope images. The live-compatible Mac 11.21 client exposes an older red highlight and an undocumented inversion flag. The 11.22 replay client supplies Shoot at Green and returned error 126 on the local M48 Middleburg recording made with 11.21. The private server currently supports graphical battle entry on 11.21. [Build profiles](../solbreaker/build_info.py) · [Recorded-frame assay](../solbreaker/neural_tank_palette_check.py)
 
-On eight fresh development assignments the same controller won five, drew three and lost zero against stock. All five wins came by capture. The team fired 464 shots, hit 283 times and dealt 93,265 total damage. The two seeds were 1724063411 on Fort Despair and 1724063412 on Mines, each played with two equipped Tier X lineups from both spawn sides. The assignments and entry fingerprints are saved for the two challengers. Their effects on shot quality and match outcomes remain unmeasured.
+The follow-up used new development seeds 1724063411 on Fort Despair and 1724063412 on Mines, each played with two equipped Tier X lineups from both spawn sides. All five wins by the Win-seeking control came by capture. Each challenger subsequently played the same eight assignments against stock.
 
 To repeat the replay check on the Mac with the retained original captures, run this from the repository root.
 
@@ -87,4 +87,62 @@ To repeat the replay check on the Mac with the retained original captures, run t
   --evidence runtime/tank-aware/replay-palette-pair \
   --palette '/Applications/World of Tanks Blitz.app/Contents/Resources/Data/optionsGlobal.yaml.dvpl' \
   --output runtime/tank-aware/shoot-green-experiment/replay-check.json
+```
+
+### Aiming in native simulator matches
+
+The local Encounter simulator can give each NPC a 5×7 panel covering its personally visible opponent at short range. The panel estimates where a hit is likely to deal game HP damage. The estimate comes from completed stock-vs-stock matches. The first version pools contacts by ammunition and broad game component, such as the hull or turret. Two locations on the same component receive the same grade. Cover blocks the view and areas with insufficient data remain unknown. A missed or occluded point contributes zero to the favorable fraction of the aim circle. The original bot supplies the fallback when the panel has no favorable patch. Wargaming's Shoot at Green pixels were available separately in recorded footage. [Scope view](../solbreaker/bot_scope_view.py) · [Feedback collection](../solbreaker/bot_scope_feedback.py)
+
+The archived 11.21 Mac client recognized the local Middleburg player replay and opened its offline-playback/login dialog. The Mac accessibility interface timed out when attaching to that window. This attempt supplied no new sniper frame. The evidence for the original client's finer tint remains the 11.22 recording above. For a graphical comparison against a live NPC, the input still needed is the same seat's rendered view at the same game time, with its selected shell and aim circle.
+
+The aim-only version keeps the original trigger timing and points the turret at the center of the largest favorable rectangle on the panel. The aim-and-wait version checks the current gun direction before firing. It requires a favorable center and either a completed in-game aim timer or more than 80% favorable samples across the whole dispersion disk. The local disk uses 13 samples, so 11 favorable samples satisfy the percentage rule. Each accepted shot has a projectile ID that links the decision to the actual simulated impact. [NPC policy](../solbreaker/bot_scope_policy.py) · [Comparison runner](../solbreaker/bot_scope_evaluation.py)
+
+| Seven-bot team facing stock | Wins | Draws | Losses | Shots | Team damage |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original Win-seeking | 5 | 3 | 0 | 464 | 93,265 |
+| Component cue, original trigger timing | 4 | 4 | 0 | 550 | 91,811 |
+| Component cue, wait for aim | 3 | 2 | 3 | 439 | 85,173 |
+| Finer region cue, original trigger timing | 5 | 3 | 0 | 538 | 84,001 |
+| Finer region cue, wait for aim | 2 | 3 | 3 | 364 | 70,344 |
+
+Of the 116 shots released by the component cue's wait rule, all 116 hit the intended opponent and 76 dealt HP damage. In one engagement the bot passed up 11 trigger opportunities before the aim timer finished. With 10 of 13 samples favorable, it then fired and dealt 230 HP. In eight engagements the target left view while the bot waited. The finer region cue matched the original bot's outcome on each of the eight openings when it kept the original timing. Its wait rule withheld 796 trigger checks and the target left view during 11 waits. It lost three games the original bot won or drew. These 40 scored games share eight opening assignments and just two independent map-and-seed combinations. They support retaining the incumbent as the baseline.
+
+One paired native check kept the state and random-number generators identical up to a change in one NPC's aim. Its shell hit the same opponent at a position 0.58 game units away from the original impact. Both shots dealt zero damage. Across all 289 shots directed by the two component-level variants in normal matches, none had a lower-graded original point at the last panel update before firing. The finer cue did make this correction six times with original trigger timing. Four of those six shots damaged the selected opponent. It also made this correction four times under the wait rule, where all four shots hit the opponent and dealt zero damage. The ordinary game can disperse a shot away from the requested point.
+
+A passive observer checked the actual landing point in the first Fort Despair game with each finer variant. In the aim-and-wait game, 19 of 20 directed shots struck a higher-rated region. Shot 114 moved the original aim from outside the target, fired with 11 of 13 disk samples favorable, landed on a higher-rated region and dealt 283 HP. Shot 46 moved the original aim from a lower-rated region, fired with 12 of 13 favorable samples, landed on a higher-rated region and ricocheted for zero HP. Both reruns reproduced the original scorecards.
+
+Across eight separate calibration-check games, a shot that struck a visibly favorable component dealt damage 254 times in 433 contacts (58.7%). The lower-graded components yielded damage 46 times in 123 contacts (37.4%). Another 171 contacts had unknown grades. These are outcomes conditional on making contact. A different aim point changes the chance of a hit as well as the chance of damage after contact.
+
+A second experiment divided each component into six regions on the shooter's simulated display. It fitted the probabilities from 2,261 contacts, then evaluated 707 contacts in eight different games. The difference in damage rate between higher- and lower-ranked regions on the same component was +12.5 percentage points, with a whole-game 95% bootstrap interval from −8.2 to +34.7. Overall probability error (Brier score) changed from 0.24765 to 0.24732. That result missed both predeclared criteria for a better cue. In one additional Fort Despair game, a single bot changed its aim 19 times and took two shots directed by the finer grades. Both hit the selected tank and dealt zero damage. [Finer display and study](../solbreaker/bot_scope_cells.py)
+
+To isolate aim choice from movement, the stationary practice drill took the first eligible encounter on the first Fort Despair opening, held the vehicles still, and selected both test points before firing. Each pair used the same initial game state, shell, completed aim timer and random seed. The component-level cue dealt damage in 11 of 16 shots at its preferred spot and 7 of 16 at the lower-rated spot (3,466 versus 2,154 HP). For two spots **on the same component**, the finer cue dealt damage in 13 of 16 versus 11 of 16 (4,127 versus 3,466 HP). In the latter test two matched outcomes improved and fourteen tied. All 64 shots hit the tank. The lower-rated spot in the finer test was also the preferred spot in the coarser test. Those 16 paired repetitions reproduced the same projectile trajectories and damage. This is one stationary encounter. [Practice runner](../solbreaker/bot_scope_practice.py)
+
+Remembering what happened against the current opponent helped predict the next shot. An eight-game study kept feedback seen by the same NPC in the preceding 20 game seconds with the same shell and a similar view of the same opponent. Of 665 eligible contacts, 146 repeated a region for which the NPC already had feedback. On those repeats the probability error fell from 0.24132 to 0.17929. Using all recent contacts on that opponent's component scored almost identically (0.17932). Only 18 of the repeats included a previous hit on a different region of that component. This supports an encounter-memory feature. It supplies little evidence for choosing one neighboring spot over another. [Personal feedback study](../solbreaker/bot_scope_memory.py)
+
+To reproduce on the Mac with the retained development openings and control scorecards, run the following from the repository root. Each command can resume its own interrupted output folder. A fresh folder starts an independent repeat.
+
+```sh
+experiment=runtime/tank-aware/shoot-green-experiment
+output=runtime/tank-aware/weakpoint-repeat
+.venv/bin/python -m solbreaker.bot_scope_feedback \
+  --game '/Applications/World of Tanks Blitz.app/Contents/Resources' \
+  --output "$output/feedback" --workers 4
+.venv/bin/python -m solbreaker.bot_scope_evaluation \
+  --plan "$experiment/fresh-development-plan.json" \
+  --controls "$experiment/fresh-development-control" \
+  --evidence "$output/feedback/evidence.json" \
+  --output "$output/matches" --workers 4
+.venv/bin/python -m solbreaker.bot_scope_cells \
+  --source-plan "$output/feedback/feedback-plan.json" \
+  --output "$output/regions" --workers 4
+.venv/bin/python -m solbreaker.bot_scope_cell_matches \
+  --plan "$experiment/fresh-development-plan.json" \
+  --controls "$experiment/fresh-development-control" \
+  --audited-controls "$output/matches" \
+  --source-plan "$output/feedback/feedback-plan.json" --model "$output/regions/model.json" \
+  --output "$output/region-matches" --workers 4
+.venv/bin/python -m solbreaker.bot_scope_practice \
+  --plan "$experiment/fresh-development-plan.json" \
+  --coarse "$output/feedback/evidence.json" --fine "$output/regions/model.json" \
+  --output "$output/practice" --workers 4
 ```

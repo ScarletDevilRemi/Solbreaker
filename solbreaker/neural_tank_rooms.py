@@ -128,7 +128,7 @@ def load_policy(path, expected_hash, card_schema):
     return model
 
 
-def play(task):
+def play(task, *, on_start=None):
     torch.set_num_threads(1)
     game, case, arm, asset = task
     controller = None
@@ -151,6 +151,8 @@ def play(task):
             cards = garage(game)
             model = load_policy(asset['path'], asset['sha256'], cards.sha256)
             controller = RoomActor(director, case['side'], model, cards, drive_only=asset.get('drive_only', False))
+        if on_start is not None:
+            on_start(director, entries)
 
     report = run_game(Path(game), case['map'], case['seed'], case['lineup'], case['side'],
                       candidate, PolicySpec('stock'), on_start=started)

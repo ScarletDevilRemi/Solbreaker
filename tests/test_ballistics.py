@@ -249,6 +249,27 @@ class BallisticSweepTests(TestCase):
         self.world = SimpleNamespace(assets_for=lambda entity: SimpleNamespace(armor=armor),
                                      static_segment=Mock(side_effect=lambda a, b: (None, 1., b)))
 
+    def test_optional_recorder_sees_just_the_first_surface_of_a_shot(self):
+        shell = SimpleNamespace(kind='ARMOR_PIERCING', gravity=0., missile=None, max_distance=500.)
+        point = (0., 0., 1.)
+        direction = (0., 0., 1.)
+        exterior = ArmorHit(1., point, (0., 0., -1.), 'outer', 0, 1., 0., external=True)
+        interior = ArmorHit(1., point, (0., 0., -1.), 'hull', 0, 1., 1.)
+        contacts = [(0.4, 2, exterior, direction), (0.5, 2, interior, direction)]
+        observer = Mock()
+        results = []
+        for callback in (None, observer):
+            projectile = Projectile(9, 1, shell, (0., 0., 0.), (0., 0., 100.), 0.,
+                                    first_contact_observer=callback)
+            with (patch('solbreaker.ballistics.armor_contacts', return_value=contacts),
+                  patch('solbreaker.ballistics.resolve_shell', side_effect=[
+                      ShotResult('external', exterior), ShotResult('penetrated', interior, 21)])):
+                results.append(advance(projectile, self.world, {}, {}, 1/60, Random(10)))
+            self.assertIsNone(projectile.first_contact_observer)
+        observer.assert_called_once_with(2, exterior)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[1].result.damage, 21)
+
     def test_only_nearby_rotating_hulls_increase_the_substep_count(self):
         dt = 1 / 60
         shell = SimpleNamespace(gravity=0., missile=None, max_distance=500.)

@@ -358,6 +358,7 @@ class BotDirector:
 
     def __init__(self, arena, *, use_local_policy=True):
         self.arena = arena
+        self.scope_policy = None
         self.movement = None
         self.contact_choices = None
         self.target_policy_stats = {}
@@ -1478,12 +1479,18 @@ class BotDirector:
                 ai.passing=None;ai.cover_goal=None;self._reset_maneuver(ai)
                 ai.route_kind=None;ai.next_plan=0.
             ai.order_kind=kind
+        point = None
         if chosen is not None:
             aim_position=ai.known[chosen][0]
             exposed=ai.visible_points.get(chosen)
             if exposed is not None:
                 aim_position=(exposed[0],exposed[1]-ai.AIM_HEIGHT,exposed[2])
-            bot.gun.set_point(ai.aim_point(chosen,aim_position,now),False)
+            point = ai.aim_point(chosen,aim_position,now)
+        scope = getattr(self, 'scope_policy', None)
+        if scope is not None and scope.controls(bot):
+            point = scope.choose_point(bot, ai, chosen, point, now)
+        if point is not None:
+            bot.gun.set_point(point,False)
         if self.traffic.immobilized(bot):
             # Keep gun tracking during repairs and resume the same route afterward.
             bot.flags=0
