@@ -85,3 +85,14 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   sniper / 8 % in arcade, look otherwise; fire 6 696 shots; 3 823 shell switches; 1 496
   consumable uses. `lead` is not identifiable from a single aim point; `sub` needs pose
   interpolation before it is trustworthy.
+- 03:20 Win-seeking (scripted part only) vs stock, interim after 51 of 208 games: 29 W / 16 D / 6 L
+  (score 0.73). Looks clearly stronger so far; the series continues to 208 before deciding. A port of
+  the scripted strategy into our tree (inactive by default, no learned models, determinism of stock
+  games checked) has started in a separate worktree so it is ready if the series confirms it.
+- 03:20 Stock-teacher data: 17 games recorded; second collector added (seeds 600000+, 2 workers).
+- 04:05 Win-seeking scripted strategy ported (commits db26228, 2cf3062, 9b43a14): `build_arena(...,
+  strategies={1: 'win-seeking-pilot'})` or `bot_director.set_match_strategy(...)`. Off by default;
+  all-stock fort 5001 still gives event hash 1c6e3d42... and state hash a418bc51... (checked on the
+  final code). No learned model is loaded anywhere (position, opening, capture-route, movement and
+  target policies left out). `tests/test_bot_win_seeking.py` (6) passes. Not yet compared with the
+  ChatGPT-branch series: that one runs on their engine; ours will be checked in our arena.
