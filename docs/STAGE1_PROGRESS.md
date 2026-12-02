@@ -170,3 +170,12 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   precision 7 % (13.8 % within +-1). Focal loss squeezes p(fire) below 0.7, so thresholds above
   that never fire. (Held-out games differ from v2's, so the two runs are not directly comparable.)
   The consolidated stock set (25 GB) was deleted to make room; the per-game files are kept.
+- 06:12 Win-seeking teacher data `ws-v1`: 78 of 80 games recorded (703 k decisions, 12 GB
+  consolidated as `ds-ws1`), with randomised spawn sets and per-game aim noise. Outcomes: 44 captures
+  (26 by team 2, 18 by team 1, so the swap spreads capture wins across both teams), 15
+  eliminations, 19 timeouts. Compared with stock, there are more non-zero shell (0.03 %) and
+  consumable (0.12 %) labels. Two games failed with `ValueError: Track clock cannot go backwards`
+  (`modules.py:147`; canyon 700003, skit 700054). This engine error is not yet diagnosed.
+- 06:12 BC v4: fine-tune of v3 on `ds-ws1` (66 train / 12 held-out games, focal fire, 45 min)
+  running. DAgger round 1 collection started in parallel with v3 as the learner (40 games, seeds
+  800000+, learner team alternating, Win-seeking expert labels the learner's seats).
