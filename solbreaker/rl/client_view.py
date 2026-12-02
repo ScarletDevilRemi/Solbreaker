@@ -12,7 +12,13 @@ player's byte stream:
 * ``shot`` and ``killed`` events go to every client (tracers and the kill feed),
   so the time since any enemy last fired is known;
 * reload timers are visible for allies only (``_can_view_reload``); own reload,
-  ammunition, consumables and gun marker are the owner's private messages.
+  ammunition, consumables and gun marker are the owner's private messages;
+* turret yaw and gun pitch arrive packed with every motion pose (property 2), so a
+  visible enemy's gun direction is known;
+* module state (Vehicle properties 7-9: state modifiers such as fire and torn tracks,
+  critical and destroyed devices) is sent to every client for every vehicle
+  (``module_state`` / ``state_modifiers`` events); own crew injuries are the owner's
+  Avatar method 16.
 
 The view consumes events and motion frames every fixed tick (as a client would)
 and the parity test (``tests/test_rl_client_view.py``) decodes the real byte
@@ -30,19 +36,24 @@ import math
 import numpy as np
 
 from .. import mad_games
-from ..battle import present_vehicles
+from ..battle import AMMO_RACK_DEVICE, ENGINE_DEVICE, FUEL_TANK_DEVICE, GUN_DEVICE, TRACK_DEVICES, present_vehicles
 from ..consumables import ACTIVE, READY
 
 HISTORY_SECONDS = 2.
 HISTORY_TAPS = (.5, 1., 1.5, 2.)          # seconds before the latest sighting
 LOCAL_CELLS, LOCAL_SPACING = 32, 4.        # egocentric terrain raster: 128 m square
 MAP_CELLS = 32                              # whole-map raster
-MAP_CHANNELS = ('height', 'self', 'allies', 'enemies_visible', 'enemies_last_known', 'capture_point')
+MAP_CHANNELS = ('height', 'self', 'allies', 'enemies_visible', 'enemies_last_known', 'capture_point',
+                'cover', 'foliage', 'water', 'blocked')
+LOCAL_CHANNELS = ('height', 'cover', 'foliage', 'water', 'blocked')
+FIRE_MODIFIER = 4
+CREW_ROLES = ('commander', 'gunner', 'driver', 'loader')
 CLASSES = ('lightTank', 'mediumTank', 'heavyTank', 'AT-SPG')
 CARD_SIZE = 12
-ALLY_FEATURES = 12 + CARD_SIZE
-ENEMY_FEATURES = 15 + 2 * len(HISTORY_TAPS) + CARD_SIZE
-OWN_FEATURES = 34
+MODULE_FEATURES = 6        # tracks broken, engine, gun, ammo rack, fuel damaged, on fire
+ALLY_FEATURES = 12 + MODULE_FEATURES + CARD_SIZE
+ENEMY_FEATURES = 15 + 2 + 2 * len(HISTORY_TAPS) + MODULE_FEATURES + CARD_SIZE
+OWN_FEATURES = 52
 POSITION_SCALE = 500.
 
 
@@ -57,6 +68,10 @@ class Known:
     position: tuple | None = None
     yaw: float = 0.
     fired_at: float | None = None
+    gun_packed: bytes | None = None         # turret yaw / gun pitch from the motion stream
+    critical: tuple = ()                    # Vehicle property 8
+    destroyed: tuple = ()                   # Vehicle property 9
+    modifiers: tuple = ()                   # Vehicle property 7 (fire, torn tracks...)
     history: deque = field(default_factory=lambda: deque())   # (time, x, z) while visible
 
 
@@ -73,7 +88,7 @@ def vehicle_card(definition, vehicle_class):
 
 
 class ClientView:
-    def __init__(self, match, seat, cards, terrain):
+    def __init__(self, match, seat, cards, terrain, raster=None):
         self.match = match
         self.arena = match.arena
         self.seat = seat
@@ -82,7 +97,9 @@ class ClientView:
         self.team = self.player.team
         self.cards = cards                      # entity -> card list (static, client-local)
         self.terrain = terrain
+        self.raster = raster                    # rl.map_raster.MapRaster (client-local layers)
         self._frame_tick = None
+        self.injured = {}                       # own crew: Health extra -> injured (Avatar 16)
         self.known = {}
         # spawn_messages: every participant with its observer health and alive flag.
         for _, v in present_vehicles(self.arena, self.player, include_phased=True):
@@ -90,6 +107,11 @@ class ClientView:
         self.allies = [match.seats[(self.team, s)] for s in range(7) if (self.team, s) != seat]
         self.enemies = [match.seats[(3 - self.team, s)] for s in range(7)]
         self._static_map = self._map_heights()
+        self._static_layers = np.zeros((4, MAP_CELLS, MAP_CELLS), np.float32)
+        if raster is not None:
+            scale = dict(cover=8., foliage=1., water=3., blocked=1.)
+            for i, name in enumerate(MAP_CHANNELS[6:]):
+                self._static_layers[i] = np.clip(raster.coarse(name, MAP_CELLS), 0., scale[name]) / scale[name]
         self.on_motion()
 
     # -- stream consumption (called every fixed tick) ----------------------
@@ -114,6 +136,16 @@ class ClientView:
             elif kind == 'killed':
                 if event.target in self.known:
                     self.known[event.target].alive = False
+            elif kind == 'module_state':
+                known = self.known.get(event.actor)
+                if known is not None:
+                    known.critical, known.destroyed = tuple(d['critical']), tuple(d['destroyed'])
+                if event.actor == self.entity and 'person' in d:
+                    self.injured[d['extra']] = bool(d['injured'])
+            elif kind == 'state_modifiers':
+                known = self.known.get(event.actor)
+                if known is not None:
+                    known.modifiers = tuple(d['modifiers'])
             elif kind == 'mad_cloak':
                 actor = arena.vehicles.get(event.actor)
                 if actor is not None and actor.team != team and not d['enabled'] and actor.alive:
@@ -135,6 +167,7 @@ class ClientView:
             pose = sample.pose if sample is not None else v.pose
             known = self.known[v.entity_id]
             known.position, known.yaw, known.seen_at = tuple(pose.position), pose.yaw, at
+            known.gun_packed = sample.gun_packed if sample is not None else v.gun.packed()
             known.history.append((at, pose.position[0], pose.position[2]))
             while known.history and known.history[0][0] < at - HISTORY_SECONDS - 1e-6:
                 known.history.popleft()
@@ -148,9 +181,12 @@ class ClientView:
 
     # -- parity-test view --------------------------------------------------
     def snapshot(self):
-        return {entity: dict(visible=k.visible, position=k.position, yaw=k.yaw, seen_at=k.seen_at,
-                             health=k.health, alive=k.alive, fired_at=k.fired_at)
-                for entity, k in self.known.items()}
+        out = {entity: dict(visible=k.visible, position=k.position, yaw=k.yaw, seen_at=k.seen_at,
+                            health=k.health, alive=k.alive, fired_at=k.fired_at, gun_packed=k.gun_packed,
+                            critical=k.critical, destroyed=k.destroyed, modifiers=k.modifiers)
+               for entity, k in self.known.items()}
+        out['own_injured'] = {extra for extra, hurt in self.injured.items() if hurt}
+        return out
 
     def visible_enemies(self):
         return [e for e in self.enemies if self.known[e].visible and self.known[e].alive]
@@ -195,7 +231,8 @@ class ClientView:
                               ry / 50., math.sin(k.yaw - own.pose.yaw), math.cos(k.yaw - own.pose.yaw),
                               vx / 15., vz / 15., min(reload_left, 20.) / 20., since(k.fired_at, 10.),
                               math.hypot(rx, rz) / POSITION_SCALE)
-            allies[i, 12:] = self.cards[entity]
+            allies[i, 12:12 + MODULE_FEATURES] = self._modules(k)
+            allies[i, 12 + MODULE_FEATURES:] = self._cards_of(entity)
         enemies = np.zeros((len(self.enemies), ENEMY_FEATURES), np.float32)
         for i, entity in enumerate(self.enemies):
             k = self.known[entity]
@@ -207,15 +244,42 @@ class ClientView:
                 vx, vz = self._velocity(k)
                 row += [rx / POSITION_SCALE, rz / POSITION_SCALE, ry / 50., math.sin(k.yaw - own.pose.yaw),
                         math.cos(k.yaw - own.pose.yaw), vx / 15., vz / 15., math.hypot(rx, rz) / POSITION_SCALE]
+                row += self._gun_towards_me(k, own)
             else:
-                row += [0.] * 8
+                row += [0.] * 10
             row += [since(k.fired_at, 10.), float(k.fired_at is not None)]
             row += self._history(k)
+            row += self._modules(k)
             enemies[i, :len(row)] = row
-            enemies[i, len(row):] = self.cards[entity]
+            enemies[i, len(row):] = self._cards_of(entity)
         return dict(own=self._own(own, now), allies=allies, enemies=enemies,
                     enemy_mask=np.array([self.known[e].visible and self.known[e].alive for e in self.enemies]),
                     local_terrain=self._local_terrain(own), map=self._map_raster(own, now))
+
+    def _cards_of(self, entity):
+        return self.cards[entity]
+
+    @staticmethod
+    def _gun_yaw(packed):
+        value = int.from_bytes(packed, 'little')
+        return (value >> 6) * math.tau / 1024 - math.pi
+
+    def _gun_towards_me(self, known, own):
+        """sin/cos of the enemy gun's world yaw relative to the line from it to me (0 = aimed at me)."""
+        if known.gun_packed is None:
+            return [0., 0.]
+        dx = own.pose.position[0] - known.position[0]
+        dz = own.pose.position[2] - known.position[2]
+        bearing = math.atan2(dx, dz)
+        angle = known.yaw + self._gun_yaw(known.gun_packed) - bearing
+        return [math.sin(angle), math.cos(angle)]
+
+    @staticmethod
+    def _modules(known):
+        damaged = set(known.critical) | set(known.destroyed)
+        return [float(any(t in known.destroyed for t in TRACK_DEVICES) or any(t in known.modifiers for t in (34, 35))),
+                float(ENGINE_DEVICE in damaged), float(GUN_DEVICE in damaged), float(AMMO_RACK_DEVICE in damaged),
+                float(FUEL_TANK_DEVICE in damaged), float(FIRE_MODIFIER in known.modifiers)]
 
     def _velocity(self, known):
         if len(known.history) < 2:
@@ -267,9 +331,20 @@ class ClientView:
         values += consumables
         values += [min(1., dispersion * 10.), max(0., arena.battle_seconds - (now - arena.started)) / arena.battle_seconds,
                    mine / 100., theirs / 100.]
-        out = np.zeros(OWN_FEATURES, np.float32)
-        out[:len(values)] = values[:OWN_FEATURES]
-        return out
+        # Own modules (public properties 7-9) and crew injuries (Avatar 16), per role.
+        k = self.known[self.entity]
+        values += self._modules(k)
+        for device in (ENGINE_DEVICE, GUN_DEVICE, AMMO_RACK_DEVICE, FUEL_TANK_DEVICE):
+            values += [float(device in k.critical), float(device in k.destroyed)]
+        values += [float(t in k.destroyed) for t in TRACK_DEVICES]
+        crews = getattr(arena, 'crews', {}).get(self.entity, {})
+        hurt = {extra for extra, injured in self.injured.items() if injured}
+        for role in CREW_ROLES:
+            values.append(float(any(state.spec.extra_health_index in hurt and role in state.spec.roles
+                                    for state in crews.values())))
+        if len(values) != OWN_FEATURES:
+            raise AssertionError(f'own features: {len(values)} != {OWN_FEATURES}')
+        return np.asarray(values, np.float32)
 
     def _local_terrain(self, own):
         ox, oy, oz = own.pose.position
@@ -279,7 +354,14 @@ class ClientView:
         xs = ox + right * c + forward * s
         zs = oz - right * s + forward * c
         heights = self.terrain.sample_grid(xs, zs, self._terrain_grid())
-        return ((heights - oy) / 20.).astype(np.float32)
+        out = np.zeros((len(LOCAL_CHANNELS), LOCAL_CELLS, LOCAL_CELLS), np.float32)
+        out[0] = (heights - oy) / 20.
+        if self.raster is not None:
+            out[1] = np.clip(self.raster.sample('cover', xs, zs), 0., 8.) / 8.
+            out[2] = self.raster.sample('foliage', xs, zs)
+            out[3] = np.clip(self.raster.sample('water', xs, zs), 0., 3.) / 3.
+            out[4] = self.raster.sample('blocked', xs, zs, outside=1.)
+        return out
 
     def _terrain_grid(self):
         grid = getattr(self.terrain, '_rl_grid', None)
@@ -308,4 +390,5 @@ class ClientView:
         if capture is not None:
             x, _, z = capture.point.position
             raster[5][self._map_cell(x, z)] = 1.
+        raster[6:] = self._static_layers
         return raster

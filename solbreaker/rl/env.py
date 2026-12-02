@@ -95,7 +95,7 @@ class BlitzEnv:
                                  resources=self._map_resources(map_key))
         match, arena = self.match, self.match.arena
         cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
-        self.views = {seat: ClientView(match, seat, cards, arena.terrain) for seat in match.accounts}
+        self.views = {seat: ClientView(match, seat, cards, arena.terrain, match.resources.raster) for seat in match.accounts}
         self.shader = Shader(arena) if self.shading_enabled else None
         self.targets = {seat: None for seat in match.accounts}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}

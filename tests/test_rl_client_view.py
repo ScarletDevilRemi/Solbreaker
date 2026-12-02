@@ -5,7 +5,9 @@ would send that player (``event_messages`` for the tick's events, and
 ``world_motion_messages`` for each new 30 Hz motion frame), decodes the fields the
 observation uses, and compares them with ``ClientView.snapshot()`` after every env step:
 which vehicles are visible, their poses, when each was last seen, the health and
-alive flags the client was told, and when each vehicle last fired.
+alive flags the client was told, when each vehicle last fired, its packed turret/gun
+angles, its public module state (properties 7-9) and the owner's crew injuries
+(Avatar method 16).
 """
 import math
 import struct
@@ -13,7 +15,7 @@ import unittest
 
 import numpy as np
 
-from solbreaker.battle import _observer_health, event_messages, present_vehicles, world_motion_messages
+from solbreaker.battle import CREW_DEVICES, _observer_health, event_messages, present_vehicles, world_motion_messages
 from solbreaker.rl.env import BlitzEnv, random_action
 from tests.rl_support import GAME, requires_game
 
@@ -30,7 +32,9 @@ class StreamDecoder:
         for _, v in present_vehicles(arena, player, include_phased=True):
             # spawn_messages encodes each participant with _observer_health.
             self.state[v.entity_id] = dict(visible=False, position=None, yaw=0., seen_at=None,
-                                           health=_observer_health(arena, player, v), alive=v.alive, fired_at=None)
+                                           health=_observer_health(arena, player, v), alive=v.alive, fired_at=None,
+                                           gun_packed=None, critical=(), destroyed=(), modifiers=())
+        self.injured = set()
         self.frame_tick = None
         self.patterns = {e: struct.pack('<I', e) for e in self.state}
 
@@ -50,7 +54,19 @@ class StreamDecoder:
                     row['alive'] = False
                 elif code == 59:                          # Vehicle method 0: showShooting
                     row['fired_at'] = now
+                elif code in (158 + 7, 158 + 8, 158 + 9):  # modifiers / critical / destroyed vector<u8>
+                    count = data[index + 7]
+                    devices = tuple(data[index + 8:index + 8 + count])
+                    row[{165: 'modifiers', 166: 'critical', 167: 'destroyed'}[code]] = devices
                 start = index + 1
+        own = self.player.vehicle_id
+        prefix = b'\x13' + bytes([59 + 16]) + struct.pack('<I', own)   # Avatar16 showVehicleDamageInfo
+        start = 0
+        while (index := data.find(prefix, start)) >= 0:
+            reason, extra = data[index + 6], data[index + 7]
+            if extra in CREW_DEVICES:
+                (self.injured.add if reason == 0 else self.injured.discard)(extra)
+            start = index + 1
         frame = arena.motion_frame
         if frame is None or frame.tick == self.frame_tick:
             return
@@ -68,6 +84,9 @@ class StreamDecoder:
                 i += 29
             elif op == 0x12:
                 number = data[i + 5] - 158
+                if number == 2:
+                    entity = struct.unpack_from('<I', data, i + 1)[0]
+                    self.state[entity]['gun_packed'] = bytes(data[i + 6:i + 6 + self.gun_bytes])
                 i += 6 + (self.gun_bytes if number == 2 else 2 if number == 4 else 0)
                 if number not in (2, 4):
                     raise AssertionError(f'Unexpected motion property {number}')
@@ -97,18 +116,21 @@ class ClientViewParityTests(unittest.TestCase):
 
             env.match.advance = advance
             rng = np.random.default_rng(4)
-            coverage = dict(hidden_enemy_steps=0, visible_enemy_steps=0, reappear=0, deaths=0, fired=0)
+            coverage = dict(hidden_enemy_steps=0, visible_enemy_steps=0, reappear=0, deaths=0, fired=0,
+                            module_states=0, injuries=0)
             previous = {}
             for step in range(STEPS):
                 obs, _, terminated, _, _ = env.step({s: random_action(rng, obs[s]) for s in obs})
                 for seat in seats:
                     view = env.views[seat].snapshot()
                     stream = decoders[seat].state
+                    self.assertEqual(view.pop('own_injured'), decoders[seat].injured, f'injuries at step {step}')
                     self.assertEqual(set(view), set(stream))
                     for entity, got in view.items():
                         want = stream[entity]
                         where = f'step {step} seat {seat} entity {entity}'
-                        for key in ('visible', 'seen_at', 'health', 'alive', 'fired_at'):
+                        for key in ('visible', 'seen_at', 'health', 'alive', 'fired_at', 'gun_packed',
+                                    'critical', 'destroyed', 'modifiers'):
                             self.assertEqual(got[key], want[key], f'{key} at {where}')
                         if want['position'] is not None:
                             np.testing.assert_allclose(got['position'], want['position'], rtol=0, atol=1e-3,
@@ -120,6 +142,9 @@ class ClientViewParityTests(unittest.TestCase):
                             if got['visible'] and previous.get((seat, entity)) is False:
                                 coverage['reappear'] += 1
                             previous[(seat, entity)] = got['visible']
+                coverage['module_states'] += sum(bool(r['critical'] or r['destroyed'] or r['modifiers'])
+                                                 for d in decoders.values() for r in d.state.values())
+                coverage['injuries'] += sum(len(d.injured) for d in decoders.values())
                 if terminated['__all__']:
                     break
             coverage['deaths'] = sum(not v.alive for v in arena.vehicles.values())
@@ -130,6 +155,47 @@ class ClientViewParityTests(unittest.TestCase):
             self.assertGreater(coverage['reappear'], 0, coverage)
             self.assertGreater(coverage['fired'], 0, coverage)
             print('parity coverage', coverage)
+        finally:
+            env.close()
+
+    def test_crew_injury_and_module_damage_reach_the_view_as_on_the_wire(self):
+        from solbreaker.rl.client_view import CREW_ROLES, OWN_FEATURES
+        env = BlitzEnv(GAME, shading=False)
+        try:
+            seat = (1, 0)
+            env.reset(23, 'rudniki', policy_seats=[seat])
+            arena = env.match.arena
+            decoder = StreamDecoder(arena, arena.players[env.match.accounts[seat]])
+            original = env.match.advance
+
+            def advance(ticks, on_tick=None):
+                def both(events):
+                    on_tick(events)
+                    decoder.on_tick(events)
+                return original(ticks, on_tick=both)
+
+            env.match.advance = advance
+            tank = arena.vehicles[env.match.seats[seat]]
+            crew = arena.crews[tank.entity_id]
+            gunner = next(p for p in crew.values() if p.spec.holder == 'gunner')
+            self.assertTrue(gunner.injure())
+            arena._crew_changed(tank, gunner, 0, arena.simulation_time)
+            engine = arena.engines[tank.entity_id]
+            engine.damage(engine.health)            # destroy the engine
+            arena._module_changed(tank, 31, 1, arena.simulation_time)
+            obs, *_ = env.step({})
+            view = env.views[seat].snapshot()
+            self.assertEqual(view.pop('own_injured'), decoder.injured)
+            self.assertEqual(decoder.injured, {gunner.spec.extra_health_index})
+            self.assertEqual(view[tank.entity_id]['destroyed'], decoder.state[tank.entity_id]['destroyed'])
+            self.assertIn(31, decoder.state[tank.entity_id]['destroyed'])
+            own = obs[seat]['own']
+            self.assertEqual(own.shape, (OWN_FEATURES,))
+            flags = dict(zip(CREW_ROLES, env.views[seat]._own(tank, arena.simulation_time)[-len(CREW_ROLES):]))
+            self.assertEqual(flags['gunner'], 1.)
+            self.assertEqual(flags['driver'], 0.)
+            # A wounded gunner halves turret traverse and aim speed (server rule).
+            self.assertEqual(arena._crew_role_factor(tank, 'gunner'), .5)
         finally:
             env.close()
 
