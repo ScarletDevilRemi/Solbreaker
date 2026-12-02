@@ -34,6 +34,7 @@ from .module_volumes import configure_scene
 from ..bot_roster import BOT_SCENE_FIELDS, TOP, BotVehicle, _bot_vehicle, vehicle_class
 from ..collision import CollisionScene
 from ..consumables import ConsumableState, resolve_loadout
+from ..loadout_effects import apply_definition
 from ..map_catalog import load_map_spec
 from ..sim_native import runtime_status
 from ..terrain import MapTerrain
@@ -50,6 +51,14 @@ HEAVIES = (('ussr', 'IS-7'), ('ussr', 'IS-4'), ('germany', 'E-100'), ('germany',
 DESTROYERS = (('usa', 'T110E4'), ('usa', 'T110E3'), ('ussr', 'Object268'))
 LIGHTS = (('uk', 'GB_Vickers_Light_105'), ('ussr', 'R132_T100LT'))
 CONSUMABLES = ('berserk', 'largeRepairkit', 'largeRecoverkit')
+# Standard competitive Tier X equipment (one choice per preset slot; every lineup tank
+# has the same 9-slot preset). Tank destroyers take the camouflage net instead of optics.
+EQUIPMENT = ('rammer', 'improvedBattleCompartment', 'coatedOptics', 'enhancedAimDrives', 'highQualityAssembly',
+             'improvedControls', 'aimingStabilizer', 'toolbox', 'perfectEquipment')
+TD_EQUIPMENT = EQUIPMENT[:2] + ('camouflageNet',) + EQUIPMENT[3:]
+# Provisions: the nation's improved ration, improved fuel and the protective kit
+# (safety_set: installable, but its effect is not modelled by the server yet).
+NATIONAL_FOOD = ('ration', 'chocolate', 'cocacola', 'ration_japan', 'ration_uk', 'ration_china')
 
 # Client RPC kinds (arena_commands.decode_input).
 RPC_READY, RPC_CONTROL, RPC_AIM_POINT, RPC_AIM_ANGLES = 135, 145, 149, 148
@@ -86,10 +95,26 @@ def tier_x_loadout(game, nation, name):
     shells = tuple(definition.inventory['shells'])
     if sum(shells[1::2]) != definition.weapon.ammo or len(shells) < 2:
         raise ValueError(f'Stock shell rack does not fill the gun: {nation}/{name}')
-    specs = tuple(resolve_loadout(Path(game), definition, dict(consumables=CONSUMABLES)))
+    loadout = equipment_loadout(Path(game), definition)
+    definition = apply_definition(Path(game), definition, loadout)
+    specs = tuple(resolve_loadout(Path(game), definition, loadout))
     if any(spec is None for spec in specs):
         raise ValueError(f'Consumables are not available for {nation}/{name}')
     return Loadout(definition, shells, specs, vehicle_class(Path(game), definition))
+
+
+def equipment_loadout(game, definition):
+    """Equipment, provisions and consumables for one stock Tier X seat."""
+    from ..catalog import load_catalog
+    from ..loadouts import COMPATIBLE
+    catalog = load_catalog(game)
+    allowed = {p.tag for p in catalog.provisions if catalog.provision_compatibility(
+        p.ident, definition.nation, definition.name, clip=definition.weapon.clip) == COMPATIBLE}
+    food = next((tag for tag in NATIONAL_FOOD if tag in allowed), None)
+    provisions = tuple(tag for tag in (food, 'improved_fuel', 'safety_set') if tag in allowed)
+    provisions += (None,) * (3 - len(provisions))
+    devices = TD_EQUIPMENT if vehicle_class(game, definition) == 'AT-SPG' else EQUIPMENT
+    return dict(devices=list(devices), unlocked=511, provisions=list(provisions), consumables=list(CONSUMABLES))
 
 
 class MapResources:
