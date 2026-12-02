@@ -1,0 +1,71 @@
+"""Run a trained ``Policy`` on live ``BlitzEnv``/``TeacherRecorder`` observations."""
+from __future__ import annotations
+
+import numpy as np
+import torch
+
+from .policy import ACTOR_KEYS, Policy
+from .teacher import _compact
+
+
+def batch_observations(observations, device):
+    """[obs, ...] (env format) -> model inputs with B = len, T = 1."""
+    rows = [_compact(o) for o in observations]
+    out = {}
+    for k in ('own', 'allies', 'enemies', 'local_terrain'):
+        out[k] = torch.from_numpy(np.stack([r[k] for r in rows]).astype(np.float32))
+    out['enemy_mask'] = torch.from_numpy(np.stack([np.asarray(o['enemy_mask'], bool) for o in observations]))
+    out['map'] = torch.from_numpy(np.stack([o['map'] for o in observations]).astype(np.float32))
+    out['shading'] = torch.from_numpy(np.stack([r['shading'] for r in rows]))
+    out['enemy_shading'] = torch.from_numpy(np.stack([r['enemy_shading'] for r in rows]))
+    return {k: v.unsqueeze(1).to(device) for k, v in out.items() if k in ACTOR_KEYS}
+
+
+class PolicyActor:
+    """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
+
+    def __init__(self, model, device='cpu', *, greedy=True, seed=0):
+        self.model = model.to(device).eval()
+        self.device = torch.device(device)
+        self.greedy = greedy
+        self.generator = torch.Generator(device='cpu').manual_seed(seed)
+        self.state = {}
+
+    @classmethod
+    def load(cls, path, device='cpu', **kw):
+        model = Policy()
+        model.load_state_dict(torch.load(path, map_location='cpu')['model'])
+        return cls(model, device, **kw)
+
+    def reset(self):
+        self.state = {}
+
+    def _pick(self, logits):
+        if self.greedy:
+            return logits.argmax(-1)
+        probs = logits.float().softmax(-1).cpu()
+        return torch.multinomial(probs.reshape(-1, probs.shape[-1]), 1, generator=self.generator).view(probs.shape[:-1]).to(logits.device)
+
+    @torch.no_grad()
+    def __call__(self, step, observations):
+        seats = sorted(observations)
+        if not seats:
+            return {}
+        x = batch_observations([observations[s] for s in seats], self.device)
+        h = torch.cat([self.state.get(s, torch.zeros(1, 1, 512, device=self.device)) for s in seats], 1)
+        feats, tokens, shade_map, h_next = self.model.core(x, h)
+        mask = x['enemy_mask']
+        out = self.model.heads(feats, tokens, shade_map, mask)
+        target = self._pick(out['target'])
+        out = self.model.heads(feats, tokens, shade_map, mask, target=target)
+        cell = self._pick(out['cell'])
+        out = self.model.heads(feats, tokens, shade_map, mask, target=target, cell=cell)
+        actions = {}
+        picks = {k: self._pick(out[k]) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
+        for i, seat in enumerate(seats):
+            self.state[seat] = h_next[:, i:i + 1]
+            a = {k: int(v[i, 0]) for k, v in picks.items()}
+            a['target'] = int(target[i, 0])
+            a['cell'] = int(cell[i, 0])
+            actions[seat] = a
+        return actions
