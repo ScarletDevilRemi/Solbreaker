@@ -28,7 +28,12 @@ from a read-only export in my scratch directory: 52 opening blocks x 4 games = 2
 lineups and both spawn sides per block, 8 training maps, 7 workers. Until it is shown clearly
 stronger, **the teacher is the stock bot**, and the pipeline below is built for it.
 
-Result: _running_.
+Result (ChatGPT engine, their `bot_elo_series`, 208 games, 52 blocks): **116 W / 59 D / 33 L, score
+0.70, Elo 247 (95 % interval 210-284, bootstrap over blocks; stock = 100)**. Clearly stronger by
+the brief's test. Strongly side-dependent: 84/15/5 (Elo 446) when spawning on side 1 but only
+32/44/28 (Elo 113, interval 63-164) on side 2, so most of the gain comes from one spawn side. Before
+switching the teacher I am re-measuring it in our engine (`evaluate --strategy win-seeking-pilot`,
+120 side-swapped games over the 8 training and 4 evaluation maps), since it was ported, not shared.
 
 **Recording teacher data** (`solbreaker/rl/teacher.py`). All 14 seats are stock bots. Each seat gets a
 `ClientView` (what a client in that seat would receive: same concealment rules as a policy seat; a
@@ -102,3 +107,5 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   when the features are uniform (no target shaded yet). Added a learned 144-cell prior. Fire: raised
   the positive weight from 10 to 30. Run 2 restarted from scratch.
 - 04:20 Win-seeking vs stock (ChatGPT engine), 150 of 208 games: 85 W / 43 D / 22 L (score 0.71).
+- 04:25 Win-seeking vs stock (ChatGPT engine), final 208 games: 116 W / 59 D / 33 L, Elo 247
+  [210, 284]; side 1 Elo 446, side 2 Elo 113. Our-engine check started (120 games, 5 workers).
