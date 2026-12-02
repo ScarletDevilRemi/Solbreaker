@@ -72,3 +72,25 @@ is somewhat higher than shown). View mode uses the kind 23 candidate above.
 4. Consumable slot order against the in-game HUD.
 5. Coverage counts include countdown and post-death time; restrict to alive in-battle steps when
    building a dataset.
+
+## How the sniper-view candidate (kind 23) was checked
+
+Offline only, from the decoded tables of all 535 replays (`solbreaker.rl.replay_qa records`); no
+playback or screen capture was used:
+
+1. Search: every record kind that appears only on the recorder's own stream, changes value during
+   a battle, and holds a small integer. Kind 23 (u32, values 0 and 1, rarely 0x80000000/0x80000001)
+   was the only one whose changes cluster around the recorder's own shots.
+2. Shots: the state at each own tracer (Avatar method 29) was read. State 0 holds 22.8 % of the
+   recorded time but 77.3 % of the shots (5 173 of 6 696). Players aim most shots in sniper view,
+   so state 0 = sniper fits; the reverse mapping would mean most shots are fired from 22.8 % of the
+   time spent in arcade view, which is implausible.
+3. Camera: 0x27 field 1 (camera pitch, established in stage 0) has median 0.7° in state 0 (a camera
+   at gun height, as in sniper view) and 9.4° in state 1 (a camera above and behind the tank, as in
+   arcade view). The distributions barely overlap (state 0 p90 4.4°, state 1 p10 2.5°).
+4. Zoom: kind 31 (float clustering at 27, 16.9 and 6.8) changes mostly while kind 23 is 0, consistent
+   with sniper zoom steps; not yet tied to exact zoom levels.
+
+Not yet done, and needed before "sniper vs arcade" is used as a label: play one replay in the client
+(the coordinator thread has the screen-capture approvals), note the times the view switches on
+screen, and check that kind 23 flips at those times (to within one record).
