@@ -16,7 +16,7 @@ are therefore lower bounds for an idle machine, and the scaling curve is flatten
 | 1 | Env runs through the client input path, client-equivalent observation, parity test passes | **Pass** (`tests/test_rl_env.py`, `tests/test_rl_client_view.py`) |
 | 2 | Same seed gives the same game | **Pass**: identical event and final-state hashes for full games across processes and hash seeds |
 | 3 | Battles/hour and decisions/hour recorded | **Done** (tables below) |
-| 4 | Shading implemented, timed, compared with client screenshots | Implemented and timed; 48x48 raster version matches the ray-cast reference pixel for pixel on 99.9 % of 1.04 M pixels (section 7.2). **Screenshot comparison not done**: needs headless-reproducible client shots (see section 4) |
+| 4 | Shading implemented, timed, compared with client screenshots | Implemented and timed; 48x48 raster version matches the ray-cast reference pixel for pixel on 99.9 % of 1.04 M pixels (section 7.2). First client comparison done on one replay frame (section 7.13): 7 of 7 measured hull-side cells agree; the wall and the turret top differ. More frames needed |
 | 5 | Replay aim record confirmed or refuted | **Partly confirmed, partly refuted**: aim point, camera yaw, turret/gun angles confirmed; the "zoom distance" field is refuted (it is camera pitch). Private-server confirmation replay not done (none exists) |
 
 ## 1. Headless arena (`solbreaker/rl/arena_factory.py`)
@@ -448,6 +448,8 @@ the machine's load was 15-33 from other jobs, median 117 s per game, 234 ticks/s
 - Team 1 share of decided games: 34 / 57 = **60 %** (two-sided binomial p = 0.19, not significant).
   No map is significant on its own; fort, 5-17 for team 2 before (p = 0.02), is now 15-17.
 - Endings: 160 timeouts (74 %), 47 eliminations, 10 captures. Stock bots still mostly draw.
+- **Done.** The owner accepted the 217 games as sufficient to show there is no side bias
+  (2 December 2026); the remaining 183 of the planned 400 will not be run.
 
 ### 7.11 Damage to a hidden enemy stays hidden
 
@@ -478,6 +480,100 @@ unseen tank on fire or broke its tracks showed on that enemy's card. Changed:
   snapshots.
 - Still open: a reconnect or practice respawn snapshot sends live HP and module
   state of every vehicle, concealed ones included (not used by the RL path).
+
+### 7.12 Throughput under an 80 % CPU cap
+
+Every launcher in `solbreaker.rl.benchmark` (and later training) now takes `--cpu-fraction`
+(default 0.8): at most floor(0.8 x 12 logical cores) = **9 worker processes**, each limited to one
+compute thread (`OMP`/`MKL`/`OpenBLAS`/`vecLib`/`numexpr` threads = 1, torch intra/inter-op threads
+= 1, the server's simulation helper threads off) and started at `nice` 10 so interactive apps win.
+A requested worker count above the cap is reduced, with a note on stderr. The GPU is not used yet. The plan for when a learner uses it: the
+same fraction applies, with one learner process counted as one of the 9 CPU slots and its batches
+sized so it does not hold the GPU continuously (macOS has no hard GPU quota, so this is enforced by
+pacing, and measured the same way). The command below, which runs
+whenever wanted, reports battles/hour, decisions/hour, the step-time split and the CPU actually
+used:
+
+```
+python -m solbreaker.rl.benchmark throughput --game "$G" --minutes 12 [--output run.json]
+```
+
+It runs the full env (7 random-policy seats against 7 stock bots, internal modules, Tier X
+equipment and provisions, 48x48 shading and enemy shading at the defaults) on rudniki, fort,
+desert_train and himmelsdorf in rotation; each worker plays whole battles back to back until the
+deadline. Run on 2 December 2026, machine otherwise quiet (load 3.0 at start):
+
+| Quantity | Value |
+|---|---|
+| Workers / wall time | 9 / 733 s |
+| Games (47 finished, 9 cut at the deadline) | 56 |
+| Aggregate ticks/s (per worker 95-280, median ~150) | **1083** |
+| Battles/hour (full 7-minute equivalents; real games often end sooner: 47 finished in 12 min) | **155** |
+| Decisions/hour (7 seats, 10 Hz) | **4.55 M** |
+| Step time: arena ticks / observation (of which shading / enemy shading) / input | 53 % / 45 % (24 % / 10 %) / 1.5 % |
+| CPU used by the benchmark processes, mean over the run | **71.5 %** of all cores |
+| Whole-machine CPU, sampled every 10 s: mean / max | 78 % / 91 % |
+| Peak resident memory per worker | 0.7-2.1 GB, growing over successive games |
+
+- The cap held: the benchmark itself used 71.5 % of the machine. The whole-machine samples include
+  my own single-process replay rebuild (section 7.13), which ran during part of the run, and other
+  apps; the 91 % peak was one 10-s sample.
+- Shading is now 34 % of the step (24 % own + 10 % enemy), down from 76 % in section 6 but still above
+  the 15 % target.
+- **Memory grows per worker** across games (probably the process-wide HE splash memo and the
+  per-model raster caches; not profiled yet); the 9 workers' peaks add up to 11.5 GB. On a 24 GB machine that is too much
+  for "still usable for light work" in long runs; recycling each worker every few games (or capping
+  the memo) is needed before training.
+
+### 7.13 Shading against the client's armour highlight (first pass, no screen control)
+
+The client frames are the ones GPT captured from the stock 11.22 Mac client
+(`../rat/runtime/tank-aware/replay-palette-pair/`, `basic.jpg` and `green-06.jpg`): replay
+`a2296c10…wotbreplay` (savanna), recorder T-22 SR, playback 1:23, 147 m.
+
+- **The target is a 121B, not the FV215b.** The red-outlined tank behind the wall carries the
+  nameplate "121B / A13R, 1850/1850" (above the building). The "FV215b 183 Starburst / Roger_342"
+  plate lower down belongs to a tank 320 m away on almost the same line of sight. The replay agrees:
+  at record time 88.4-89.4 s (playback 1:23 = record time - 5.36 s) the 121B (entity 136610780) is
+  parked 147-148 m from the recorder and the recorded aim point is on it; the FV215b is 320-330 m
+  away and driving.
+- **Rebuild** (`python -m solbreaker.rl.replay_scene`, new): both hulls at their 0x0A position and
+  yaw/pitch/roll, the T-22 SR's turret and gun at the 0x27 angles, the 121B's turret from its packed
+  property-2 angles, standard AP (HUD slot 1), 48x48 raster shading. The rebuilt gun points at the
+  recorded aim point within 0.02°, range 147.5 m (client shows 147 m).
+- **Projection into the client frame:** pinhole camera at the gun looking at the aim point; one
+  fitted parameter (focal length 18 100 px, i.e. an 8.1° horizontal field of view at 2560 px) from
+  the width of the client's red outline. The residual offset is 0.26° horizontally and 0.07°
+  vertically at t = 88.9 s (0.10°/0.05° at 88.6 s).
+- **Agreement:** of the 8 cells where the client's "Shoot at green" tint was measured as reliably
+  green, **7 of 7 on the hull side are penetrable in our shading**, at all three rebuilt times (88.6,
+  88.9, 89.2 s). The eighth, on the turret top, falls outside our silhouette: the client's outline
+  rises about 0.9 m above our armour model's top there (probably the commander's cupola and machine gun, which are
+  in the visual model, not in the armour model). The visible turret face is red in the client's
+  Basic view and 54 of the 58 visible turret pixels are not penetrable in ours.
+- **Disagreement:** the brick wall. Ours marks the whole left half of the tank occluded, including
+  the turret's left side, which the client shows above the wall. The wall is made of destructible
+  pieces: 493 of our 564 occluded pixels cross at least one, and a line through more than six props
+  is treated as blocked (`shading._MAX_PROPS`); our wall is also intact, while in the replay it is
+  already broken. The client's highlight is drawn on what is visible and ignores the wall's effect
+  on the shell.
+- Not tested yet: HE, the colorblind/other legends, chase view, other ranges and tanks. One frame of
+  one encounter is evidence for the geometry and the hull-side call, not a validation of the whole
+  shading.
+
+Figure: [docs/images/stage0-shading-vs-client.png](images/stage0-shading-vs-client.png) (client Basic,
+client Shoot at green, our shading projected into the same frame, our grid). Full outputs (per-time
+overlays, grids, JSON) are written to `runtime/replay-scene/` by:
+
+```
+python -m solbreaker.rl.replay_scene --game "$G" \
+  --replay ~/Downloads/'training replays'/a2296c10314808e43a1087a57865abc3.wotbreplay \
+  --time 88.6 88.9 89.2 --shooter ussr/R120_T22SR --target china/Ch25_121_mod_1971B \
+  --target-entity 136610780 --map savanna \
+  --screenshot ../rat/runtime/tank-aware/replay-palette-pair/basic.jpg --outline-region 500 515 1500 950 \
+  --reference-cells ../rat/runtime/tank-aware/replay-palette-pair/reference.json \
+  --out runtime/replay-scene/t22-121b-savanna
+```
 
 ## Tests
 
