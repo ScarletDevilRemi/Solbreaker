@@ -35,6 +35,8 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from .. import mad_games
@@ -95,7 +97,11 @@ class ClientView:
         self.arena = match.arena
         self.seat = seat
         self.entity = match.seats[seat]
-        self.player = self.arena.players[match.accounts[seat]]
+        account = match.accounts.get(seat)
+        # A stock-bot seat has no client; its view is what a client in that seat would
+        # receive (used to record teacher demonstrations from every seat).
+        self.player = (self.arena.players[account] if account is not None
+                       else SimpleNamespace(team=seat[0], account_id=None))
         self.team = self.player.team
         self.cards = cards                      # entity -> card list (static, client-local)
         self.terrain = terrain
