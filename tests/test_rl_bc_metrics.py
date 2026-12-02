@@ -49,5 +49,61 @@ class BcMetricTests(unittest.TestCase):
         self.assertTrue(np.isfinite(good) and good < bad)
 
 
+def _fake_game(path, windows=3, steps=10, seed=0):
+    """A tiny per-game file in the teacher's format (shapes shrunk)."""
+    from solbreaker.rl.bc import EXTRA, FIELDS, HEADS, META
+    from solbreaker.rl.teacher import DYNAMIC_MAP, STATIC_MAP
+    rng = np.random.default_rng(seed)
+    n = windows * steps
+    arrays = dict(own=rng.random((n, 4)).astype(np.float16), allies=rng.random((n, 6, 4)).astype(np.float16),
+                  enemies=rng.random((n, 7, 4)).astype(np.float16), enemy_mask=np.ones((n, 7), bool),
+                  local_terrain=rng.random((n, 5, 4, 4)).astype(np.float16),
+                  map_dynamic=rng.integers(0, 255, (n, len(DYNAMIC_MAP), 4, 4), dtype=np.uint8),
+                  shading=rng.integers(0, 4, (n, 8, 8), dtype=np.uint8),
+                  enemy_shading=rng.integers(0, 4, (n, 7, 4, 4), dtype=np.uint8))
+    assert set(arrays) == set(FIELDS)
+    for k in (*HEADS, *EXTRA):
+        arrays['label_' + k] = np.zeros(n, np.int16)
+    arrays['label_drive'] = np.arange(n, dtype=np.int16) + 100 * seed    # row identity
+    arrays['meta_window'] = np.repeat(np.arange(windows), steps).astype(np.int32)
+    arrays['meta_step'] = np.tile(np.arange(steps), windows).astype(np.int32)
+    arrays['meta_seat'] = np.zeros(n, np.int32)
+    arrays['meta_team'] = np.ones(n, np.int32)
+    assert {'meta_' + k for k in META} <= set(arrays)
+    arrays['static_map'] = rng.random((len(STATIC_MAP), 4, 4)).astype(np.float16)
+    np.savez_compressed(path, **arrays)
+
+
+class GameStreamTests(unittest.TestCase):
+    def test_batches_are_contiguous_windows_and_the_buffer_rotates(self):
+        import tempfile
+        from pathlib import Path
+        from solbreaker.rl.bc import GameStream, game_files, split_games
+        with tempfile.TemporaryDirectory() as d:
+            for g in range(6):
+                _fake_game(Path(d) / f'm-{g}.npz', seed=g)
+            paths = game_files([d])
+            train, held = split_games(paths, .15)
+            self.assertEqual(len(held), 1)
+            self.assertFalse(set(train) & set(held))
+            stream = GameStream(train, 4, np.random.default_rng(0), buffer=2, refresh=1)
+            seen = set()
+            for _ in range(40):
+                obs, labels, valid = stream.batch(5)
+                self.assertEqual(obs['own'].shape[:2], (5, 4))
+                self.assertEqual(obs['map'].shape[2], 10)
+                y = labels['drive']
+                for b in range(5):
+                    rows = y[b][valid[b]]
+                    # Consecutive steps of one window of one game: ids increase by one.
+                    self.assertTrue((np.diff(rows) == 1).all())
+                    seen.add(int(rows[0]) // 100)
+                if stream._thread is not None:
+                    stream._thread.join()
+            self.assertGreater(len(seen), 2)          # rotation brought in games beyond the first two
+            chunks = list(GameStream(held, 4, np.random.default_rng(1), buffer=1).sequential())
+            self.assertEqual(len(chunks), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

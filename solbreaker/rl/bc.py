@@ -106,17 +106,32 @@ class Windows:
         self.labels = {k: np.load(d / f'label_{k}.npy', mmap_mode='r') for k in (*HEADS, *EXTRA)}
         self.static = np.load(d / 'static_map.npy')
         self.game = np.load(d / 'meta_game.npy')
-        window = np.load(d / 'meta_window.npy')
-        step = np.load(d / 'meta_step.npy')
-        keep = np.isin(self.game, list(games))
+        self._index(np.load(d / 'meta_window.npy'), np.load(d / 'meta_step.npy'), np.isin(self.game, list(games)),
+                    length, rng)
+
+    @classmethod
+    def from_game_file(cls, path, length, rng):
+        """One per-game ``.npz`` (as the teacher writes it), loaded into memory."""
+        self = cls.__new__(cls)
+        self.d = Path(path)
+        with np.load(path) as z:
+            self.arrays = {k: z[k] for k in FIELDS}
+            self.labels = {k: z['label_' + k] for k in (*HEADS, *EXTRA)}
+            self.static = z['static_map'][None]
+            window, step = z['meta_window'], z['meta_step']
+        self.game = np.zeros(len(window), np.int64)
+        self._index(window, step, np.ones(len(window), bool), length, rng)
+        return self
+
+    def _index(self, window, step, keep, length, rng):
         rows = np.flatnonzero(keep)
         order = rows[np.lexsort((step[rows], window[rows]))]
         w = window[order]
         bounds = np.flatnonzero(np.diff(w)) + 1
-        self.chunks = [c for c in np.split(order, bounds) if len(c) >= 2]
+        chunks = [c for c in np.split(order, bounds) if len(c) >= 2]
         # Split windows where a step is skipped (tank died, or recording resumed).
         out = []
-        for c in self.chunks:
+        for c in chunks:
             gaps = np.flatnonzero(np.diff(step[c]) != 1) + 1
             out += [p for p in np.split(c, gaps) if len(p) >= 2]
         self.chunks = out
@@ -161,6 +176,86 @@ class Windows:
         obs['map'] = full
         labels = {k: np.asarray(self.labels[k][sorted_rows])[inverse].reshape(B, T) for k in (*HEADS, *EXTRA)}
         return obs, labels, valid
+
+
+class GameStream:
+    """Training batches straight from per-game ``.npz`` files, without a consolidated copy.
+
+    Holds ``buffer`` decompressed games in memory and samples chunks uniformly from them;
+    every ``refresh`` batches one buffered game is swapped for a random other game, loaded
+    in a background thread. ``sequential`` walks the games in order (for evaluation).
+    """
+
+    def __init__(self, paths, length, rng, buffer=12, refresh=8):
+        import threading
+        self.paths = [Path(p) for p in paths]
+        self.length, self.rng, self.refresh = length, rng, refresh
+        self.buffer = [Windows.from_game_file(p, length, rng)
+                       for p in rng.permutation(self.paths)[:min(buffer, len(self.paths))]]
+        self.loaded = {g.d for g in self.buffer}
+        self.rows = None                      # unknown without reading every file
+        self.batches = 0
+        self._next = None
+        self._thread = None
+        self._lock = threading.Lock()
+
+    def _load_next(self):
+        rest = [p for p in self.paths if p not in self.loaded]
+        if not rest:
+            return
+        game = Windows.from_game_file(rest[int(self.rng.integers(len(rest)))], self.length, self.rng)
+        with self._lock:
+            self._next = game
+
+    def _rotate(self):
+        import threading
+        with self._lock:
+            ready, self._next = self._next, None
+        if ready is not None:
+            out = int(self.rng.integers(len(self.buffer)))
+            self.loaded.discard(self.buffer[out].d)
+            self.buffer[out] = ready
+            self.loaded.add(ready.d)
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._load_next, daemon=True)
+            self._thread.start()
+
+    def batch(self, size):
+        self.batches += 1
+        if self.batches % self.refresh == 0 and len(self.paths) > len(self.buffer):
+            self._rotate()
+        weights = np.array([len(g.chunks) for g in self.buffer], float)
+        picks = self.rng.choice(len(self.buffer), size=size, p=weights / weights.sum())
+        parts = [self.buffer[g].batch(int((picks == g).sum())) for g in np.unique(picks)]
+        obs = {k: np.concatenate([p[0][k] for p in parts]) for k in parts[0][0]}
+        labels = {k: np.concatenate([p[1][k] for p in parts]) for k in parts[0][1]}
+        return obs, labels, np.concatenate([p[2] for p in parts])
+
+    def sequential(self, max_chunks=None):
+        left = max_chunks
+        for path in self.paths:
+            game = Windows.from_game_file(path, self.length, self.rng)
+            for item in game.sequential(left):
+                yield item
+            if left is not None:
+                left -= min(left, len(game.chunks))
+                if left <= 0:
+                    return
+
+
+def game_files(data):
+    """``--data`` entries (directories of per-game ``.npz`` files, or files) -> sorted paths."""
+    paths = []
+    for entry in data:
+        e = Path(entry)
+        paths += sorted(e.glob('*.npz')) if e.is_dir() else [e]
+    return sorted(paths, key=lambda p: (p.parent.name, p.name))
+
+
+def split_games(paths, validation):
+    """Held-out games: every round(1/validation)-th file (by name), as the memmap path does."""
+    held = set(paths[::max(2, int(round(1 / validation)))]) if len(paths) > 1 else set()
+    return [p for p in paths if p not in held] or paths, sorted(held) or paths
 
 
 def to_torch(obs, labels, valid, device):
@@ -311,10 +406,15 @@ def _held_out(checkpoint, directory, device):
     from .policy import Policy
     state = torch.load(checkpoint, map_location='cpu')
     args = state['args']
-    d = Path(directory)
-    games = sorted(set(np.load(d / 'meta_game.npy').tolist()))
-    held = sorted(set(games[::max(2, int(round(1 / args['validation'])))])) or games
-    data = Windows(d, held, args['length'], np.random.default_rng(1))
+    entries = list(directory) if isinstance(directory, (list, tuple)) else [directory]
+    if len(entries) == 1 and (Path(entries[0]) / 'meta_game.npy').exists():
+        d = Path(entries[0])
+        games = sorted(set(np.load(d / 'meta_game.npy').tolist()))
+        held = sorted(set(games[::max(2, int(round(1 / args['validation'])))])) or games
+        data = Windows(d, held, args['length'], np.random.default_rng(1))
+    else:
+        _, held = split_games(game_files(entries), args['validation'])
+        data = GameStream(held, args['length'], np.random.default_rng(1), buffer=1)
     model = Policy()
     model.load_state_dict(state['model'])
     model.to(device).eval()
@@ -354,13 +454,18 @@ def train(args):
     from .policy import Policy, parameter_count
     torch.set_num_threads(1)
     device = torch.device('mps' if torch.backends.mps.is_available() and not args.cpu else 'cpu')
-    d = Path(args.data)
-    games = sorted(set(np.load(d / 'meta_game.npy').tolist()))
     rng = np.random.default_rng(args.seed)
-    held = set(games[::max(2, int(round(1 / args.validation)))]) if len(games) > 1 else set()
-    train_games = [g for g in games if g not in held] or games
-    data = Windows(d, train_games, args.length, rng)
-    val = Windows(d, sorted(held) or games, args.length, np.random.default_rng(1))
+    if len(args.data) == 1 and (Path(args.data[0]) / 'meta_game.npy').exists():
+        d = Path(args.data[0])
+        games = sorted(set(np.load(d / 'meta_game.npy').tolist()))
+        held = set(games[::max(2, int(round(1 / args.validation)))]) if len(games) > 1 else set()
+        train_games = [g for g in games if g not in held] or games
+        data = Windows(d, train_games, args.length, rng)
+        val = Windows(d, sorted(held) or games, args.length, np.random.default_rng(1))
+    else:
+        train_games, held = split_games(game_files(args.data), args.validation)
+        data = GameStream(train_games, args.length, rng, buffer=args.buffer_games)
+        val = GameStream(held, args.length, np.random.default_rng(1), buffer=1)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -431,13 +536,15 @@ def main(argv=None):
     c.add_argument('--output', required=True)
     f = sub.add_parser('fire-threshold')
     f.add_argument('--checkpoint', required=True)
-    f.add_argument('--data', required=True)
+    f.add_argument('--data', required=True, nargs='+')
     f.add_argument('--write', action='store_true', help='store the F1-best threshold in the checkpoint')
     e = sub.add_parser('evaluate')
     e.add_argument('--checkpoint', required=True)
-    e.add_argument('--data', required=True)
+    e.add_argument('--data', required=True, nargs='+')
     t = sub.add_parser('train')
-    t.add_argument('--data', required=True)
+    t.add_argument('--data', required=True, nargs='+',
+                   help='a consolidated directory, or directories/files of per-game .npz')
+    t.add_argument('--buffer-games', type=int, default=12, help='games held in memory (per-game input)')
     t.add_argument('--output', required=True)
     t.add_argument('--minutes', type=float, default=55.)
     t.add_argument('--checkpoint-minutes', type=float, default=10.)
