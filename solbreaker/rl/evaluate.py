@@ -1,0 +1,154 @@
+"""Closed-loop evaluation of a policy checkpoint against stock bots, side-swapped.
+
+Each pair is one (map, seed): the mirrored seeded lineup is played twice, with the
+policy controlling team 1 and then team 2 (all 7 seats, through ``BlitzEnv``, i.e. the
+client RPC path); the other team is stock. A win scores 1, a draw 0.5, a loss 0.
+
+``elo`` fits stock-anchored ratings (stock = 100, 400-point logistic scale) by maximum
+likelihood, treating a draw as half a win, with a 95% interval from a bootstrap over
+pairs (games of a pair share map and lineup, so they are resampled together).
+
+Workers are separate processes, one game each (memory is returned after every game),
+at most ``floor(cpu_fraction x cores)`` at a time, niced, one compute thread each.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+
+from .benchmark import CPU_FRACTION, worker_budget
+from .pool import run_tasks
+
+TRAIN_MAPS = ('rudniki', 'fort', 'desert_train', 'canyon', 'pliego', 'lumber', 'skit', 'faust')
+EVAL_MAPS = ('holland', 'lagoon', 'erlenberg', 'himmelsdorf')
+
+
+def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True):
+    """One game; returns its outcome row."""
+    from .actor import PolicyActor
+    from .env import BlitzEnv
+    started = time.perf_counter()
+    actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed)
+    seats = [(policy_team, s) for s in range(7)]
+    env = BlitzEnv(game, minutes=minutes, cache_resources=False)
+    try:
+        obs = env.reset(seed, map_key, None, seats)
+        done, info, step = False, {}, 0
+        alive = lambda seat: env.match.arena.vehicles[env.match.seats[seat]].alive
+        while not done:
+            actions = actor(step, {s: o for s, o in obs.items() if alive(s)})
+            obs, _, terms, _, info = env.step(actions)
+            done = terms['__all__']
+            step += 1
+        winner = info.get('winner') or 0
+        score = .5 if winner == 0 else float(winner == policy_team)
+        tally = info.get('tally', {})
+        dealt = sum(row['damage_dealt'] for seat, row in tally.items() if seat[0] == policy_team)
+        received = sum(row['damage_dealt'] for seat, row in tally.items() if seat[0] != policy_team)
+        return dict(map=map_key, seed=seed, policy_team=policy_team, winner=winner, score=score,
+                    finish_reason=info.get('finish_reason'), steps=step, damage_dealt=dealt,
+                    damage_received=received, seconds=round(time.perf_counter() - started, 1))
+    finally:
+        env.close()
+
+
+def elo(scores_by_pair, anchor=100., iterations=2000, seed=0):
+    """Stock-anchored Elo from per-pair score lists (one opponent: closed-form MLE)."""
+    flat = [s for pair in scores_by_pair for s in pair]
+    n = len(flat)
+
+    def rating(total, count):
+        p = min(max(total / count, .5 / count), 1 - .5 / count)      # avoid infinite ratings at 0 or 100 %
+        return anchor + 400 * math.log10(p / (1 - p))
+
+    if not n:
+        return dict(elo=None, n=0)
+    point = rating(sum(flat), n)
+    rng = np.random.default_rng(seed)
+    pairs = [np.asarray(p, float) for p in scores_by_pair]
+    boot = []
+    for _ in range(iterations):
+        pick = rng.integers(len(pairs), size=len(pairs))
+        sample = np.concatenate([pairs[i] for i in pick])
+        boot.append(rating(sample.sum(), len(sample)))
+    lo, hi = np.percentile(boot, [2.5, 97.5])
+    w = sum(1 for s in flat if s == 1.)
+    d = sum(1 for s in flat if s == .5)
+    return dict(elo=round(point, 1), ci95=[round(float(lo), 1), round(float(hi), 1)], n=n,
+                wins=w, draws=d, losses=n - w - d, score=round(sum(flat) / n, 4))
+
+
+def summarize(rows):
+    pairs = {}
+    for r in rows:
+        pairs.setdefault((r['map'], r['seed']), []).append(r['score'])
+    out = dict(overall=elo(list(pairs.values())))
+    for side in (1, 2):
+        out[f'policy_team_{side}'] = elo([[r['score']] for r in rows if r['policy_team'] == side])
+    by_map = {}
+    for (m, _), scores in pairs.items():
+        by_map.setdefault(m, []).append(scores)
+    out['by_map'] = {m: elo(v) for m, v in sorted(by_map.items())}
+    return out
+
+
+def run(args):
+    workers = min(args.workers or worker_budget(args.cpu_fraction), worker_budget(args.cpu_fraction))
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    done = set()
+    if out.exists():
+        rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+        done = {(r['map'], r['seed'], r['policy_team']) for r in rows}
+    jobs = []
+    for i in range(args.pairs):
+        map_key = args.maps[i % len(args.maps)]
+        seed = args.seed + i
+        for team in (1, 2):
+            if (map_key, seed, team) not in done:
+                jobs.append((map_key, seed, team))
+    print(json.dumps(dict(checkpoint=args.checkpoint, games=len(jobs), workers=workers)), flush=True)
+    tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
+                  minutes=args.minutes, greedy=not args.sample) for m, s, t in jobs]
+    with out.open('a') as f:
+        for task, row, error in run_tasks('solbreaker.rl.evaluate:play', tasks, workers):
+            if error is not None:
+                print(json.dumps(dict(error=error, map=task['map_key'], seed=task['seed'],
+                                      policy_team=task['policy_team'])), flush=True)
+                continue
+            row['checkpoint'] = str(args.checkpoint)
+            rows.append(row)
+            f.write(json.dumps(row) + '\n')
+            f.flush()
+            print(json.dumps(dict(done=len(rows), **{k: row[k] for k in ('map', 'seed', 'policy_team', 'score')})),
+                  flush=True)
+    summary = summarize(rows)
+    Path(str(out) + '.summary.json').write_text(json.dumps(summary, indent=1))
+    print(json.dumps(summary['overall']), flush=True)
+    return summary
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--game', required=True)
+    p.add_argument('--checkpoint', required=True)
+    p.add_argument('--pairs', type=int, default=24)
+    p.add_argument('--maps', nargs='+', default=list(EVAL_MAPS))
+    p.add_argument('--seed', type=int, default=910000)
+    p.add_argument('--minutes', type=float, default=7)
+    p.add_argument('--workers', type=int)
+    p.add_argument('--cpu-fraction', type=float, default=CPU_FRACTION)
+    p.add_argument('--sample', action='store_true', help='sample actions instead of greedy')
+    p.add_argument('--output', required=True, help='games .jsonl (resumable)')
+    run(p.parse_args(argv))
+
+
+if __name__ == '__main__':
+    main()
