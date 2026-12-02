@@ -2,8 +2,8 @@
 import yaml
 
 MACOS_BATTLE_NOTICE = (
-    'Бои для клиента macOS 11.22 пока недоступны. Используйте ангар или откройте реплей в лаунчере Solbreaker.',
-    'Live battles are unavailable for macOS client 11.22. Use the garage or open a replay in the Solbreaker launcher.',
+    'Бои для этой сборки macOS пока недоступны. Используйте ангар или откройте реплей в лаунчере Solbreaker.',
+    'Live battles are unavailable for this Mac build. Use the garage or open a replay in the Solbreaker launcher.',
 )
 BATTLE_REFUSAL_LABEL = 'JOIN_FAILURE_WRONG_ARENA_STATE'
 

@@ -157,6 +157,8 @@ def _options(maps, overrides, previous=None):
     _number('decision_seconds', config['decision_seconds'], 1., 30.)
     _credit_settings(config)
     combat_controller(config)
+    if type(config.get('search_curriculum', False)) is not bool:
+        raise ValueError('search_curriculum must be boolean')
     if config['device'] not in ('cpu', 'mps', 'cuda'):
         raise ValueError('Choose cpu, mps or cuda for neural training')
     if config['frozen_neural_opponent'] not in ('sample', 'greedy'):
@@ -200,6 +202,9 @@ def _initialize(root, game, config, position_path, capture_route_path, initial_p
                  combat_sources_sha256=_combat_sources(),
                  rng=np.random.default_rng(config['seed']).bit_generator.state,
                  outcomes={'wins': 0, 'draws': 0, 'losses': 0})
+    if config.get('search_curriculum'):
+        from .neural_search_rewards import fingerprint
+        state['search_reward_sha256'] = fingerprint()
     _save(root / 'state.json', state)
     return state
 
@@ -235,6 +240,8 @@ def _make_plan(state, size):
                 position=state['position'], capture_routes=state['capture_routes'], cases=cases)
     if 'combat_controller' in cfg:
         plan.update(combat_controller=combat_controller(cfg), combat_sources_sha256=state['combat_sources_sha256'])
+    if cfg.get('search_curriculum'):
+        plan['search_reward_sha256'] = state['search_reward_sha256']
     return plan
 
 
@@ -366,9 +373,21 @@ def _apply_update(root, cfg, plan, experiences):
     rng = _generator(plan['rng_for_update'])
     start = time.monotonic()
     credit = _credit_settings(cfg)
+    search_stats = {}
+    if cfg.get('search_curriculum'):
+        from .neural_search_rewards import discovery_credit, fingerprint
+        if plan.get('search_reward_sha256') != fingerprint():
+            raise ValueError('Search reward differs from the frozen training plan')
+        shaped = []
+        search_stats['search_rewards'] = []
+        for index, episode in enumerate(experiences, start=plan['start_matches']):
+            training_episode, credit_summary = discovery_credit(episode, index)
+            shaped.append(training_episode)
+            search_stats['search_rewards'].append(credit_summary)
+        experiences = shaped
     stats = update_ppo(policy, optimizer, experiences, rng, epochs=cfg['epochs'], **credit)
     elapsed = time.monotonic() - start
-    return policy.to_bytes(), optimizer_to_bytes(policy, optimizer), rng.bit_generator.state, dict(stats, **credit), elapsed
+    return policy.to_bytes(), optimizer_to_bytes(policy, optimizer), rng.bit_generator.state, dict(stats, **credit, **search_stats), elapsed
 
 
 def replay_update(run_dir, *, device=None):
@@ -489,7 +508,7 @@ def _cumulative(root, state, metrics):
     return cumulative
 
 
-def _batch_work(root, game, state, workers, progress, directory, number, plan, timing):
+def _batch_work(root, game, state, workers, progress, directory, number, plan, timing, room_limit=None):
     pending = [case for case in plan['cases'] if not _case_path(directory, case['index']).exists()]
     if progress:
         progress(f"Update {number} · {len(plan['cases']) - len(pending)}/{len(plan['cases'])} games already saved")
@@ -503,7 +522,11 @@ def _batch_work(root, game, state, workers, progress, directory, number, plan, t
             progress(f"Game {case['index'] + 1} · {case['map']} · {case['opponent']} · "
                      f"score {row['score']:g} · {row['simulation_wall_seconds']:.2f}s")
     if tasks:
-        _run_jobs(tasks, min(workers, len(tasks)), completed)
+        if room_limit is None:
+            _run_jobs(tasks, min(workers, len(tasks)), completed)
+        else:
+            from .neural_room_scheduler import adaptive_rooms
+            adaptive_rooms(_collect, tasks, workers, room_limit=room_limit, on_result=completed)
     current_collection_seconds = time.monotonic() - current_collection_started
     timing.mark('other')
     experience, receipts = _read_games(directory, plan)
@@ -552,7 +575,7 @@ def _batch_work(root, game, state, workers, progress, directory, number, plan, t
     return next_state
 
 
-def _one_batch(root, game, state, workers, matches, progress, started):
+def _one_batch(root, game, state, workers, matches, progress, started, room_limit=None):
     cfg = state['configuration']
     number = state['updates'] + 1
     directory = _batch_path(root, number)
@@ -571,7 +594,7 @@ def _one_batch(root, game, state, workers, matches, progress, started):
         _save(plan_file, plan)
     timing = _BatchTiming(directory, started, existed)
     try:
-        return _batch_work(root, game, state, workers, progress, directory, number, plan, timing)
+        return _batch_work(root, game, state, workers, progress, directory, number, plan, timing, room_limit)
     except BaseException:
         timing.mark(None)
         raise
@@ -624,13 +647,16 @@ def request_stop(run_dir):
 def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=None, updates=None, matches=None,
           position_path=None, capture_route_path=None, initial_policy=None, resume=False, device=None,
           learning_rate=None, epochs=None, decision_seconds=None, snapshot_every=None, gamma=None,
-          gae_lambda=None, frozen_neural_opponent=None, combat_controller=None, progress=print):
+          gae_lambda=None, frozen_neural_opponent=None, combat_controller=None, search_curriculum=None,
+          progress=print, on_commit=None, room_limit=None):
     """Train to an absolute match/update target, or until interrupted when neither is given.
 
     A committed state.json references immutable policy/Adam bytes and the NumPy training RNG.
     The next batch plan and its completed games survive interruptions. Resume reuses them in
     schedule order regardless of worker completion order. An explicitly shortened last batch
     takes a PPO step with those games before committing the requested match target.
+    An optional on_commit(state) callback can yield control after a complete batch by returning true.
+    room_limit(active, cap) optionally controls room admission in the coordinator.
     """
     started = time.monotonic()
     from .map_cache import _try_lock
@@ -657,15 +683,25 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
     overrides = dict(seed=seed, games_per_update=games_per_update, device=device, learning_rate=learning_rate,
                      epochs=epochs, decision_seconds=decision_seconds, snapshot_every=snapshot_every,
                      gamma=gamma, gae_lambda=gae_lambda, frozen_neural_opponent=frozen_neural_opponent,
-                     combat_controller=combat_controller)
+                     combat_controller=combat_controller, search_curriculum=search_curriculum)
     with lease:
         if not resume and any(x != lock_path for x in root.iterdir()):
             raise ValueError('Training output already exists. Use resume for an existing training run.')
         with _training_session(root) as stop, _worker_environment():
+            def capacity(active, cap):
+                limit = room_limit(active, cap)
+                # A standalone stop promises to commit the current batch. Allow its
+                # remaining rooms to finish serially even if host load stays high.
+                return 1 if limit == 0 and stop.exists() else limit
+
             if resume:
                 state = read_checkpoint(root)
                 _options(maps, overrides, state['configuration'])
                 _verify_combat_sources(state['configuration'], state.get('combat_sources_sha256'))
+                if state['configuration'].get('search_curriculum'):
+                    from .neural_search_rewards import fingerprint
+                    if state.get('search_reward_sha256') != fingerprint():
+                        raise ValueError('Search reward differs from the saved run')
                 _same_inputs(root, state, game, position_path, capture_route_path, initial_policy)
                 _clean(root, state, startup=True)
             else:
@@ -674,6 +710,9 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
             while (matches is None or state['matches'] < matches) and (updates is None or state['updates'] < updates):
                 if stop.exists():
                     break
-                state = _one_batch(root, game, state, workers, matches, progress, started)
+                state = _one_batch(root, game, state, workers, matches, progress, started,
+                                   capacity if room_limit is not None else None)
+                if on_commit is not None and on_commit(state):
+                    break
                 started = time.monotonic()
     return state

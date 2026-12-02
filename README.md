@@ -3,7 +3,8 @@
 ![Solbreaker](solbreaker/assets/launcher-cover.png)
 
 A self-hosted multiplayer tank server with a desktop launcher and terminal interface.
-The native Mac port uses Blitz **11.22.189_7407163** from the Mac App Store.
+The native Mac port supports live local battles with the Mac App Store build
+**11.21.220_7376181**. Build **11.22.189_7407163** supports the garage and replay playback.
 The Windows and Proton game adapters use **11.21.0.1235_7376187**.
 
 <!-- release-download:start -->
@@ -39,9 +40,9 @@ in the garage. The game remembers your selection.
 
 ### macOS
 
-Use the fork's **feat/macos-port** branch for the native Finder launcher,
-terminal interface, server and local game copy. The upstream 0.4.1 release
-downloads serve Windows and Linux. [macOS porting branch](https://github.com/ScarletDevilRemi/Solbreaker/tree/feat/macos-port).
+Build from this checkout for the native Finder launcher, terminal interface,
+server and private game copy. The upstream 0.4.1 release downloads serve
+Windows and Linux.
 
 For a first build, use macOS 14 or newer for the desktop launcher, Xcode
 Command Line Tools, native CPython 3.12 and Rust 1.85 or newer. On Intel,
@@ -52,9 +53,10 @@ run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and start
 1. Double-click **launch-gui.command** in Finder. The first run prepares the
    Python environment and builds **runtime/Solbreaker.app**. You can open
    that app directly on later runs. Keep it with this checkout.
-2. On **Game**, check **Game resources**. The launcher detects the supported
-   **World of Tanks Blitz.app** in Applications. Use **Choose app…** for a
-   different location. **Local game copy** defaults to `lab-client`.
+2. On **Game**, check **Game resources**. For live battles, select your copy
+   of **World of Tanks Blitz.app 11.21.220**. If you have it in a personal
+   backup, restore it to a separate folder and use **Choose app…**. Give each
+   build its own server state and **Local game copy** folders.
 3. Click **Prepare server**, then **Prepare game copy**. The launcher shows
    progress in **Logs** and returns to **Game** when each operation succeeds.
    The server stores accounts and keys in `data`. Client preparation verifies
@@ -92,17 +94,19 @@ command with your replay path.
 .venv/bin/python -m solbreaker launch-client --lab lab-client --replay "/path/to/match.wotbreplay"
 ```
 
-For terminal setup of a fresh local server and game copy, run these commands
-from the checkout. Omit `--client lab-client` for a dedicated server.
+For terminal setup of a live 11.21.220 game, substitute the path to your
+restored app and choose fresh state and client folders. Omit the `--client`
+option for a dedicated server.
 
 ```sh
-./setup.sh --game "/Applications/World of Tanks Blitz.app" --state data --client lab-client
-./start-server.sh --state data --log-file data/server.log
+./setup.sh --game "/path/to/restored/World of Tanks Blitz.app" --state data-11.21 --client lab-client-11.21
+./start-server.sh --state data-11.21 --log-file data-11.21/server.log
 ```
 
-For an existing 11.22 host, prepare or refresh just the local game copy
-with the first command below. With the server running, use the second
-command in a separate terminal to open the game.
+For an existing host, select the same pinned build used to prepare its
+server state. This example uses an installed 11.22.189 app and the default
+folders. With the server running, use the second command in a separate
+terminal to open the game.
 
 ```sh
 .venv/bin/python -m solbreaker prepare-client --game "/Applications/World of Tanks Blitz.app" --output lab-client --connection data/connection.json
@@ -114,21 +118,75 @@ the terminal. To host for Windows or Proton, select the compatible Windows
 11.21 Steam depot in **Game resources** and prepare a server with that build.
 Update the macOS port from its Git branch.
 
-On Apple Silicon, a local account signed in through the native game and
-entered the 3D garage. **Live battles are unavailable in the 11.22 Mac
-client.** The first standard match on Mines returned to the garage during
-loading because the client could not read the server’s 11.21 `Avatar`
-fields. The server now declines battle starts from the garage and training
-rooms, and attempts to rejoin a live battle, before loading the arena.
-The live battle adapter still needs the 11.22 Avatar and Vehicle property
-and method definitions. [Compatibility findings](docs/SOURCES.md).
-In the native game, the player dismissed the battle notice and selected the
-M48 Patton in the garage. Two players then signed into separate native game
-windows and joined opposing teams in the same Mines Encounter training room.
-Both clients showed the two teams. Clicking **Ready** on the guest updated
-the host's roster, and the room list showed **2/20** players.
+On Apple Silicon, **11.21.220** loaded a live 7×7 Encounter battle on
+Middleburg. The player entered in an M48 Patton with six allied bots and seven
+opponents. The server accepted the player's controls, and the game's battle
+HUD showed the score changing from 1–0 to 6–3. [Compatibility findings](docs/SOURCES.md#game-compatibility-research)
+
+On **11.22.189**, two players signed into separate native windows and joined
+opposing teams in the same Mines training room. Both windows showed the
+rosters and Ready status. The server declines battle starts and reconnects
+on that build because its live Avatar and Vehicle protocol is incompatible.
 In a separate server benchmark on Mines, a scripted 7×7 battle with 13 bots
 ran at 60 simulation steps per second.
+
+### Human players and frozen combat bots
+
+On a server with a battle-compatible graphical client, start the server with
+the frozen combat policy you want to play against. The server prints its SHA-256
+at startup and retains those exact weights until it stops.
+
+```sh
+./start-server.sh --state /path/to/compatible-server-state \
+  --combat-roster-policy /path/to/checkpoint.policy.npz --combat-roster-side both \
+  --practice-fittings --bot-match-strategy supplies-only
+```
+
+Select a Tier X tank in the garage and create an Encounter training room on
+Middleburg. With your player on Team 1, enter `[bots 6:7]` at the start of the
+room description, use normal battle settings, then mark yourself ready and start
+the battle. The six friendly and seven opposing bots share the checkpoint.
+To face seven checkpoint bots alongside six stock allies, select side `2` in
+the command. The policy chooses a visible opponent or holds fire once per
+second. The game server supplies driving, aim and vehicle physics. Your tank
+uses the client's ordinary player controls.
+
+On macOS the launcher runs the battle simulation in a dedicated process and
+keeps the game's network connection on its own event loop. It also enables
+the project's native movement and terrain-query optimizations.
+
+For a normal macOS window, quit the private game, then pass `--windowed` to
+`launch-client`. This sets the private game's saved display preference. You can
+switch back with the game's Window menu.
+
+```sh
+.venv/bin/python -m solbreaker launch-client --lab /path/to/prepared-client --windowed
+```
+
+To prepare a player's garage, stop its local server and run the following command
+with that practice account's numeric ID. It uses the garage's usual credit
+prices. A full pass over a fresh Tier X collection costs roughly 274 million
+local credits. The command fits each owned Tier X tank once and preserves
+subsequent garage edits. The `--practice-fittings` server option supplies NPC
+inventory before each regular mixed 7v7 Encounter. The `supplies-only` controller
+chooses when to request shells and consumables during play.
+
+```sh
+.venv/bin/python -m solbreaker.practice_garage --state /path/to/compatible-server-state \
+  --account-id 2 --nickname MiddleburgDriver --report /tmp/practice-garage.json
+```
+
+The 85 presets use 867 complete public vehicle equipment selections and 76
+complete recorder provision sets from 510 ordinary matches in a 535-replay
+Hall of Fame sample. Each seat counts once per match. Equipment is ranked
+per slot for the same tank, with its class breaking ties. Provision sets are
+ranked first for the tank, then its class, then the whole sample. The loader
+checks each choice against the installed gun and game catalog, and maps ration
+bonuses to the tank's own national food. Five models had no directly observed
+equipment and 46 had no directly observed provision set. These presets describe
+that replay sample. The source data and extraction method are in
+[`tier-x-practice-fittings.json`](solbreaker/assets/tier-x-practice-fittings.json)
+and [`build_tier_x_fittings.py`](tools/build_tier_x_fittings.py).
 
 The Mac server loaded 7,277 of the 7,301 selectable chassis, turret, gun and
 engine combinations from the installed game. It declines 24 combinations
@@ -158,7 +216,13 @@ latest successful report to `runtime/multiplayer-check.json`.
 
 ### Train a neural team with self-play
 
-Run multi-agent PPO locally on full native seven-a-side games. The trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
+The end-to-end project uses one tank-aware actor for driving, turret movement, firing, ammunition and consumables. Pretraining uses Hall of Fame movement, actual Blitz scope colors and native game-button demonstrations. The headless evaluator tests those controls with HUD and minimap data. Per-tank scope images have been verified in recorded replays only. [Current end-to-end training and verification](docs/NEURAL_END_TO_END.md)
+
+The movement specialist runs multi-agent PPO on full native seven-a-side games. It selects destinations and holds while the game controllers handle combat. Its trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
+
+The combat trainer gives each bot a choice once per second to engage a visible opponent or hold fire. It supports both stock imitation and learning from random weights, with a damage reward that fades as training progresses. [Combat training and overnight evaluation](docs/NEURAL_BLITZ_COMBAT.md)
+
+For the experimental player-view actor, replay shading annotations, and a training curriculum that hands control to both teams at first contact, see [Learning from the Blitz player view](docs/NEURAL_PLAYER_VIEW.md).
 
 ### Train bots from native Mac replays
 

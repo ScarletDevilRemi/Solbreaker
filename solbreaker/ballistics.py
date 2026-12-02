@@ -9,6 +9,7 @@ samples.  Turret yaw and gun pitch remain independent local joints.
 Gravity's maximum chord deviation is under 0.022 mm per substep at 9.81 m/s².
 """
 from dataclasses import InitVar, dataclass, field, replace
+from collections.abc import Callable
 import math
 import struct
 
@@ -306,6 +307,10 @@ class Projectile:
     target_armor_state: MovableArmorStateSnapshot | None = None
     last_external_frame: tuple | None = None
     trace_effect: int | None = None
+    # An offline match recorder can identify the first displayed game surface
+    # touched by an actual projectile, including a non-damaging contact.
+    first_contact_observer: Callable[[int, ArmorHit], None] | None = field(
+        default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if (self.target_armor_state is not None and
@@ -568,6 +573,10 @@ def advance(projectile, world, before, after, dt, rng, *, sweep_cache=None, miss
         if world:
             for fraction,target,hit,relative_direction in armor_contacts(world,projectile,start,delta,before,after,
                                                       i/count,(i+1)/count,limit,candidates=candidates,**query_options):
+                if projectile.first_contact_observer is not None:
+                    observer = projectile.first_contact_observer
+                    projectile.first_contact_observer = None
+                    observer(target, hit)
                 tangent = velocity+acceleration*(h*fraction)
                 tangent /= np.linalg.norm(tangent)
                 # Contact data keeps its historical compact tuple shape for

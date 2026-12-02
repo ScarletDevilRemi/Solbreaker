@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 
 from . import dvpl
+from .build_info import MACOS_11_21_VERSION, MACOS_VERSION
 from .client_ui import LOCAL_MODE_STRINGS, PROVING_GROUND_MAP_NAME, STRINGS_EN, STRINGS_RU
 from .connection import atomic_write
-from .proving_ground_map import (BUNDLE, COMPILER_VERSION, MACOS_SOURCE_HASHES, MAP_ID,
+from .proving_ground_map import (BUNDLE, COMPILER_VERSION, MACOS_SOURCE_HASHES, MAP_ID, SOURCE_HASHES,
                                  _marked_catalog, _sound_registration, compile_resources)
 
 
@@ -17,8 +18,8 @@ def _destination(root, relative):
     return path
 
 
-def install(app_resources: Path, donor_resources: Path) -> dict:
-    """Compile the v49 donor once and register its authored map on the private copy."""
+def install(app_resources: Path, donor_resources: Path, *, version=MACOS_VERSION) -> dict:
+    """Compile the pinned native scene and register the map on the private copy."""
     target = Path(app_resources).resolve(strict=True)
     source = Path(donor_resources).resolve(strict=True)
     if target.is_relative_to(source) or source.is_relative_to(target):
@@ -29,7 +30,8 @@ def install(app_resources: Path, donor_resources: Path) -> dict:
     sounds = _destination(data, 'sounds.yaml.dvpl')
     catalog_bytes = _marked_catalog(catalog, donor / catalog.name)
     sound_bytes = _sound_registration(sounds, donor / sounds.name)
-    files = compile_resources(BUNDLE.read_bytes(), source, MACOS_SOURCE_HASHES)
+    donor_hashes = {MACOS_11_21_VERSION: SOURCE_HASHES, MACOS_VERSION: MACOS_SOURCE_HASHES}
+    files = compile_resources(BUNDLE.read_bytes(), source, donor_hashes[version])
     hashes = {}
     for relative, raw in files.items():
         path = _destination(data, relative + '.dvpl')

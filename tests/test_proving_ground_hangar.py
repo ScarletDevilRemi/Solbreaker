@@ -90,6 +90,9 @@ class ProvingGroundHangarTests(unittest.TestCase):
 
     def test_friends_can_start_on_the_same_team(self):
         base = self.endpoint()
+        arena = base.arenas.create.return_value
+        arena.vehicles = {205: object(), 212: object(), 213: object()}
+        arena.players = {1: SimpleNamespace(vehicle_id=212), 2: SimpleNamespace(vehicle_id=205)}
         base.rooms = RoomManager(base)
         room = base.rooms.create(1, map_id=PROVING_GROUND_ID)
         base.rooms.join(2, room.id, team=1)
@@ -103,6 +106,8 @@ class ProvingGroundHangarTests(unittest.TestCase):
                          (PROVING_GROUND_ID, base.game, ()))
         self.assertFalse(options['solo'])
         base.begin_load.assert_called_once()
+        event, = (c for c in base.server.event.call_args_list if c.args == ('shared_requested',))
+        self.assertEqual(event.kwargs['player_vehicles'], {'1': 212, '2': 205})
 
     def test_mac_solo_requests_use_normal_refusal_before_queue_or_arena_creation(self):
         from solbreaker.account import join_failure
@@ -120,6 +125,26 @@ class ProvingGroundHangarTests(unittest.TestCase):
         base.begin_load.assert_not_called()
         base.server.manifest['version'] = VERSION
         self.assertFalse(base.graphical_battle_blocked)
+
+    def test_only_the_verified_1121_mac_executable_enters_the_native_battle(self):
+        from solbreaker.build_info import MACOS_11_21_SHA256, MACOS_11_21_VERSION, MACOS_BUILD_SHA256, MACOS_VERSION
+
+        for version, digest, admitted in (
+            (MACOS_11_21_VERSION, MACOS_11_21_SHA256, True),
+            (MACOS_11_21_VERSION, None, False),
+            (MACOS_11_21_VERSION, MACOS_BUILD_SHA256, False),
+            (MACOS_VERSION, MACOS_BUILD_SHA256, False),
+            (MACOS_VERSION, MACOS_11_21_SHA256, False),
+        ):
+            with self.subTest(version=version, digest=digest):
+                base = self.endpoint()
+                base.server.manifest = dict(version=version, exe_sha256=digest)
+                base.send = Mock()
+                base.start_battle(1, base.clients[1], map_id=6, game_mode=7)
+                self.assertEqual(base.arenas.create.call_count, int(admitted))
+                self.assertEqual(base.begin_load.call_count, int(admitted))
+                if not admitted:
+                    base.send.assert_called_once()
 
     def test_mac_room_owner_keeps_room_and_receives_normal_command_error(self):
         import struct
@@ -174,12 +199,14 @@ class ProvingGroundHangarTests(unittest.TestCase):
 
     def test_mac_refusal_explanation_matches_client_and_server_locales(self):
         import yaml
+        from solbreaker.build_info import MACOS_11_21_VERSION
         from solbreaker.localization import additional_labels, BATTLE_REFUSAL_LABEL, MACOS_BATTLE_NOTICE
         from solbreaker.macos_game_login import _server_labels
         for locale, index in (('en', 1), ('ru', 0)):
             self.assertEqual(yaml.safe_load(additional_labels(locale, battle_blocked=True))[BATTLE_REFUSAL_LABEL],
                              MACOS_BATTLE_NOTICE[index])
             self.assertEqual(_server_labels(locale == 'ru')[BATTLE_REFUSAL_LABEL], MACOS_BATTLE_NOTICE[index])
+            self.assertNotIn(BATTLE_REFUSAL_LABEL, _server_labels(locale == 'ru', MACOS_11_21_VERSION))
             self.assertNotIn(BATTLE_REFUSAL_LABEL, yaml.safe_load(additional_labels(locale)))
 
     def test_reconnect_notice_follows_hangar_initialization_and_only_appears_once(self):

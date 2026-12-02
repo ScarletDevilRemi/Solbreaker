@@ -254,12 +254,15 @@ class _Match:
         _check(self.segments and all(list(self.teams.values()).count(team) == 7 for team in (1, 2)),
                'Incomplete Encounter movement or vehicle teams')
 
-    def result(self, digest):
-        self.validate_complete()
+    def confirmed_projectiles(self):
         # Allow one effect for a multi-projectile group. A tracer needs both
         # independent observations before it earns an exported shot timestamp.
-        shots = sorted(t for shot, t in self.tracers.items() if shot in self.impacts and
-                       any(abs(t - effect) <= .2 for effect in self.effects))
+        return {shot: t for shot, t in self.tracers.items() if shot in self.impacts and
+                any(abs(t - effect) <= .2 for effect in self.effects)}
+
+    def result(self, digest):
+        self.validate_complete()
+        shots = sorted(self.confirmed_projectiles().values())
         return {'id': digest, 'map': self.map, 'team': self.team, 'segments': self.segments, 'context': self.context,
                 'shots': shots, 'evidence': {
                     'period_start': self.start, 'period_end': self.end, 'owner_death': self.death,

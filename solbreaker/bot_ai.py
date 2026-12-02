@@ -358,6 +358,7 @@ class BotDirector:
 
     def __init__(self, arena, *, use_local_policy=True):
         self.arena = arena
+        self.scope_policy = None
         self.movement = None
         self.contact_choices = None
         self.target_policy_stats = {}
@@ -424,6 +425,8 @@ class BotDirector:
 
         self.position_orders = None
         self.neural_teams = {}
+        self.direct_control_teams = {}
+        self.direct_control_entities = set()
         self.position_policy_stats = {}
         self.capture_routes = {}
         self.match_strategy = None
@@ -740,7 +743,8 @@ class BotDirector:
         nearby_rival = any(enemy != target and (
             enemy not in ai.known or math.dist(bot.pose.position, ai.known[enemy][0]) <= 105.)
             for enemy in ai.visible)
-        return (bot.alive and bot.entity_id not in getattr(self.arena, 'disabled_training_bots', ())
+        return (bot.alive and bot.entity_id not in self.direct_control_entities
+                and bot.entity_id not in getattr(self.arena, 'disabled_training_bots', ())
                 and not self.traffic.immobilized(bot)
                 and (motion is None or motion.grounded) and bot.entity_id not in self.traffic.by_entity
                 and target in ai.visible and not nearby_rival and sighting is not None and now - sighting[1] <= .25
@@ -1475,12 +1479,18 @@ class BotDirector:
                 ai.passing=None;ai.cover_goal=None;self._reset_maneuver(ai)
                 ai.route_kind=None;ai.next_plan=0.
             ai.order_kind=kind
+        point = None
         if chosen is not None:
             aim_position=ai.known[chosen][0]
             exposed=ai.visible_points.get(chosen)
             if exposed is not None:
                 aim_position=(exposed[0],exposed[1]-ai.AIM_HEIGHT,exposed[2])
-            bot.gun.set_point(ai.aim_point(chosen,aim_position,now),False)
+            point = ai.aim_point(chosen,aim_position,now)
+        scope = getattr(self, 'scope_policy', None)
+        if scope is not None and scope.controls(bot):
+            point = scope.choose_point(bot, ai, chosen, point, now)
+        if point is not None:
+            bot.gun.set_point(point,False)
         if self.traffic.immobilized(bot):
             # Keep gun tracking during repairs and resume the same route afterward.
             bot.flags=0
@@ -1748,9 +1758,16 @@ class BotDirector:
                 ai.blocked_fire=ai.firing_position=None
                 if nav:nav.cancel(eid)
                 continue
-            bot.last_input=now
+            if eid not in self.direct_control_entities:
+                bot.last_input=now
             if a.step_count%self.DECISION_TICKS==self.phases[eid]:due.append(eid)
         self._perceive(due,now)
+        if self.direct_control_teams:
+            # Keep the seat's normal perception. Its local player owns every input.
+            for controller in self.direct_control_teams.values():
+                controller.step(now)
+            due = [eid for eid in due if eid not in self.direct_control_entities]
+            disabled = self.direct_control_entities.union(disabled)
         if self.neural_teams:
             for controller in self.neural_teams.values():
                 controller.step(now)

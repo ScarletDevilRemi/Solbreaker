@@ -10,6 +10,7 @@ from solbreaker.arena import Arena
 from solbreaker.bot_elo_matches import CONSUMABLES, _equipped
 from solbreaker.bot_roster import BotVehicle, TOP, _bot_vehicle
 from solbreaker.bot_room_equipment import _gear, _rack
+from solbreaker.bot_training_cli import serve_policies
 
 
 class RoomEquipmentTests(unittest.TestCase):
@@ -91,3 +92,56 @@ class RoomEquipmentTests(unittest.TestCase):
         with patch.dict(os.environ, {'SOLBREAKER_BOT_MATCH_STRATEGY': ''}):
             ordinary = make(roster)
             self.assertTrue(all(not ordinary.vehicles[e].loadout_shells for e in ordinary.training_bots))
+
+    def test_practice_room_equips_npcs_and_preserves_human_rack(self):
+        game = self.game()
+        raw = _bot_vehicle(game, 'usa', 'M48A1', TOP)
+        fitted, _, _ = _gear(game, raw, mixed_room=True)
+        self.assertEqual(len(fitted.optional_devices), 9)
+        self.assertEqual(len(fitted.provisions), 3)
+        self.assertEqual(_gear(game, fitted, mixed_room=True)[0], fitted)
+        low = _bot_vehicle(game, 'usa', 'M2_lt', TOP)
+        self.assertIs(_gear(game, low, mixed_room=True)[0], low)
+        shell = raw.weapon.shells[0].compact_id
+        account = dict(id=2, nickname='Local', team=1, shells=(shell, 2))
+        host = N(definition=raw, armor=N(shell=raw.weapon.shells[0]))
+        roster = tuple(BotVehicle(team, slot, raw, 'mediumTank') for team in (2, 1)
+                       for slot in range(team == 1, 7))
+
+        def make(rows, **kwargs):
+            arena = Arena([account], raw.descriptor, N(height=lambda x,z:0.), host,
+                          solo=False, now=0., bot_game=game, bot_roster=rows, build_world=False,
+                          **kwargs)
+            self.addCleanup(arena.close)
+            return arena
+
+        with patch.dict(os.environ, {'SOLBREAKER_COMBAT_ROSTER_POLICY': 'frozen.npz',
+                                     'SOLBREAKER_BOT_MATCH_STRATEGY': ''}):
+            mirror = make(roster)
+            owner = make(pickle.loads(pickle.dumps(mirror.bot_roster)))
+            for arena in (mirror, owner):
+                player = arena.vehicle_for(2)
+                self.assertEqual((player.ammo, player.consumables), (2, ()))
+                self.assertEqual(len(arena.training_bots), 13)
+                for eid in arena.training_bots:
+                    v = arena.vehicles[eid]
+                    self.assertEqual(v.definition, fitted)
+                    self.assertEqual(v.max_health, fitted.health)
+                    self.assertEqual(v.camouflage, owner.vehicles[eid].camouflage)
+                    self.assertGreater(v.camouflage, 0)
+                    self.assertEqual(sum(v.ammo_by_shell.values()), raw.weapon.ammo)
+                    self.assertEqual(set(v.ammo_by_shell), {s.compact_id for s in raw.weapon.shells})
+                    self.assertGreater(min(v.ammo_by_shell.values()), 0)
+                    self.assertIn('largeRepairkit', [s.spec.tag for s in v.consumables if s])
+                    self.assertTrue(all(not s.uses for s in v.consumables if s))
+            for small in (make(roster[:-1]), make(roster, use_local_bot_policy=False),
+                          make(roster, room_mode='elimination')):
+                self.assertTrue(all(not small.vehicles[e].loadout_shells for e in small.training_bots))
+                self.assertTrue(all(small.vehicles[e].camouflage == 0 for e in small.training_bots))
+        with patch.dict(os.environ, {'SOLBREAKER_COMBAT_ROSTER_POLICY': '',
+                                     'SOLBREAKER_PRACTICE_FITTINGS': '0',
+                                     'SOLBREAKER_BOT_MATCH_STRATEGY': ''}):
+            with serve_policies(practice_fittings=True):
+                stock_team = make(roster)
+                self.assertTrue(all(stock_team.vehicles[e].definition == fitted for e in stock_team.training_bots))
+            self.assertEqual(os.environ['SOLBREAKER_PRACTICE_FITTINGS'], '0')

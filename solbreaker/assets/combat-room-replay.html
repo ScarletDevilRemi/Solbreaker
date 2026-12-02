@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Solbreaker · Battle replay</title>
+<style>
+* { box-sizing: border-box }
+:root { font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif; color:#eef0e8; background:#141a19; --mint:#86d8c0; --gold:#ffdd83; --coral:#ffa29b; --edge:#3a4541; --muted:#b3bcb4; }
+body { margin:0; min-height:100vh; }
+header, main { max-width:1480px; margin:auto; padding:22px clamp(14px,3vw,48px); }
+header { display:flex; justify-content:space-between; align-items:baseline; gap:12px; border-bottom:1px solid var(--edge); }
+h1 { font-size:clamp(20px,2.4vw,34px); margin:0; letter-spacing:-.035em; font-weight:640; }
+h2 { font-size:15px; margin:0 0 10px; font-weight:620; }
+p { margin:6px 0; line-height:1.45; }
+button, select { font:inherit; color:inherit; background:#26302d; border:1px solid #48564e; border-radius:6px; padding:7px 10px; cursor:pointer; }
+button:hover, select:hover { border-color:var(--mint); }
+button:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid var(--gold); outline-offset:2px; }
+button:disabled { opacity:.5; cursor:default; }
+.subtitle, .meta, dt { color:var(--muted); font-size:13px; }
+.meta, output, dd, .seatnum { font-variant-numeric:tabular-nums; }
+main { display:grid; grid-template-columns:minmax(0,1fr) minmax(225px,265px); gap:24px; align-items:start; }
+.panel, aside { min-width:0; }
+.view { position:relative; background:#202925; border:1px solid var(--edge); border-radius:10px; overflow:hidden; height:clamp(330px,65vh,860px); }
+canvas { display:block; width:100%; height:100%; }
+.modes { position:absolute; top:10px; right:10px; }
+.modes select { background:rgba(26,34,31,.95); font-size:12px; }
+.transport { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.transport input[type=range] { flex:1; min-width:80px; accent-color:var(--mint); }
+.primary { color:#0d231b; background:var(--mint); font-weight:650; border-color:var(--mint); min-width:65px; }
+output { font-size:13px; min-width:83px; text-align:center; }
+.legend { display:flex; gap:15px; flex-wrap:wrap; align-items:center; color:var(--muted); font-size:12px; }
+.legend span::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--ink); display:inline-block; margin-right:5px; }
+.seats { display:grid; gap:4px; }
+.seats button { text-align:left; border:1px solid transparent; background:transparent; display:flex; align-items:center; gap:10px; }
+.seats button[aria-pressed=true] { border-color:#736546; background:#38342a; color:var(--gold); }
+.seatnum { width:24px; color:var(--muted); font-size:12px; }
+.seatname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+section.info { border-top:1px solid var(--edge); margin-top:17px; padding-top:15px; }
+dl { margin:0; }
+.stat { display:flex; justify-content:space-between; gap:12px; margin:7px 0; align-items:baseline; }
+dd { margin:0; text-align:right; font-size:14px; }
+.error { color:var(--coral); white-space:pre-wrap; }
+.event { min-height:20px; font-size:13px; color:var(--mint); }
+#full-seat { display:none; }
+.panel:is(:fullscreen,.wide) { position:fixed; z-index:10; inset:0; width:100vw; height:100vh; background:#18211e; }
+.panel:is(:fullscreen,.wide) .view { width:100%; height:100%; border:0; border-radius:0; }
+.panel:is(:fullscreen,.wide) .transport { position:absolute; bottom:16px; left:2%; width:96%; background:#1b2421ed; border-radius:8px; margin:0; padding:9px; }
+.panel:is(:fullscreen,.wide) #full-seat { display:inline-block; }
+.panel:is(:fullscreen,.wide) .legend { position:absolute; top:14px; left:14px; padding:6px 9px; border-radius:4px; background:#1b2421db; }
+@media (max-width:800px) { main { grid-template-columns:1fr; gap:12px; } .seats { display:flex; flex-wrap:wrap; } .view { height:58vh; } header { flex-wrap:wrap; } }
+</style>
+<header><div><h1 id="map-title">Battle replay</h1><p class="subtitle">RL vs stock · Solbreaker tactical replay</p></div><span class="meta" id="match"></span></header>
+<main>
+<div class="panel">
+  <div class="view" id="view">
+    <canvas id="field" role="img" aria-label="Terrain and vehicles visible to the selected RL bot"></canvas>
+    <div class="modes"><select id="full-seat" aria-label="Full-screen bot perspective"></select> <select id="camera" aria-label="Camera"><option value="chase">Chase camera</option><option value="map">Full map</option><option value="follow">Follow on map</option></select></div>
+  </div>
+  <div class="transport">
+    <button class="primary" id="play" disabled>Play</button>
+    <input id="seek" type="range" min="0" max="1" step=".05" value="0" aria-label="Battle time">
+    <output id="clock">0:00 / 0:00</output>
+    <select id="speed" aria-label="Playback speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select>
+    <button id="next" disabled>Next shot</button>
+    <button id="expand">Full screen</button>
+  </div>
+  <div class="legend"><span style="--ink:var(--gold)">Selected bot</span><span style="--ink:var(--mint)">Teammate</span><span style="--ink:var(--coral)">Visible opponent</span></div>
+  <p class="error" id="error" role="alert"></p>
+</div>
+<aside>
+  <h2>Bot perspective</h2><div class="seats" id="seats"></div>
+  <section class="info"><h2 id="tank">Selected bot</h2><dl>
+    <div class="stat"><dt>Health</dt><dd id="health">—</dd></div>
+    <div class="stat"><dt>Combat decision</dt><dd id="order">—</dd></div>
+    <div class="stat"><dt>Visible opponents</dt><dd id="seen">—</dd></div>
+    <div class="stat"><dt>Shots fired</dt><dd id="shots">—</dd></div>
+  </dl><p class="event" id="event"></p></section>
+  <section class="info"><h2>Match</h2><p class="meta" id="assignment"></p><p class="meta" id="model"></p><p class="meta" id="ending"></p></section>
+</aside>
+</main>
+<script id="record" type="application/json">__EMBED_REPLAY_JSON__</script>
+<script>__EMBED_CHASE_JS__</script>
+<script>
+"use strict";
+const el = (id) => document.getElementById(id);
+const pack = JSON.parse(el("record").textContent);
+const manifest = pack.manifest;
+const actors = new Map(manifest.actors.map(a => [a.id, a]));
+const side = manifest.case.candidate_side;
+const roster = manifest.actors.filter(a => a.team === side).sort((a,b) => a.slot-b.slot);
+const rivals = manifest.actors.filter(a => a.team !== side).sort((a,b) => a.slot-b.slot);
+const canvas = el("field"), ctx = canvas.getContext("2d");
+const cache = new Map();
+let seat, selected = 0, at = 0, length = 0, playing = false, last = 0, ticket = 0, shotEvents = [];
+const colors = {own:"#ffdd83", ally:"#86d8c0", rival:"#ffa29b"};
+const terrain = new Image();
+if (pack.terrain) { terrain.onload = draw; terrain.src = pack.terrain.image; }
+const commonNames={ST_B1:"STB-1",Leopard1:"Leopard 1",R132_T100LT:"T-100 LT",Object_140:"Object 140"};
+const tankName = a => a?.display_name || commonNames[a?.vehicle] || a?.vehicle || "Unknown";
+const stamp = t => Math.floor(Math.max(0,t)/60) + ":" + String(Math.floor(Math.max(0,t)%60)).padStart(2,"0");
+function upper(rows, t) {
+  let lo=0, hi=rows.length;
+  while (lo<hi) { const mid=Math.floor((lo+hi)/2); if (rows[mid].t<=t) lo=mid+1; else hi=mid; }
+  return lo;
+}
+function badgeText(id,text) { if (el(id).textContent!==String(text)) el(id).textContent=text; }
+function project(bounds,w,h) {
+  const [xmin,zmin,xmax,zmax]=bounds;
+  const scale=Math.min(w/(xmax-xmin),h/(zmax-zmin));
+  const x0=(w-(xmax-xmin)*scale)/2, y0=(h-(zmax-zmin)*scale)/2;
+  return {xy:(x,z)=>[x0+(x-xmin)*scale,y0+(zmax-z)*scale], scale};
+}
+function frameAt() { return seat.frames[Math.max(0,upper(seat.frames,at)-1)]; }
+function draw() {
+  if (!seat) return;
+  const box=canvas.getBoundingClientRect(), w=box.width, h=box.height;
+  if (!w || !h) return;
+  const dpi=window.devicePixelRatio||1, pw=Math.round(w*dpi), ph=Math.round(h*dpi);
+  if (canvas.width!==pw || canvas.height!==ph) { canvas.width=pw; canvas.height=ph; }
+  ctx.setTransform(pw/w,0,0,ph/h,0,0); ctx.fillStyle="#1b2421"; ctx.fillRect(0,0,w,h);
+  const f=frameAt(), previous=seat.decisions[upper(seat.decisions,at)-1];
+  const own=f.actors.find(v=>v[0]===seat.actor_id);
+  const aim=rivals[previous?.action-1]?.id;
+  const liveAge=upper(shotEvents,at), lastShot=shotEvents[liveAge-1];
+  const chase=el("camera").value==="chase" && drawChase(ctx,{
+    w,h,frame:f,seat,actors,side,aim,terrain:pack.terrain,capture:manifest.capture,
+    colors,shotAge:lastShot ? at-lastShot.t : Infinity
+  });
+  if (!chase) drawMap(w,h,f,own,aim);
+  badgeText("shots",liveAge);
+  badgeText("event", lastShot ? "Last shot at "+stamp(lastShot.t) : "");
+  el("next").disabled = liveAge>=shotEvents.length;
+  badgeText("health",own ? Number(own[7]).toLocaleString()+" / "+actors.get(seat.actor_id).max_hp.toLocaleString()+" HP" : "—");
+  badgeText("seen",f.actors.filter(v=>actors.get(v[0]).team!==side).length);
+  const order=own && own[7]===0 ? "Destroyed" : !previous || previous.action<0 ? "—" : previous.action===0 ? "Hold fire" : "Engage "+tankName(rivals[previous.action-1]);
+  badgeText("order",order);
+  const end=manifest.verification;
+  const outcome=end.winner===0?"Draw":end.winner===side?"RL victory":"Stock victory";
+  badgeText("ending",at>=length ? outcome+" · "+end.finish : "");
+  badgeText("clock",stamp(at)+" / "+stamp(length)); el("seek").value=at;
+}
+function drawMap(w,h,f,own,aim) {
+  const terrainBounds=pack.terrain?.bounds || manifest.bounds;
+  let viewBounds=manifest.bounds;
+  if (el("camera").value==="follow" && own) {
+    const extent=.23*Math.max(viewBounds[2]-viewBounds[0],viewBounds[3]-viewBounds[1]);
+    viewBounds=[own[1]-extent,own[3]-extent,own[1]+extent,own[3]+extent];
+  }
+  const p=project(viewBounds,w,h);
+  const [left,top]=p.xy(terrainBounds[0],terrainBounds[3]), [right,bottom]=p.xy(terrainBounds[2],terrainBounds[1]);
+  if (terrain.complete && terrain.naturalWidth) ctx.drawImage(terrain,left,top,right-left,bottom-top);
+  const bound=manifest.bounds, [x1,y1]=p.xy(bound[0],bound[3]), [x2,y2]=p.xy(bound[2],bound[1]);
+  ctx.strokeStyle="#b9d3c04d"; ctx.lineWidth=1; ctx.strokeRect(x1,y1,x2-x1,y2-y1);
+  if (manifest.capture) {
+    const pos=manifest.capture.position, [cx,cy]=p.xy(pos[0],pos[2]);
+    ctx.beginPath(); ctx.arc(cx,cy,manifest.capture.radius*p.scale,0,Math.PI*2);
+    ctx.strokeStyle="#d4dcd9b0"; ctx.lineWidth=1; ctx.setLineDash([5,5]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  const recent=seat.frames.slice(upper(seat.frames,at-12),upper(seat.frames,at));
+  ctx.strokeStyle=colors.own; ctx.globalAlpha=.6; ctx.lineWidth=2; ctx.beginPath();
+  let started=false;
+  for (const row of recent) {
+    const v=row.actors.find(a=>a[0]===seat.actor_id);
+    if (!v) { started=false; continue; }
+    const [x,y]=p.xy(v[1],v[3]); if (started) ctx.lineTo(x,y); else ctx.moveTo(x,y); started=true;
+  }
+  ctx.stroke(); ctx.globalAlpha=1;
+  function vehicle(v) {
+    const a=actors.get(v[0]), self=v[0]===seat.actor_id, friendly=a.team===side;
+    const [x,y]=p.xy(v[1],v[3]), tint=self?colors.own:friendly?colors.ally:colors.rival;
+    if (self || v[0]===aim) {
+      ctx.beginPath(); ctx.arc(x,y,self?12:10,0,2*Math.PI);
+      ctx.strokeStyle=tint; ctx.lineWidth=1.4; ctx.setLineDash(self?[]:[3,3]); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.save(); ctx.translate(x,y); ctx.rotate(v[4]); ctx.fillStyle=v[7]>0?tint:"#8a928e";
+    ctx.beginPath(); ctx.moveTo(0,-7); ctx.lineTo(4.8,-2); ctx.lineTo(4.8,5); ctx.lineTo(-4.8,5); ctx.lineTo(-4.8,-2); ctx.closePath();
+    ctx.fill(); ctx.strokeStyle="#1c2522"; ctx.lineWidth=1.2; ctx.stroke(); ctx.restore();
+    if (v[7]>0) {
+      const heading=v[4]+v[5];
+      ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+9*Math.sin(heading),y-9*Math.cos(heading));
+      ctx.strokeStyle=tint; ctx.lineWidth=1.8; ctx.stroke();
+    }
+    if (self || v[0]===aim) {
+      ctx.font="600 11px system-ui"; ctx.lineWidth=3; ctx.strokeStyle="#18201e"; ctx.fillStyle=tint;
+      ctx.strokeText(tankName(a),x+14,y+4); ctx.fillText(tankName(a),x+14,y+4);
+    }
+  }
+  for (const v of f.actors) if (v[0]!==seat.actor_id) vehicle(v);
+  if (own) vehicle(own);
+}
+function setPlaying(value) {
+  playing=value; badgeText("play",playing?"Pause":"Play");
+  if (value) { last=performance.now(); requestAnimationFrame(advance); }
+}
+function advance(now) {
+  if (!playing) return;
+  at=Math.min(length,at+(now-last)/1000*Number(el("speed").value)); last=now;
+  draw(); if (at>=length) setPlaying(false); else requestAnimationFrame(advance);
+}
+async function choose(i) {
+  const version=++ticket;
+  if (!cache.has(i)) {
+    const decoded=Uint8Array.from(atob(pack.seats[i]),v=>v.charCodeAt(0));
+    const stream=new Blob([decoded]).stream().pipeThrough(new DecompressionStream("gzip"));
+    cache.set(i,new Response(stream).json());
+  }
+  const loaded=await cache.get(i);
+  if (version!==ticket) return;
+  seat=loaded; selected=i; length=seat.frames[seat.frames.length-1].t;
+  at=Math.min(at,length); el("seek").max=length;
+  shotEvents=seat.events.filter(e=>e.kind==="shot" && e.actor_id===seat.actor_id);
+  el("play").disabled=false;
+  document.querySelectorAll(".seats button").forEach((b,n)=>b.setAttribute("aria-pressed",String(n===i)));
+  el("full-seat").value=String(i);
+  badgeText("tank",tankName(roster[i])); draw();
+}
+function error(e) { badgeText("error","The recording could not be opened. "+(e.message||e)); }
+for (const [i,a] of roster.entries()) {
+  const b=document.createElement("button"), n=document.createElement("span"), name=document.createElement("span");
+  n.className="seatnum"; n.textContent=String(i+1).padStart(2,"0"); name.className="seatname"; name.textContent=tankName(a);
+  b.append(n,name); b.addEventListener("click",()=>choose(i).catch(error)); el("seats").append(b);
+  el("full-seat").add(new Option(n.textContent+"  "+name.textContent,String(i)));
+}
+const names={fort:"Fort Despair",rudniki:"Mines",holland:"Holland",lagoon:"Lagoon"};
+const title=manifest.map_name || names[manifest.map] || manifest.map;
+badgeText("map-title",title); document.title=title+" · Solbreaker replay";
+badgeText("match","Tier X · 7 vs 7");
+badgeText("assignment","Lineup "+(manifest.case.lineup+1)+" · Spawn "+side+" · Seed "+manifest.case.seed);
+badgeText("model","Checkpoint "+manifest.policy_sha256.slice(0,10));
+if (!pack.terrain) { el("camera").options[0].disabled=true; el("camera").value="map"; }
+el("play").onclick=()=>{ if (at>=length) at=0; setPlaying(!playing); };
+el("seek").oninput=e=>{at=Number(e.target.value); draw();};
+el("camera").onchange=draw;
+el("next").onclick=()=>{const next=shotEvents[upper(shotEvents,at)]; if(next) {at=next.t; draw();}};
+el("full-seat").onchange=e=>choose(Number(e.target.value)).catch(error);
+const panel=document.querySelector(".panel");
+function setWide(value) {
+  panel.classList.toggle("wide",value);
+  badgeText("expand",value?"Exit expanded view":"Full screen"); draw();
+}
+el("expand").onclick=async()=>{
+  if (document.fullscreenElement) {await document.exitFullscreen(); return;}
+  if (panel.classList.contains("wide")) {setWide(false); return;}
+  try {await panel.requestFullscreen();} catch {setWide(true);}
+};
+document.addEventListener("keydown",e=>{if (e.key==="Escape" && panel.classList.contains("wide")) setWide(false);});
+document.addEventListener("fullscreenchange",()=>{badgeText("expand",document.fullscreenElement?"Exit full screen":"Full screen");draw();});
+new ResizeObserver(draw).observe(canvas);
+choose(0).catch(error);
+</script>
+</html>

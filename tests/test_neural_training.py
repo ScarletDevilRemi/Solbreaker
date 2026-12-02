@@ -104,6 +104,29 @@ class NeuralTrainingTests(unittest.TestCase):
         self.assertIn(replay['optimizer_sha256'], a['optimizer'])
         self.assertEqual(replay['update_metrics']['team_steps'], 9)
 
+    def test_adaptive_partial_resume_preserves_rng_optimizer_and_checkpoint(self):
+        def dispatch(run, tasks, workers, *, room_limit, on_result):
+            self.assertEqual(workers, 2)
+            self.assertEqual(room_limit(0, workers), 1)
+            if len(tasks) == 3:
+                on_result(1, run(tasks[1]))
+                raise InterruptedError('host paused')
+            self.assertEqual(len(tasks), 2)
+            for i, task in enumerate(tasks):
+                on_result(i, run(task))
+        options = dict(matches=3, workers=2, room_limit=lambda active, cap: 1)
+        with patch('solbreaker.neural_room_scheduler.adaptive_rooms', side_effect=dispatch):
+            with self.assertRaisesRegex(InterruptedError, 'host paused'):
+                self.start(**options)
+            self.assertEqual(trainer.read_checkpoint(self.root/'a')['updates'], 0)
+            adaptive = trainer.train(self.game, self.root/'a', resume=True, progress=None, **options)
+        fixed = self.start('fixed', matches=3)
+        self.assertEqual(len(self.calls), 6)
+        self.assertNotEqual(self.calls[:3], self.calls[3:])
+        self.assertCountEqual(self.calls[:3], self.calls[3:])
+        for key in ('configuration', 'model', 'optimizer', 'opponents', 'rng', 'outcomes'):
+            self.assertEqual(fixed[key], adaptive[key])
+
     def test_failure_between_update_and_commit_resumes_and_bounds_retention(self):
         out = self.root / 'a'
         original = trainer._save
@@ -123,6 +146,23 @@ class NeuralTrainingTests(unittest.TestCase):
         same = trainer.train(self.game, out, resume=True, matches=4, progress=None)
         self.assertEqual(result, same)
         self.assertEqual(len(self.calls), 4)
+
+    def test_search_update_is_replayable_and_commit_callback_yields_at_a_boundary(self):
+        called = []
+        def stop(state):
+            called.append(state['updates'])
+            return True
+        s = self.start(search_curriculum=True, gamma=1., gae_lambda=1., matches=12, on_commit=stop)
+        self.assertEqual(called, [1])
+        self.assertEqual(s['matches'], 3)
+        directory = self.root / 'a'
+        metrics = json.loads((directory / s['last_batch'] / 'metrics.json').read_bytes())
+        self.assertEqual(len(metrics['update_metrics']['search_rewards']), 3)
+        result = trainer.replay_update(directory)
+        self.assertEqual(result['policy_sha256'], Path(s['model']).name.split('.')[0])
+        self.assertEqual(result['optimizer_sha256'], Path(s['optimizer']).name.split('.')[0])
+        with self.assertRaisesRegex(ValueError, 'original training configuration'):
+            trainer.train(self.game, directory, resume=True, search_curriculum=False, updates=2)
 
     def test_existing_output_changed_inputs_and_config_are_rejected(self):
         output = self.root / 'occupied'

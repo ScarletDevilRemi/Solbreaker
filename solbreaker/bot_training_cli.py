@@ -132,7 +132,8 @@ def _model_snapshots(paths, *, names=_MODEL_NAMES):
     with tempfile.TemporaryDirectory(prefix='solbreaker-bot-models-') as temporary:
         with stable_training_sources(paths) as sources:
             limits = dict(movement=MAX_MODEL_BYTES, opponent_choice=8192, gate=4096,
-                          opening=4096, position=65536, opponent_position=65536, capture_route=CAPTURE_ROUTE_BYTES)
+                          opening=4096, position=65536, opponent_position=65536, capture_route=CAPTURE_ROUTE_BYTES,
+                          combat_roster=8 << 20)
             for name, path in zip(names, sources, strict=True):
                 if not path:
                     snapshots.append(None)
@@ -150,8 +151,43 @@ def _model_snapshots(paths, *, names=_MODEL_NAMES):
 
 
 @contextmanager
+def serve_combat_roster(path=None, side=None):
+    """Pin one frozen combat checkpoint for the lifetime of the server and its room owners."""
+    model_key = 'SOLBREAKER_COMBAT_ROSTER_POLICY'
+    side_key = 'SOLBREAKER_COMBAT_ROSTER_SIDE'
+    previous = {key: os.environ.get(key) for key in (model_key, side_key)}
+    source = path if path is not None else previous[model_key]
+    selected_side = side if side is not None else previous[side_key]
+    if not source:
+        if selected_side is not None:
+            raise ValueError('A combat roster side requires a combat roster policy')
+        yield
+        return
+    if selected_side is None:
+        selected_side = 'both'
+    if selected_side not in ('both', '1', '2'):
+        raise ValueError('Choose combat roster side both, 1 or 2')
+    try:
+        from .neural_blitz_combat_ppo import CombatPolicy
+    except ImportError as error:
+        raise ValueError('Install the neural training dependencies to serve a combat checkpoint') from error
+    with _model_snapshots((source,), names=('combat_roster',)) as (files, fingerprints):
+        CombatPolicy.load(files[0])
+        print(f"Training room combat policy {fingerprints['combat_roster']} (side {selected_side})", file=sys.stderr)
+        os.environ.update({model_key: str(files[0]), side_key: selected_side})
+        try:
+            yield
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+@contextmanager
 def serve_policies(movement_path=None, target_path=None, gate_path=None, opening_path=None, position_path=None,
-                   capture_route_path=None, *, match_strategy=None):
+                   capture_route_path=None, *, match_strategy=None, practice_fittings=False):
     from .bot_match_strategy import MatchStrategy
 
     key = 'SOLBREAKER_BOT_MATCH_STRATEGY'
@@ -159,18 +195,22 @@ def serve_policies(movement_path=None, target_path=None, gate_path=None, opening
     selected = previous if match_strategy is None else match_strategy
     if selected and selected not in MatchStrategy.VARIANTS:
         raise ValueError(f'Unknown bot match strategy {selected!r}. Choose from {", ".join(MatchStrategy.VARIANTS)}')
+    changes = {}
+    if match_strategy is not None:
+        changes[key] = match_strategy
+    if practice_fittings:
+        changes['SOLBREAKER_PRACTICE_FITTINGS'] = '1'
+    old = {name: os.environ.get(name) for name in changes}
     with _serve_models(movement_path, target_path, gate_path, opening_path, position_path, capture_route_path):
-        if match_strategy is None:
-            yield
-            return
-        os.environ[key] = match_strategy
+        os.environ.update(changes)
         try:
             yield
         finally:
-            if previous is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = previous
+            for name, value in old.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
 
 
 @contextmanager

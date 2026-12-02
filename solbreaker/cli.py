@@ -32,6 +32,10 @@ def main(argv=None):
     serve.add_argument('--resource-client', type=Path, help='prepared full client to use for server resources')
     serve.add_argument('--log-file', type=Path)
     serve.add_argument('--diagnostic-log', nargs='?', const='auto', type=Path)
+    serve.add_argument('--combat-roster-policy', type=Path,
+                       help='frozen Blitz combat .policy.npz for bots in 7v7 Encounter training rooms')
+    serve.add_argument('--combat-roster-side', choices=('both', '1', '2'),
+                       help='which teams use the combat policy (default: both)')
     multiplayer = commands.add_parser('multiplayer-check', help='Exercise local multiplayer with two disposable accounts')
     multiplayer.add_argument('--state', type=Path, default=Path('data'), help='prepared server state (default: data)')
     multiplayer.add_argument('--output', type=Path, help='also save the JSON report to this file')
@@ -65,6 +69,8 @@ def main(argv=None):
     routes.add_argument('--output', required=True, type=Path, help='destination for the learned route model')
     evaluate = commands.add_parser('bot-evaluate', help='Run paired headless matches with side-swapped bot policies')
     evaluate.add_argument('--game', required=True, type=Path, help='installed game resources or Mac app')
+    serve.add_argument('--practice-fittings', action='store_true',
+                       help='equip NPCs in regular local 7v7 practice rooms with compatible game items')
     for command in (serve, multiplayer, evaluate):
         command.add_argument('--movement-policy', type=Path, help='local learned movement model for training bots')
         command.add_argument('--movement-gate', type=Path, help='simulator-fitted gate for the matching movement model')
@@ -155,6 +161,7 @@ def main(argv=None):
     launch_origin.add_argument('--url')
     launch.add_argument('--refresh-lan', action='store_true', help=argparse.SUPPRESS)
     launch.add_argument('--auto-login', action=argparse.BooleanOptionalAction, default=None)
+    launch.add_argument('--windowed', action='store_true', help='Start the private Mac game in a normal window')
     launch.add_argument('--replay', type=Path, help='Open a .wotbreplay file')
     from .client_atmosphere import PRESETS
     launch.add_argument('--lighting', choices=PRESETS, help='Local lighting on supported maps')
@@ -234,7 +241,7 @@ def main(argv=None):
             from .management_tasks import launch_client
             result = launch_client(args.lab, auto_login=args.auto_login,
                                    profile=args.connection, url=args.url, lighting=args.lighting,
-                                   replay=args.replay, refresh_lan=args.refresh_lan)
+                                   replay=args.replay, refresh_lan=args.refresh_lan, windowed=args.windowed)
             if result not in (0, 1):
                 parser.exit(1, f'Client exited with code {result}\n')
             return
@@ -310,14 +317,17 @@ def main(argv=None):
             logging.basicConfig(level=logging.INFO, format='%(message)s', handlers=handlers, force=True)
             from . import diagnostics
             from .server import serve_cli
-            from .bot_training_cli import serve_policies
+            from .bot_training_cli import serve_combat_roster, serve_policies
             try:
                 path = diagnostics.directory(args.state.resolve(), args.diagnostic_log)
                 if path is not None:
                     diagnostics.install(path)
-                with serve_policies(args.movement_policy, args.target_policy, args.movement_gate,
-                                    args.opening_policy, args.position_policy, args.capture_route_policy,
-                                    match_strategy=args.bot_match_strategy):
+                with (
+                    serve_policies(args.movement_policy, args.target_policy, args.movement_gate,
+                                   args.opening_policy, args.position_policy, args.capture_route_policy,
+                                   match_strategy=args.bot_match_strategy, practice_fittings=args.practice_fittings),
+                    serve_combat_roster(args.combat_roster_policy, args.combat_roster_side),
+                ):
                     asyncio.run(serve_cli(args.state.resolve(), stop_on_stdin=args.stop_on_stdin,
                                           sandbox=args.sandbox, resource_client=args.resource_client))
             finally:

@@ -1815,7 +1815,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             self.begin_load(arena,selected)
         self.server.event('shared_requested',arena_id=arena.result_id,accounts=account_ids,
                           map_id=spec.map_id,map_key=spec.key,battle_mode=room_mode,
-                          entities=list(arena.vehicles),teams=list(teams),bot_counts=list(bot_counts))
+                          entities=list(arena.vehicles),teams=list(teams),bot_counts=list(bot_counts),
+                          player_vehicles={str(i): arena.players[i].vehicle_id for i in account_ids})
         return arena
 
     def garage_bot_rules(self, account_id):
@@ -2147,6 +2148,12 @@ class BaseEndpoint(asyncio.DatagramProtocol):
 
     def finish_load(self,job):
         self.validate_load(job)
+        from .bot_room_combat_policy import attach_configured
+        try:
+            combat = attach_configured(job.arena)
+        except (OSError, ValueError, RuntimeError, ImportError) as error:
+            self.fail_load(job, f'Combat roster policy could not be attached: {error}')
+            return
         for addr,client in job.context:
             client.queue_pending = False
             client.phase = 'battle_pending'
@@ -2166,7 +2173,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
                               navigation_ms=getattr(job.arena, 'navigation_build_ms', 0.),
                               navigation_cpu_ms=getattr(job.arena, '_navigation_cpu_ms', 0.),
                               **getattr(navigation, 'build_timings', {}),
-                              **detail, **getattr(world, 'build_timings', {}))
+                              **detail, **getattr(world, 'build_timings', {}),
+                              **(combat.startup_metrics if combat is not None else {}))
 
     def fail_load(self,job,reason):
         arena = job.arena
