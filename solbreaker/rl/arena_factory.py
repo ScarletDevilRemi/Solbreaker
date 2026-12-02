@@ -319,7 +319,8 @@ def _validate_seats(lineup, policy_seats):
     return policy
 
 
-def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7, resources=None, modules='authored'):
+def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7, resources=None, modules='authored',
+                strategies=None):
     """Construct and start one deterministic game.
 
     ``lineup`` maps every (team, slot) to (nation, vehicle); ``policy_seats`` are the
@@ -328,6 +329,10 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
     ``modules`` selects the internal module source when ``resources`` is not given:
     ``'authored'`` (default, approximate volumes), ``None`` (no internal modules), or a
     ``module_volumes`` source such as ``ManifestVolumes``.
+    ``strategies`` optionally selects a scripted Encounter strategy for the stock bots
+    of a team, e.g. ``{1: 'win-seeking-pilot'}`` (see ``solbreaker.bot_match_strategy``);
+    the default None leaves every bot stock. The same can be done after construction
+    with ``match.arena.bot_director.set_match_strategy(...)``.
     """
     game = Path(game)
     os.environ.setdefault('SOLBREAKER_SIM_WORKERS', '0')   # no timing-dependent drive replicas
@@ -342,11 +347,18 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
     elif resources.spec.key != map_key:
         raise ValueError('Cached map resources belong to another map')
     try:
-        return _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes)
+        match = _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes)
     except BaseException:
         if owns:
             resources.close()
         raise
+    if strategies:
+        try:
+            match.arena.bot_director.set_match_strategy(dict(strategies))
+        except BaseException:
+            match.close()
+            raise
+    return match
 
 
 def _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes):
