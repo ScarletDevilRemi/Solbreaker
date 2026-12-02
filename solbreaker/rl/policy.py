@@ -78,6 +78,9 @@ class Policy(nn.Module):
         self.target_query = nn.Linear(HIDDEN, D)
         self.target_ctx = nn.Linear(HIDDEN + D, 32)
         self.cell = nn.Conv2d(32 + 32, 1, 1)
+        # Learned prior over aim cells: the shading features alone carry no absolute position
+        # (and are all equal when no target is shaded yet).
+        self.cell_prior = nn.Parameter(torch.zeros(144))
         self.cell_embed = nn.Embedding(ACTION_SIZES['cell'], 32)
         self.sub = nn.Sequential(nn.Linear(HIDDEN + D + 32 + 32, 128), nn.GELU(), nn.Linear(128, ACTION_SIZES['sub']))
         self.lead = nn.Sequential(nn.Linear(HIDDEN + D, 128), nn.GELU(), nn.Linear(128, ACTION_SIZES['lead']))
@@ -122,7 +125,7 @@ class Policy(nn.Module):
         chosen = chosen * (target > 0).unsqueeze(-1)
         context = torch.cat([h, chosen], -1)
         ctx = self.target_ctx(context)[..., None, None].expand(B, T, 32, 12, 12)
-        cell_logits = self.cell(torch.cat([shade_map, ctx], 2).flatten(0, 1)).view(B, T, 144)
+        cell_logits = self.cell(torch.cat([shade_map, ctx], 2).flatten(0, 1)).view(B, T, 144) + self.cell_prior
         out['cell'] = cell_logits
         if cell is None:
             cell = cell_logits.argmax(-1)

@@ -96,3 +96,9 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   final code). No learned model is loaded anywhere (position, opening, capture-route, movement and
   target policies left out). `tests/test_bot_win_seeking.py` (6) passes. Not yet compared with the
   ChatGPT-branch series: that one runs on their engine; ours will be checked in our arena.
+- 04:20 BC run 1 stopped at step 1845 (val: drive 63.6 %, target 80.1 %, look 80.6 %, but cell 3.7 %,
+  below the 11 % majority class, and fire recall 0). Cause of the cell result: the cell head was a 1x1
+  conv over shading features with no absolute position, so it cannot learn where the teacher aims
+  when the features are uniform (no target shaded yet). Added a learned 144-cell prior. Fire: raised
+  the positive weight from 10 to 30. Run 2 restarted from scratch.
+- 04:20 Win-seeking vs stock (ChatGPT engine), 150 of 208 games: 85 W / 43 D / 22 L (score 0.71).

@@ -26,7 +26,7 @@ FIELDS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynami
 HEADS = ('drive', 'target', 'cell', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')
 EXTRA = ('aim_inside',)
 META = ('seat', 'step', 'window', 'team')
-FIRE_WEIGHT = 10.
+FIRE_WEIGHT = 30.
 
 
 def consolidate(sources, out_dir):
@@ -194,7 +194,8 @@ def losses(out, y, valid, burn_in=0):
         target = y[k][m]
         weight = None
         if k == 'fire':
-            # The teacher fires on ~0.4 % of decisions; up-weight shots so they are not ignored.
+            # The teacher fires on ~0.3 % of decisions; up-weight shots so argmax still fires
+            # (weight 10 gave zero recall in run 1).
             weight = logits.new_tensor([1., FIRE_WEIGHT])
         loss = F.cross_entropy(logits, target, weight=weight)
         total = total + loss
