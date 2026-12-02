@@ -26,6 +26,7 @@ FIELDS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynami
 HEADS = ('drive', 'target', 'cell', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')
 EXTRA = ('aim_inside',)
 META = ('seat', 'step', 'window', 'team')
+FIRE_WEIGHT = 10.
 
 
 def consolidate(sources, out_dir):
@@ -191,9 +192,13 @@ def losses(out, y, valid, burn_in=0):
             continue
         logits = out[k][m]
         target = y[k][m]
-        loss = F.cross_entropy(logits, target)
+        weight = None
+        if k == 'fire':
+            # The teacher fires on ~0.4 % of decisions; up-weight shots so they are not ignored.
+            weight = logits.new_tensor([1., FIRE_WEIGHT])
+        loss = F.cross_entropy(logits, target, weight=weight)
         total = total + loss
-        parts[k] = float(loss)
+        parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(n))
     return total, parts, correct
 
@@ -203,7 +208,7 @@ def evaluate(model, data, device, max_chunks=400):
     import torch
     model.eval()
     tally = {k: [0, 0] for k in HEADS}
-    fire_pos = [0, 0]
+    fire_pos = [0, 0, 0]
     with torch.no_grad():
         for obs, labels, valid in data.sequential(max_chunks):
             t, y, v = to_torch(obs, labels, valid, device)
@@ -213,11 +218,14 @@ def evaluate(model, data, device, max_chunks=400):
                 tally[k][0] += c
                 tally[k][1] += n
             pos = y['fire'][v] == 1
-            fire_pos[0] += int((out['fire'][v].argmax(-1)[pos] == 1).sum())
+            pred = out['fire'][v].argmax(-1) == 1
+            fire_pos[0] += int((pred & pos).sum())
             fire_pos[1] += int(pos.sum())
+            fire_pos[2] += int(pred.sum())
     model.train()
     result = {k: dict(accuracy=round(c / n, 4) if n else None, n=n) for k, (c, n) in tally.items()}
     result['fire_recall'] = round(fire_pos[0] / fire_pos[1], 4) if fire_pos[1] else None
+    result['fire_precision'] = round(fire_pos[0] / fire_pos[2], 4) if fire_pos[2] else None
     return result
 
 

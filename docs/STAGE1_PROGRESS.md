@@ -64,3 +64,24 @@ non-actor inputs, recurrent state carry-over, conditioning, and teacher label ge
 
 - 02:52 Stage 0 memory fix measured (STAGE0_RESULTS 7.12): 5.1 GB total peak, 4.07 M decisions/h.
 - 02:58 Prop shading fix; 121B frame rerun: the wall disagreement is static map geometry, not props.
+
+## C. Replay pipeline
+
+Analysis only; nothing is trained on replays. Full write-up for review: `docs/REPLAY_LABEL_QA.md`.
+
+- `solbreaker/rl/replay_decode.py` decodes all 535 replays (0 errors, 2 niced processes, ~2 min) into
+  per-battle tables under `runtime/replay-tables/` with `index.json`: poses, camera/aim, tracers,
+  creates, property and method records, small records, and the roster (Avatar method 48 protobuf:
+  entity, descriptor, nickname, team; 534/535 replays).
+- `solbreaker/rl/replay_qa.py` (`alignment`, `records`, `labels`).
+- Alignment: all 30 maps line up with ours under the identity transform and the same team
+  numbering (median height error 0.005-0.018 m, recorded spawns exactly on our spawn points).
+- Records: shell selection confirmed (Avatar 7 setting 0 = fired shell on 99.8 % of 6 661 shots);
+  consumable activation = Avatar 17 kind 11 state 2 (same message our server sends; 1 496 uses);
+  **sniper view: strong candidate misc kind 23 (0 = sniper)**, holding 77 % of shots in 23 % of the
+  time, with camera pitch 0.7° vs 9.4° median; needs a playback check. Zoom (kind 31) and a lock
+  target (kind 4) are candidates.
+- Label coverage at 10 Hz (1.34 M recorder steps): drive 96 %, aim point 98 %, target 41 % in
+  sniper / 8 % in arcade, look otherwise; fire 6 696 shots; 3 823 shell switches; 1 496
+  consumable uses. `lead` is not identifiable from a single aim point; `sub` needs pose
+  interpolation before it is trustworthy.
