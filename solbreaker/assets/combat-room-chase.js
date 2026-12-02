@@ -60,18 +60,18 @@
     return mesh;
   }
 
-  function camera(own, ground, w, h) {
-    const yaw=own[4], sy=Math.sin(yaw), cy=Math.cos(yaw);
-    const x=own[1]-13.5*sy, z=own[3]-13.5*cy;
-    const y=Math.max(own[2]+6.1, ground.height(x,z)+3.4);
-    const pitch=Math.atan2(own[2]+1.25-y, 21);
+  function camera(own, ground, w, h, gun) {
+    const yaw=gun ? Math.atan2(gun[3],gun[5]) : own[4], sy=Math.sin(yaw), cy=Math.cos(yaw);
+    const x=gun ? gun[0] : own[1]-13.5*sy, z=gun ? gun[2] : own[3]-13.5*cy;
+    const y=gun ? gun[1] : Math.max(own[2]+6.1, ground.height(x,z)+3.4);
+    const pitch=gun ? Math.atan2(gun[4],Math.hypot(gun[3],gun[5])) : Math.atan2(own[2]+1.25-y,21);
     const sp=Math.sin(pitch), cp=Math.cos(pitch), focal=Math.min(h*1.04,w*.98);
     function view(p) {
       const dx=p[0]-x, dy=p[1]-y, dz=p[2]-z, flat=dx*sy+dz*cy;
       return [dx*cy-dz*sy,dy*cp-flat*sp,flat*cp+dy*sp];
     }
     function screen(p) {
-      return [w*.5+focal*p[0]/p[2], h*.46-focal*p[1]/p[2]];
+      return [w*.5+focal*p[0]/p[2], h*(gun ? .5 : .46)-focal*p[1]/p[2]];
     }
     return {view,screen,x,y,z,focal};
   }
@@ -202,12 +202,14 @@
     return false;
   }
 
-  function drawChase(ctx,{w,h,frame,seat,actors,side,aim,terrain,capture,colors,shotAge}) {
+  function drawChase(ctx,{w,h,frame,seat,actors,side,aim,terrain,capture,colors,shotAge,gunView=false}) {
     const ground=loadTerrain(terrain);
     if (!ground || !Array.isArray(frame?.actors) || !(w>0 && h>0)) return false;
     const own=frame.actors.find(r=>r[0]===seat?.actor_id);
     if (!own) return false;
-    const cam=camera(own,ground,w,h);
+    const gun=gunView ? frame.gun : null;
+    if (gunView && (!Array.isArray(gun) || gun.length!==6 || !gun.every(Number.isFinite))) return false;
+    const cam=camera(own,ground,w,h,gun);
     const sky=ctx.createLinearGradient(0,0,0,h);
     sky.addColorStop(0,'#557986'); sky.addColorStop(.46,'#b8c6bd'); sky.addColorStop(1,'#838e7f');
     ctx.save();
@@ -228,6 +230,7 @@
     const entries=actors instanceof Map ? actors : new Map((actors||[]).map(a=>[a.id,a]));
     const visible=[];
     for (const row of frame.actors) {
+      if (gunView && row[0]===own[0]) continue;
       const meta=entries.get(row[0]);
       if (!meta) continue;
       const point=cam.view([row[1],row[2]+2.6,row[3]]);

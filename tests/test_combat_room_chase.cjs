@@ -57,3 +57,16 @@ test('unavailable observer or unrecognized elevation returns control to the map 
   assert.equal(drawChase(ctx,{...f,terrain:{}}),false);
   assert.equal(ctx.ops.length,0);
 });
+test('recorded gun view follows the native ray independently of the schematic hull',()=>{
+  const f=fixture();
+  f.gunView=true;
+  assert.equal(drawChase(context(),f),false);
+  f.frame.gun=[0,2.5,0,0,0,1];
+  f.frame.actors.push([20,0,0,23,1,0,.1,70]);
+  const initial=digest(f);
+  f.frame.actors[0][4]=Math.PI;
+  f.frame.actors[0][5]=.7;
+  assert.equal(digest(f),initial);
+  f.frame.gun=[0,2.5,0,1,0,0];
+  assert.notEqual(digest(f),initial);
+});
