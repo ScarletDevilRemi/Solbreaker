@@ -85,6 +85,11 @@ class _Static:
 
 
 _STATIC = {}
+# HE splash at a non-penetrating contact, remembered per (target type, shell, struck
+# plate) for the whole process: ``ArmorModel.blast`` costs ~10-15 ms and the answer
+# depends mostly on the plate, not on where on it the shell lands (the ray-cast
+# shader made the same approximation per grid).
+_SPLASH = {}
 
 
 def _static_for(model, movable_state):
@@ -181,7 +186,7 @@ class RasterShader(Shader):
         self.n = n
         self.adaptive = adaptive
         self.occlusion_rays = 0
-        self._splash = {}          # (definition, shell, part, material, thickness) -> bool
+        self._splash = _SPLASH     # shared by every shader in this process (see _splash_flags)
 
     def shade(self, shooter, target, n=None):
         n = n or self.n
@@ -420,7 +425,8 @@ class RasterShader(Shader):
         result = np.zeros(len(rows), bool)
         definition = getattr(target, 'definition', None)
         for i, (row, k) in enumerate(zip(rows, tri)):
-            plate = (id(definition), shell.compact_id if hasattr(shell, 'compact_id') else id(shell),
+            plate = (getattr(definition, 'name', id(definition)), shell.kind, float(shell.caliber),
+                     tuple(map(float, shell.penetration)), float(shell.damage),
                      s.names[s.part[k]], int(s.material[k]), round(float(s.thickness[k]), 1))
             value = self._splash.get(plate)
             if value is None:

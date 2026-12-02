@@ -46,6 +46,7 @@ from .shading import GRID, grid_for
 from .shading_raster import FINE, RasterShader
 
 SUB = FINE // GRID                     # 4 x 4 sub-cells per aim cell
+ENEMY_SHADING_PERIOD = 5               # steps between refreshes of the per-enemy coarse shading
 
 TICKS_PER_STEP = 6
 FORWARD, BACKWARD, LEFT, RIGHT = 1, 2, 4, 8
@@ -110,6 +111,7 @@ class BlitzEnv:
         self.views = {seat: ClientView(match, seat, cards, arena.terrain, match.resources.raster) for seat in match.accounts}
         self.shader = RasterShader(arena) if self.shading_enabled else None
         self.targets = {seat: None for seat in match.accounts}
+        self._enemy_memo = {}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}
         self._tally = {eid: self._read_tally(v) for eid, v in arena.vehicles.items()}
         self.spotting_assist = dict.fromkeys(arena.vehicles, 0.)
@@ -286,22 +288,37 @@ class BlitzEnv:
             valid = True
         obs['shading'] = shading
         obs['shading_valid'] = np.array(valid)
-        slots = len(view.enemies)
-        enemy = np.zeros((slots, 5, GRID, GRID), np.float32)
-        enemy_valid = np.zeros(slots, bool)
-        if self.shader is not None and self.enemy_shading_enabled:
-            shade_started = time.perf_counter()
-            for k, entity in enumerate(view.enemies):
-                if entity in visible:
-                    classes, _ = self.shader.shade(own, arena.vehicles[entity], GRID)
-                    enemy[k, classes, np.arange(GRID)[:, None], np.arange(GRID)[None, :]] = 1.
-                    enemy_valid[k] = True
-            self.timings['enemy_shading'] = self.timings.get('enemy_shading', 0.) + time.perf_counter() - shade_started
-        obs['enemy_shading'] = enemy
-        obs['enemy_shading_valid'] = enemy_valid
+        obs['enemy_shading'], obs['enemy_shading_valid'] = self._enemy_shading(seat, own, view, visible)
         obs['action_mask_target'] = np.concatenate(([True], obs['enemy_mask']))
         self.timings['observe_inner'] = self.timings.get('observe_inner', 0.) + time.perf_counter() - started
         return obs
+
+    def _enemy_shading(self, seat, own, view, visible):
+        """Coarse 12x12 shading of every visible enemy, refreshed every ``ENEMY_SHADING_PERIOD``
+        steps (and at once for an enemy that just became visible); in between the last
+        result is repeated, so it can be up to 0.4 s old. The current target's fine shading
+        is always fresh."""
+        slots = len(view.enemies)
+        memo = self._enemy_memo.setdefault(seat, {})
+        enemy = np.zeros((slots, 5, GRID, GRID), np.float32)
+        valid = np.zeros(slots, bool)
+        if self.shader is None or not self.enemy_shading_enabled:
+            return enemy, valid
+        started = time.perf_counter()
+        step = self.timings['steps']
+        arena = self.match.arena
+        for k, entity in enumerate(view.enemies):
+            if entity not in visible:
+                memo.pop(entity, None)
+                continue
+            entry = memo.get(entity)
+            if entry is None or step - entry[0] >= ENEMY_SHADING_PERIOD:
+                classes, _ = self.shader.shade(own, arena.vehicles[entity], GRID)
+                entry = memo[entity] = (step, classes)
+            enemy[k, entry[1], np.arange(GRID)[:, None], np.arange(GRID)[None, :]] = 1.
+            valid[k] = True
+        self.timings['enemy_shading'] = self.timings.get('enemy_shading', 0.) + time.perf_counter() - started
+        return enemy, valid
 
     def privileged_state(self):
         """Full simulator state for training-time critics only (never an actor input)."""
