@@ -16,7 +16,7 @@ are therefore lower bounds for an idle machine, and the scaling curve is flatten
 | 1 | Env runs through the client input path, client-equivalent observation, parity test passes | **Pass** (`tests/test_rl_env.py`, `tests/test_rl_client_view.py`) |
 | 2 | Same seed gives the same game | **Pass**: identical event and final-state hashes for full games across processes and hash seeds |
 | 3 | Battles/hour and decisions/hour recorded | **Done** (tables below) |
-| 4 | Shading implemented, timed, compared with client screenshots | Implemented and timed; 48x48 raster version matches the ray-cast reference pixel for pixel on 99.9 % of 1.04 M pixels (section 7.2). First client comparison done on one replay frame (section 7.13): 7 of 7 measured hull-side cells agree; the wall and the turret top differ. More frames needed |
+| 4 | Shading implemented, timed, compared with client screenshots | Implemented and timed; 48x48 raster version matches the ray-cast reference pixel for pixel on 99.9 % of 1.04 M pixels (section 7.2). First client comparison done on one replay frame (section 7.13): 7 of 7 measured hull-side cells agree; the turret top (cupola outside the armour model) and a wall differ. The wall is indestructible map geometry in our collision, not a prop-rule problem (props now follow ballistics exactly, 7.8). More frames needed |
 | 5 | Replay aim record confirmed or refuted | **Partly confirmed, partly refuted**: aim point, camera yaw, turret/gun angles confirmed; the "zoom distance" field is refuted (it is camera pitch). Private-server confirmation replay not done (none exists) |
 
 ## 1. Headless arena (`solbreaker/rl/arena_factory.py`)
@@ -420,6 +420,15 @@ firing exact, dispersion-free shells through the server path.
 - Shading follows the same rules: wrecks block, AP/APCR see through props with the 95 % factor, HE and
   HEAT are blocked by them. Simplification: a live tank's gun or tracks in front of the target also
   block in the shading (the simulator lets AP through them).
+- **Shading uses the props' current state and no longer caps the count** (2 December, overnight).
+  `shading.static_occlusion` now (a) counts distinct props, not collision bodies: a prop is several
+  bodies and the first contact destroys all of them in `ballistics.advance`, so the old count
+  inflated multi-body walls; (b) has no "more than six props = blocked" rule (ballistics has none;
+  each prop just costs 5 % penetration); (c) relies on `World.destroy` removing a broken prop's
+  bodies, so a broken prop stops nothing for any shell. New test
+  `PropTests.test_shading_uses_the_current_broken_state_of_props`: on a single-prop line HE is
+  blocked while the prop stands; after `world.destroy` AP and HE both see through with 0 props
+  counted.
 
 ### 7.9 Determinism and parity after these changes
 
@@ -520,10 +529,32 @@ deadline. Run on 2 December 2026, machine otherwise quiet (load 3.0 at start):
   apps; the 91 % peak was one 10-s sample.
 - Shading is now 34 % of the step (24 % own + 10 % enemy), down from 76 % in section 6 but still above
   the 15 % target.
-- **Memory grows per worker** across games (probably the process-wide HE splash memo and the
-  per-model raster caches; not profiled yet); the 9 workers' peaks add up to 11.5 GB. On a 24 GB machine that is too much
-  for "still usable for light work" in long runs; recycling each worker every few games (or capping
-  the memo) is needed before training.
+- **Memory grows per worker** across games; the 9 workers' peaks add up to 11.5 GB. On a 24 GB
+  machine that is too much for "still usable for light work" in long runs.
+
+**Memory fix and rerun.** Profiling one himmelsdorf game showed two parts: building the map raster
+allocated ~800 MB of temporaries at once (`MapRaster._cover` over all triangles), and a process keeps
+~0.3 GB more after each game (allocator retention; a second game in the same process peaks ~1.3 GB
+instead of ~1.05 GB). Fixes: `_cover` now works in chunks of 20 000 triangles (identical layers,
+checked on himmelsdorf), and the throughput pool starts a fresh process per game
+(`--games-per-worker`, default 1), sampling total and per-process memory every 10 s. Rerun of the
+same 12-minute command, 2 December 02:40-02:52:
+
+| Quantity | First run | Recycled workers |
+|---|---|---|
+| Workers / processes started | 9 / 9 | 9 / 49 |
+| Games (finished in the window) | 56 (47) | 49 (43) |
+| Aggregate ticks/s | 1083 | 968 |
+| Battles/hour | 155 | 138 |
+| Decisions/hour | 4.55 M | **4.07 M** |
+| Benchmark CPU / whole machine mean / max | 71.5 % / 78 % / 91 % | 70.6 % / 78 % / 89 % |
+| Peak memory per worker | 0.7-2.1 GB | **1.26 GB** |
+| Total memory of all workers, mean / max | (11.5 GB sum of peaks) | 3.9 GB / **5.1 GB** |
+
+Total memory stays under ~5 GB. The cost is ~11 % of throughput: about 15 s of arena build per
+process that was previously amortized (map resources are no longer shared across games in one
+process), plus my own unit tests running for ~20 s during the window. Step split unchanged (ticks
+52 %, observation 46 %, of which shading 25 % and enemy shading 11 %).
 
 ### 7.13 Shading against the client's armour highlight (first pass, no screen control)
 
@@ -552,11 +583,16 @@ The client frames are the ones GPT captured from the stock 11.22 Mac client
   in the visual model, not in the armour model). The visible turret face is red in the client's
   Basic view and 54 of the 58 visible turret pixels are not penetrable in ours.
 - **Disagreement:** the brick wall. Ours marks the whole left half of the tank occluded, including
-  the turret's left side, which the client shows above the wall. The wall is made of destructible
-  pieces: 493 of our 564 occluded pixels cross at least one, and a line through more than six props
-  is treated as blocked (`shading._MAX_PROPS`); our wall is also intact, while in the replay it is
-  already broken. The client's highlight is drawn on what is visible and ignores the wall's effect
-  on the shell.
+  the turret's left side, which the client shows above the wall. The first write-up blamed the
+  destructible pieces and the six-prop rule; that was wrong. Rerun after the prop fix (section 7.8),
+  with the wall as it is in our map and with every destructible prop on the line of fire broken
+  first (`replay_scene --break-props-on-line`; the replay does not say which props were broken): only
+  **3 destructible props** cross the target's grid, and breaking them changes 2-3 pixels, not the
+  occlusion (564 of 2304 pixels at 88.9 s either way). The occluding surface is indestructible map
+  geometry (439 pixels) and terrain (125 pixels) about 133 m out, 14 m in front of the 121B. So the
+  difference is in the static collision geometry (our map mesh there is higher or wider than what
+  the client draws), not in the prop rules. Not resolved tonight; next step is to locate the mesh
+  piece and compare it with the client's model of that wall.
 - Not tested yet: HE, the colorblind/other legends, chase view, other ranges and tanks. One frame of
   one encounter is evidence for the geometry and the hull-side call, not a validation of the whole
   shading.
@@ -581,10 +617,14 @@ python -m solbreaker.rl.replay_scene --game "$G" \
 PYTHONPATH=. SOLBREAKER_GAME='/Applications/World of Tanks Blitz.app/Contents/Resources' \
   ../rat/.venv/bin/python -m unittest tests.test_rl_arena_factory tests.test_rl_env \
   tests.test_rl_client_view tests.test_rl_rewards tests.test_rl_modules tests.test_rl_obstacles \
-  tests.test_rl_replay_records tests.test_static_visibility
+  tests.test_rl_replay_records tests.test_static_visibility tests.test_rl_policy
 ```
 
-After the hidden-damage change (7.11) and the wreck splash test: all 55 pass (RL suites plus
+After the prop-shading change (7.8) and the memory fix (7.12), 2 December overnight, with
+`tests.test_rl_policy` added to the list: all 65 pass (359 s, machine busy); parity coverage
+unchanged (36 633 hidden-enemy and 26 367 visible-enemy seat-steps, 45 re-spots, no mismatch).
+
+Earlier: after the hidden-damage change (7.11) and the wreck splash test: all 55 pass (RL suites plus
 `test_static_visibility`, 209 s); parity coverage 36 633 hidden-enemy and 26 367 visible-enemy
 seat-steps, 45 re-spots, no mismatch. `test_mad_games`, `test_sandbox` and `test_uprising`, which also
 use these `battle.py` paths, pass (119 tests).
