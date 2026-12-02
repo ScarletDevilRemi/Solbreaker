@@ -177,7 +177,9 @@ def to_torch(obs, labels, valid, device):
     return t, y, torch.from_numpy(valid).to(device)
 
 
-def losses(out, y, valid, burn_in=0):
+def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, focal_gamma=2.):
+    """Summed cross-entropy over heads. ``fire_loss``: 'weighted' (class-weighted CE) or 'focal'
+    (class-weighted focal loss, which also down-weights the many easy no-fire steps)."""
     import torch.nn.functional as F
     mask = valid.clone()
     if burn_in:
@@ -192,24 +194,90 @@ def losses(out, y, valid, burn_in=0):
             continue
         logits = out[k][m]
         target = y[k][m]
-        weight = None
         if k == 'fire':
-            # The teacher fires on ~0.3 % of decisions; up-weight shots so argmax still fires
-            # (weight 10 gave zero recall in run 1).
-            weight = logits.new_tensor([1., FIRE_WEIGHT])
-        loss = F.cross_entropy(logits, target, weight=weight)
+            # The teacher fires on ~0.3 % of decisions; up-weight shots (weight 10 gave zero
+            # recall in run 1).
+            weight = logits.new_tensor([1., FIRE_WEIGHT if fire_weight is None else fire_weight])
+            if fire_loss == 'focal':
+                logp = F.log_softmax(logits, -1).gather(-1, target[:, None])[:, 0]
+                w = weight[target]
+                loss = (w * (1 - logp.exp()) ** focal_gamma * -logp).sum() / w.sum()
+            else:
+                loss = F.cross_entropy(logits, target, weight=weight)
+        else:
+            loss = F.cross_entropy(logits, target)
         total = total + loss
         parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(n))
     return total, parts, correct
 
 
-def evaluate(model, data, device, max_chunks=400):
-    """Per-head accuracy with teacher-forced conditioning, whole chunks from a zero state."""
+def fire_metrics(probs, labels, threshold=.5, tolerance=1):
+    """Fire metrics from per-chunk probability and label sequences.
+
+    Exact: per step. Tolerant: a teacher shot counts as recalled if the policy fires within
+    +-``tolerance`` steps of it in the same chunk, and a policy shot counts as precise if a teacher
+    shot is within +-``tolerance`` steps. Balanced accuracy is the mean of the per-class recalls.
+    Average precision is threshold-free (area under the exact precision-recall curve).
+    """
+    tp = fp = fn = tn = 0
+    hit_shots = shots = good_fires = fires = 0
+    for p, y in zip(probs, labels):
+        pred = p >= threshold
+        pos = y == 1
+        tp += int((pred & pos).sum()); fp += int((pred & ~pos).sum())
+        fn += int((~pred & pos).sum()); tn += int((~pred & ~pos).sum())
+        near_pred = _dilate(pred, tolerance)
+        near_pos = _dilate(pos, tolerance)
+        hit_shots += int((pos & near_pred).sum()); shots += int(pos.sum())
+        good_fires += int((pred & near_pos).sum()); fires += int(pred.sum())
+    ratio = lambda a, b: round(a / b, 4) if b else None
+    p_all = np.concatenate(probs) if probs else np.zeros(0)
+    y_all = np.concatenate(labels) if labels else np.zeros(0)
+    order = np.argsort(-p_all, kind='stable')
+    hits = (y_all[order] == 1)
+    ap = None
+    if hits.any():
+        precision_at = np.cumsum(hits) / np.arange(1, len(hits) + 1)
+        ap = round(float(precision_at[hits].mean()), 4)
+    recall_pos = tp / (tp + fn) if tp + fn else 0.
+    recall_neg = tn / (tn + fp) if tn + fp else 0.
+    return dict(threshold=threshold, recall=ratio(tp, tp + fn), precision=ratio(tp, tp + fp),
+                recall_pm1=ratio(hit_shots, shots), precision_pm1=ratio(good_fires, fires),
+                balanced_accuracy=round((recall_pos + recall_neg) / 2, 4), average_precision=ap,
+                fire_rate=ratio(tp + fp, tp + fp + tn + fn), teacher_rate=ratio(tp + fn, tp + fp + tn + fn),
+                shots=shots)
+
+
+def _dilate(x, k):
+    out = x.copy()
+    for d in range(1, k + 1):
+        out[d:] |= x[:-d]
+        out[:-d] |= x[d:]
+    return out
+
+
+def cell_metrics(cell_logits, cell_label, sub_label):
+    """Top-1/top-3 cell accuracy and the distance (fine-shading pixels, 48 across the target grid)
+    from the centre of the predicted cell to the teacher's aim pixel."""
+    from .env import GRID, SUB
+    top3 = cell_logits.topk(3, -1).indices
+    pred = top3[:, 0]
+    pr, pc = (pred // GRID) * SUB + (SUB - 1) / 2, (pred % GRID) * SUB + (SUB - 1) / 2
+    lr = (cell_label // GRID) * SUB + sub_label // SUB
+    lc = (cell_label % GRID) * SUB + sub_label % SUB
+    dist = ((pr - lr) ** 2 + (pc - lc) ** 2).float().sqrt()
+    return int((top3 == cell_label[:, None]).any(-1).sum()), dist.cpu().numpy()
+
+
+def evaluate(model, data, device, max_chunks=400, threshold=.5):
+    """Per-head accuracy with teacher-forced conditioning, whole chunks from a zero state, plus
+    fire metrics (exact and +-1 step, balanced accuracy, average precision) and cell top-3
+    accuracy and pixel distance."""
     import torch
     model.eval()
     tally = {k: [0, 0] for k in HEADS}
-    fire_pos = [0, 0, 0]
+    probs, fire_labels, top3, distances = [], [], 0, []
     with torch.no_grad():
         for obs, labels, valid in data.sequential(max_chunks):
             t, y, v = to_torch(obs, labels, valid, device)
@@ -218,16 +286,55 @@ def evaluate(model, data, device, max_chunks=400):
             for k, (c, n) in correct.items():
                 tally[k][0] += c
                 tally[k][1] += n
-            pos = y['fire'][v] == 1
-            pred = out['fire'][v].argmax(-1) == 1
-            fire_pos[0] += int((pred & pos).sum())
-            fire_pos[1] += int(pos.sum())
-            fire_pos[2] += int(pred.sum())
+            probs.append(out['fire'][v].softmax(-1)[:, 1].cpu().numpy())
+            fire_labels.append(y['fire'][v].cpu().numpy())
+            m = v & (y['target'] > 0)
+            if m.any():
+                hit, dist = cell_metrics(out['cell'][m], y['cell'][m], y['sub'][m])
+                top3 += hit
+                distances.append(dist)
     model.train()
     result = {k: dict(accuracy=round(c / n, 4) if n else None, n=n) for k, (c, n) in tally.items()}
-    result['fire_recall'] = round(fire_pos[0] / fire_pos[1], 4) if fire_pos[1] else None
-    result['fire_precision'] = round(fire_pos[0] / fire_pos[2], 4) if fire_pos[2] else None
+    fire = fire_metrics(probs, fire_labels, threshold)
+    result['fire_recall'] = fire['recall']
+    result['fire_precision'] = fire['precision']
+    result['fire_detail'] = fire
+    if distances:
+        d = np.concatenate(distances)
+        result['cell'].update(top3=round(top3 / len(d), 4), pixel_mean=round(float(d.mean()), 2),
+                              pixel_median=round(float(np.median(d)), 2))
     return result
+
+
+def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
+    """Fire metrics for "fire if p(fire) >= t" on the held-out games; returns the t with the best
+    +-1-step F1."""
+    import torch
+    from .policy import Policy
+    state = torch.load(checkpoint, map_location='cpu')
+    args = state['args']
+    d = Path(directory)
+    games = sorted(set(np.load(d / 'meta_game.npy').tolist()))
+    held = sorted(set(games[::max(2, int(round(1 / args['validation'])))])) or games
+    data = Windows(d, held, args['length'], np.random.default_rng(1))
+    model = Policy()
+    model.load_state_dict(state['model'])
+    model.to(device).eval()
+    probs, labels = [], []
+    with torch.no_grad():
+        for obs, y, valid in data.sequential(max_chunks):
+            t, yy, v = to_torch(obs, y, valid, device)
+            out, _ = model(t, target=yy['target'], cell=yy['cell'])
+            probs.append(out['fire'][v].softmax(-1)[:, 1].cpu().numpy())
+            labels.append(yy['fire'][v].cpu().numpy())
+    rows = []
+    for t in (.02, .05, .1, .2, .3, .4, .5, .6, .7, .8, .9):
+        r = fire_metrics(probs, labels, t)
+        p, q = r['precision_pm1'] or 0., r['recall_pm1'] or 0.
+        r['f1_pm1'] = round(2 * p * q / max(p + q, 1e-9), 4)
+        rows.append(r)
+    best = max(rows, key=lambda r: r['f1_pm1'])
+    return dict(rows=rows, best=best)
 
 
 def train(args):
@@ -273,7 +380,8 @@ def train(args):
         obs, labels, valid = data.batch(args.batch)
         t, y, v = to_torch(obs, labels, valid, device)
         out_, _ = model(t, target=y['target'], cell=y['cell'])
-        loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in)
+        loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in, fire_loss=args.fire_loss,
+                                    fire_weight=args.fire_weight)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
@@ -309,6 +417,10 @@ def main(argv=None):
     c = sub.add_parser('consolidate')
     c.add_argument('sources', nargs='+')
     c.add_argument('--output', required=True)
+    f = sub.add_parser('fire-threshold')
+    f.add_argument('--checkpoint', required=True)
+    f.add_argument('--data', required=True)
+    f.add_argument('--write', action='store_true', help='store the F1-best threshold in the checkpoint')
     t = sub.add_parser('train')
     t.add_argument('--data', required=True)
     t.add_argument('--output', required=True)
@@ -323,12 +435,22 @@ def main(argv=None):
     t.add_argument('--log-every', type=int, default=100)
     t.add_argument('--eval-chunks', type=int, default=400)
     t.add_argument('--seed', type=int, default=0)
+    t.add_argument('--fire-loss', choices=('weighted', 'focal'), default='weighted')
+    t.add_argument('--fire-weight', type=float, default=FIRE_WEIGHT)
     t.add_argument('--resume')
     t.add_argument('--fresh-optimizer', action='store_true')
     t.add_argument('--cpu', action='store_true')
     args = p.parse_args(argv)
     if args.command == 'consolidate':
         print(json.dumps(consolidate(args.sources, args.output), indent=1))
+    elif args.command == 'fire-threshold':
+        result = fire_threshold(args.checkpoint, args.data)
+        print(json.dumps(result, indent=1))
+        if args.write:
+            import torch
+            state = torch.load(args.checkpoint, map_location='cpu')
+            state['fire_threshold'] = result['best']['threshold']
+            torch.save(state, args.checkpoint)
     else:
         train(args)
 

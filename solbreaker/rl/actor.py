@@ -24,8 +24,11 @@ def batch_observations(observations, device):
 class PolicyActor:
     """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
 
-    def __init__(self, model, device='cpu', *, greedy=True, seed=0):
+    def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None):
         self.model = model.to(device).eval()
+        # Fire when p(fire) >= threshold (greedy argmax almost never fires: shots are ~0.3 % of
+        # teacher steps and their exact step is close to random).
+        self.fire_threshold = fire_threshold
         self.device = torch.device(device)
         self.greedy = greedy
         self.generator = torch.Generator(device='cpu').manual_seed(seed)
@@ -34,7 +37,9 @@ class PolicyActor:
     @classmethod
     def load(cls, path, device='cpu', **kw):
         model = Policy()
-        model.load_state_dict(torch.load(path, map_location='cpu')['model'])
+        state = torch.load(path, map_location='cpu')
+        model.load_state_dict(state['model'])
+        kw.setdefault('fire_threshold', state.get('fire_threshold'))
         return cls(model, device, **kw)
 
     def reset(self):
@@ -62,6 +67,8 @@ class PolicyActor:
         out = self.model.heads(feats, tokens, shade_map, mask, target=target, cell=cell)
         actions = {}
         picks = {k: self._pick(out[k]) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
+        if self.fire_threshold is not None:
+            picks['fire'] = (out['fire'].softmax(-1)[..., 1] >= self.fire_threshold).long()
         for i, seat in enumerate(seats):
             self.state[seat] = h_next[:, i:i + 1]
             a = {k: int(v[i, 0]) for k, v in picks.items()}
