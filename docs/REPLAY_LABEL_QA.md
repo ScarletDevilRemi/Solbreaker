@@ -94,3 +94,46 @@ playback or screen capture was used:
 Not yet done, and needed before "sniper vs arcade" is used as a label: play one replay in the client
 (the coordinator thread has the screen-capture approvals), note the times the view switches on
 screen, and check that kind 23 flips at those times (to within one record).
+
+## Decisions (Tyler, 2 December 2026)
+
+Relayed by the coordinator; recorded here as the rules for replay labels.
+
+**(a) Lead and aim.** Lead is not taught by supervised rules; it is left to RL. Replays get a new
+**aim-point label** instead of forcing the aim into `cell`/`lead`:
+- at every trigger pull (own tracer), the raw aim point, whether or not it is on a target;
+- throughout the replay (10 Hz), the aim point as a "where they are looking / anticipating" signal.
+
+Proposed design (not yet implemented):
+- Own-tank frame: yaw and pitch of the aim ray relative to the hull (and to the turret), plus the
+  range to the aim point, bucketed log-uniformly. This is defined for every step, needs no target,
+  and is what the client actually sends.
+- When an enemy is visible and the ray passes within a few metres of it: the point relative to that
+  enemy's hull (forward/right/up offset in metres). That also shows lead as an offset ahead of a
+  moving target.
+- Flags for "on target" and "at a trigger pull".
+
+**(b) Holding position.** Still steps are a real driving choice. They stay as `stop` labels and are
+not dropped. (Teacher data already does this: `drive` class 0 = no input, about 45 % of steps.)
+
+**Playback check requested.** I opened one replay in the stock Blitz app, read only from
+`~/Downloads/training replays`, so Tyler can check sniper view and the consumable slot by eye:
+`cac5d363d1843241e1e64cb1033bee86.wotbreplay`. Details:
+- neptune, GB141 GSOR (a tank destroyer), 182 s recording.
+- 43 kind 23 flips; 22 own shots; 3 consumable activations.
+
+All times are seconds of recording time, from the replay's own clock; camera records start at
+6.9 s.
+- Kind 23 changes (time, new value): 6.8 → 1, then alternating 0/1 at 48.3, 50.4, 52.8, 56.3,
+  58.8, 61.6, 63.7, 66.9, 68.8, 72.1, 74.6, 77.6, 81.1, 83.7, 86.6, 89.9, 94.8, 96.1, 101.2,
+  102.5, 107.0, 108.5, 112.2, 113.9, 117.4, 119.6, 123.3, 126.0, 130.4, 132.2, 135.3, 138.4,
+  141.2, 144.6, 152.7, 155.2, 159.5, 161.3, 165.4, 166.3, 171.1. The last change is at 171.8 → 1.
+- Own shots: 50.6, 56.5, 61.7, 66.8, 72.1, 77.7, 83.9, 89.9, 96.2, 102.4, 108.4, 114.1, 119.7,
+  125.9, 132.2, 138.1, 144.5, 150.3, 155.2, 161.3, 166.3, 171.9.
+- Consumable activations (Avatar method 17, kind 11, state 2; compact id): 54.8 (4859),
+  67.8 (1531), 148.5 (4859).
+
+**Caution, a new observation.** In this replay nearly every shot comes 0.1-0.3 s after kind 23
+switches to **1**, and kind 23 drops back to 0 about 2.5 s later. That is the opposite of the
+aggregate (state 0 held 77 % of all shots). So kind 23 may not be the view mode, or its meaning
+may depend on the vehicle (this one is a tank destroyer). The playback check should settle it.

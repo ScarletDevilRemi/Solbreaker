@@ -24,13 +24,16 @@ def batch_observations(observations, device):
 class PolicyActor:
     """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
 
-    def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None):
+    def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None, sample_heads=()):
         self.model = model.to(device).eval()
         # Fire when p(fire) >= threshold (greedy argmax almost never fires: shots are ~0.3 % of
         # teacher steps and their exact step is close to random).
         self.fire_threshold = fire_threshold
         self.device = torch.device(device)
         self.greedy = greedy
+        # Heads sampled even when greedy: argmax over ``drive`` picks "stop" (the teacher's
+        # single most common class, ~45 %) nearly always, so greedy tanks stand still.
+        self.sample_heads = frozenset(sample_heads)
         self.generator = torch.Generator(device='cpu').manual_seed(seed)
         self.state = {}
 
@@ -45,8 +48,8 @@ class PolicyActor:
     def reset(self):
         self.state = {}
 
-    def _pick(self, logits):
-        if self.greedy:
+    def _pick(self, logits, head=None):
+        if self.greedy and head not in self.sample_heads:
             return logits.argmax(-1)
         probs = logits.float().softmax(-1).cpu()
         return torch.multinomial(probs.reshape(-1, probs.shape[-1]), 1, generator=self.generator).view(probs.shape[:-1]).to(logits.device)
@@ -61,12 +64,12 @@ class PolicyActor:
         feats, tokens, shade_map, h_next = self.model.core(x, h)
         mask = x['enemy_mask']
         out = self.model.heads(feats, tokens, shade_map, mask)
-        target = self._pick(out['target'])
+        target = self._pick(out['target'], 'target')
         out = self.model.heads(feats, tokens, shade_map, mask, target=target)
-        cell = self._pick(out['cell'])
+        cell = self._pick(out['cell'], 'cell')
         out = self.model.heads(feats, tokens, shade_map, mask, target=target, cell=cell)
         actions = {}
-        picks = {k: self._pick(out[k]) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
+        picks = {k: self._pick(out[k], k) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
         if self.fire_threshold is not None:
             picks['fire'] = (out['fire'].softmax(-1)[..., 1] >= self.fire_threshold).long()
         for i, seat in enumerate(seats):

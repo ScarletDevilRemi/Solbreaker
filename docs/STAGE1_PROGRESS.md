@@ -179,3 +179,28 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
 - 06:12 BC v4: fine-tune of v3 on `ds-ws1` (66 train / 12 held-out games, focal fire, 45 min)
   running. DAgger round 1 collection started in parallel with v3 as the learner (40 games, seeds
   800000+, learner team alternating, Win-seeking expert labels the learner's seats).
+- 13:20 (after a restart of this machine's session) Replay label decisions from Tyler recorded in
+  `docs/REPLAY_LABEL_QA.md`: lead is left to RL; a new aim-point label (raw aim at every trigger
+  pull, and throughout as an anticipation signal) replaces forcing aim into cell/lead; still
+  steps stay as `stop` labels. The playback-check replay (`cac5d363...`, neptune, GSOR) is open in
+  the stock app. Its kind 23 flips and consumable times are listed in the QA doc. In it, kind 23 = 1
+  coincides with shots, so the kind 23 meaning is in doubt.
+- 13:20 State after the restart: BC v4 had finished (step 16 039); DAgger round 1 had finished (40
+  games); BC v2 and v3 closed-loop evaluations had finished; nothing was half-written. The track
+  clock regression test passes. Free disk: 51 GB after deleting the consolidated Win-seeking set
+  (training now reads per-game files).
+- **Closed loop, side-swapped, randomised spawns and noise, 24 pairs on the 4 evaluation maps,
+  greedy actions, fire by threshold:**
+  - BC v2 (stock teacher): **Elo -63 [-132, 4]**, 0 W / 27 D / 21 L; damage dealt 6.8 k vs 12.0 k
+    received per game.
+  - BC v3 (stock, focal): **Elo -222 [-342, -132]**, 0 W / 13 D / 35 L; 4.9 k vs 13.5 k.
+  - **Degenerate behaviour found:** in the 10 v3 games with behaviour logging, tanks were
+    standing still on **93 %** of their steps (831 m driven per game across 7 tanks; 62 fire
+    commands per game). Cause: greedy decoding of `drive` picks "stop", the teacher's single most
+    common class (about 45 %), nearly every step. `PolicyActor(sample_heads=('drive',))` /
+    `evaluate --sample-heads drive` samples the drive head and keeps the others greedy.
+  - BC v4 (Win-seeking fine-tune) held-out: drive 75.7 %, target 94.0 %, look 89.0 %, cell top-1
+    14.2 % / top-3 39.7 % / median 4.7 px, fire average precision 0.144 (threshold 0.6 stored).
+    Two closed-loop runs in progress: greedy, and greedy with sampled drive.
+  - BC v5 (DAgger round 1: v4 retrained on Win-seeking + DAgger-1 games, 101 train / 17 held-out
+    files, 45 min) in progress.

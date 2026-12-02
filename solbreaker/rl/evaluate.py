@@ -29,12 +29,12 @@ TRAIN_MAPS = ('rudniki', 'fort', 'desert_train', 'canyon', 'pliego', 'lumber', '
 EVAL_MAPS = ('holland', 'lagoon', 'erlenberg', 'himmelsdorf')
 
 
-def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True):
+def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, sample_heads=()):
     """One game; returns its outcome row."""
     from .actor import PolicyActor
     from .env import BlitzEnv
     started = time.perf_counter()
-    actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed)
+    actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed, sample_heads=sample_heads)
     seats = [(policy_team, s) for s in range(7)]
     env = BlitzEnv(game, minutes=minutes, cache_resources=False)
     try:
@@ -154,7 +154,8 @@ def run(args):
     else:
         function = 'solbreaker.rl.evaluate:play'
         tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
-                      minutes=args.minutes, greedy=not args.sample) for m, s, t in jobs]
+                      minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads))
+                 for m, s, t in jobs]
     with out.open('a') as f:
         for task, row, error in run_tasks(function, tasks, workers):
             if error is not None:
@@ -185,6 +186,7 @@ def main(argv=None):
     p.add_argument('--workers', type=int)
     p.add_argument('--cpu-fraction', type=float, default=CPU_FRACTION)
     p.add_argument('--sample', action='store_true', help='sample actions instead of greedy')
+    p.add_argument('--sample-heads', nargs='*', default=[], help='heads sampled even when greedy, e.g. drive')
     p.add_argument('--output', required=True, help='games .jsonl (resumable)')
     args = p.parse_args(argv)
     if bool(args.checkpoint) == bool(args.strategy):
