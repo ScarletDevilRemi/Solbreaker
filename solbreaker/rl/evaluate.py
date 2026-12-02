@@ -52,7 +52,7 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True):
         dealt = sum(row['damage_dealt'] for seat, row in tally.items() if seat[0] == policy_team)
         received = sum(row['damage_dealt'] for seat, row in tally.items() if seat[0] != policy_team)
         return dict(map=map_key, seed=seed, policy_team=policy_team, winner=winner, score=score,
-                    finish_reason=info.get('finish_reason'), steps=step, damage_dealt=dealt,
+                    spawns_swapped=env.match.spawns_swapped, finish_reason=info.get('finish_reason'), steps=step, damage_dealt=dealt,
                     damage_received=received, seconds=round(time.perf_counter() - started, 1))
     finally:
         env.close()
@@ -62,7 +62,8 @@ def play_strategy(game, map_key, seed, strategy, policy_team, minutes=7):
     """One all-bot game with ``strategy`` on ``policy_team`` and stock on the other team."""
     from .arena_factory import STEP, build_arena
     started = time.perf_counter()
-    match = build_arena(game, map_key, seed, minutes=minutes, strategies={policy_team: strategy})
+    match = build_arena(game, map_key, seed, minutes=minutes, strategies={policy_team: strategy},
+                        swap_spawns='seeded', seeded_noise=True)
     try:
         limit = round(match.arena.battle_seconds / STEP) + 2
         while not match.finished and match.tick < limit:
@@ -70,7 +71,7 @@ def play_strategy(game, map_key, seed, strategy, policy_team, minutes=7):
         winner = match.arena.winner or 0
         score = .5 if winner == 0 else float(winner == policy_team)
         return dict(map=map_key, seed=seed, policy_team=policy_team, winner=winner, score=score,
-                    finish_reason=match.arena.finish_reason, ticks=match.tick,
+                    spawns_swapped=match.spawns_swapped, finish_reason=match.arena.finish_reason, ticks=match.tick,
                     seconds=round(time.perf_counter() - started, 1), strategy=strategy)
     finally:
         match.close()

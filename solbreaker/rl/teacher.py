@@ -102,7 +102,8 @@ class TeacherRecorder(BlitzEnv):
         if self.match is not None:
             self.match.close()
         self.match = build_arena(self.game, map_key, seed, lineup, (), minutes=self.minutes,
-                                 resources=self._map_resources(map_key), strategies=strategies)
+                                 resources=self._map_resources(map_key), strategies=strategies,
+                                 **self._variation())
         match, arena = self.match, self.match.arena
         cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
         self.seats = sorted(match.seats)

@@ -76,8 +76,11 @@ def noop_action():
 class BlitzEnv:
     """``reset(seed, map_key, lineup, policy_seats) -> {seat: obs}``; ``step({seat: action})``."""
 
-    def __init__(self, game, *, minutes=7, shading=True, enemy_shading=True, cache_resources=True):
+    def __init__(self, game, *, minutes=7, shading=True, enemy_shading=True, cache_resources=True,
+                 randomize=True):
         self.game = game
+        # Seeded spawn-set assignment and per-game bot aim noise (see ``build_arena``).
+        self.randomize = randomize
         self.minutes = minutes
         self.shading_enabled = shading
         self.enemy_shading_enabled = enemy_shading
@@ -102,11 +105,14 @@ class BlitzEnv:
             resources.close()
         self._resources.clear()
 
+    def _variation(self):
+        return dict(swap_spawns='seeded', seeded_noise=True) if self.randomize else {}
+
     def reset(self, seed, map_key, lineup=None, policy_seats=()):
         if self.match is not None:
             self.match.close()
         self.match = build_arena(self.game, map_key, seed, lineup, policy_seats, minutes=self.minutes,
-                                 resources=self._map_resources(map_key))
+                                 resources=self._map_resources(map_key), **self._variation())
         match, arena = self.match, self.match.arena
         cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
         self.views = {seat: ClientView(match, seat, cards, arena.terrain, match.resources.raster) for seat in match.accounts}

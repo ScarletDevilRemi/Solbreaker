@@ -75,6 +75,36 @@ class HeadlessArenaTests(unittest.TestCase):
     def test_different_seeds_differ(self):
         self.assertNotEqual(self.run_ticks(11)[1], self.run_ticks(12)[1])
 
+    def test_swapped_spawns_give_team_1_the_second_spawn_set(self):
+        spec = self.resources.spec
+        for swap in (False, True):
+            match = af.build_arena(GAME, 'rudniki', 3, resources=self.resources, swap_spawns=swap)
+            try:
+                self.assertIs(match.spawns_swapped, swap)
+                for (team, slot), eid in match.seats.items():
+                    x, _, z = match.arena.vehicles[eid].pose.position
+                    expected = spec.team_spawns[(team - 1) ^ swap][slot]
+                    self.assertAlmostEqual(x, expected[0], places=3)
+                    self.assertAlmostEqual(z, expected[1], places=3)
+            finally:
+                match.close()
+
+    def test_seeded_spawn_swap_is_a_fair_deterministic_coin(self):
+        flips = [af.spawns_swapped('rudniki', seed) for seed in range(400)]
+        self.assertEqual(flips, [af.spawns_swapped('rudniki', seed) for seed in range(400)])
+        self.assertTrue(150 < sum(flips) < 250)
+
+    def test_seeded_noise_varies_across_seeds_and_repeats_for_one_seed(self):
+        def draws(seed, seeded):
+            match = af.build_arena(GAME, 'rudniki', seed, resources=self.resources, seeded_noise=seeded)
+            try:
+                return {eid: ai.random.random() for eid, ai in match.arena.training_bots.items()}
+            finally:
+                match.close()
+        self.assertEqual(draws(3, False), draws(4, False))      # stock: same stream every game
+        self.assertEqual(draws(3, True), draws(3, True))
+        self.assertNotEqual(draws(3, True), draws(4, True))
+
 
 if __name__ == '__main__':
     unittest.main()

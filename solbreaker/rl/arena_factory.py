@@ -18,11 +18,12 @@ Nothing here imports from the learning branch.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from functools import lru_cache
 from hashlib import sha256
 import math
 import os
+import random
 from pathlib import Path
 from types import SimpleNamespace
 import struct
@@ -320,7 +321,7 @@ def _validate_seats(lineup, policy_seats):
 
 
 def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7, resources=None, modules='authored',
-                strategies=None):
+                strategies=None, swap_spawns=False, seeded_noise=False):
     """Construct and start one deterministic game.
 
     ``lineup`` maps every (team, slot) to (nation, vehicle); ``policy_seats`` are the
@@ -333,6 +334,13 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
     of a team, e.g. ``{1: 'win-seeking-pilot'}`` (see ``solbreaker.bot_match_strategy``);
     the default None leaves every bot stock. The same can be done after construction
     with ``match.arena.bot_director.set_match_strategy(...)``.
+
+    ``swap_spawns``: the map's first spawn set ("allies") normally goes to team 1. True gives
+    it to team 2; ``'seeded'`` picks per (map, seed) with probability 1/2, so in a set of
+    games each team sees both spawn sets (the live game assigns them either way).
+    ``seeded_noise``: stock bots draw aim noise from ``Random(entity_id)``, the same stream in
+    every game. True seeds each bot's streams from (map, seed, entity) instead. Both default
+    off, which keeps the stock determinism hashes.
     """
     game = Path(game)
     os.environ.setdefault('SOLBREAKER_SIM_WORKERS', '0')   # no timing-dependent drive replicas
@@ -346,12 +354,18 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
         resources = MapResources(game, map_key, modules)
     elif resources.spec.key != map_key:
         raise ValueError('Cached map resources belong to another map')
+    swapped = spawns_swapped(map_key, seed) if swap_spawns == 'seeded' else bool(swap_spawns)
     try:
-        match = _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes)
+        match = _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes, swapped)
     except BaseException:
         if owns:
             resources.close()
         raise
+    match.spawns_swapped = swapped
+    if seeded_noise:
+        for eid, ai in match.arena.training_bots.items():
+            ai.random = random.Random(f'solbreaker-noise/{map_key}/{seed}/{eid}')
+            ai.finisher_random = random.Random(f'solbreaker-finisher/{map_key}/{seed}/{eid}')
     if strategies:
         try:
             match.arena.bot_director.set_match_strategy(dict(strategies))
@@ -361,8 +375,15 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
     return match
 
 
-def _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes):
+def spawns_swapped(map_key, seed):
+    """Seeded fair coin: does team 1 take the map's second spawn set in this game?"""
+    return bool(sha256(f'solbreaker-spawn-swap/{map_key}/{seed}'.encode()).digest()[0] & 1)
+
+
+def _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minutes, swapped=False):
     spec, terrain, scene = resources.spec, resources.terrain, resources.scene
+    if swapped:
+        spec = replace(spec, team_spawns=spec.team_spawns[::-1])
     identity = sha256(f'solbreaker-stage0/{map_key}/{seed}'.encode()).hexdigest()[:32]
     # Policy accounts first (team 1 then team 2, by slot); with none, a host account
     # on (1, 0) is required to start a room and is converted to a stock bot below.

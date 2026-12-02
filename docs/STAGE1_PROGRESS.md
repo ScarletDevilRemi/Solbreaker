@@ -145,3 +145,20 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   (scripted part only, both teams). Recording started: 80 games, seeds 700000+, 4 workers
   (`teacher --strategy win-seeking-pilot`). The stock data and BC v2 are kept as a pre-training
   stage and a baseline.
+- 05:40 Coordinator follow-ups implemented (`build_arena(..., swap_spawns=, seeded_noise=)`):
+  - **Spawn sets randomised per game.** `swap_spawns='seeded'` gives team 1 the map's second
+    ("enemies") spawn set with probability 1/2, from a hash of (map, seed); deterministic for a
+    seed. `BlitzEnv`, the teacher recorder (and so DAgger) and the evaluator use it; the match and
+    each evaluation row record `spawns_swapped`. Evaluation pairs play both teams on the same seed,
+    so every pair still covers both spawn sets for the policy.
+  - **Aim noise varies per game.** Stock bots seed `random`/`finisher_random` from the entity id
+    only, so every game had the same noise. `seeded_noise=True` reseeds each bot from (map, seed,
+    entity id). On by default in the env, teacher and evaluator; off by default in `build_arena`, so
+    the stock determinism hashes are unchanged (tests: `test_rl_arena_factory`, 9 pass, plus env,
+    teacher, client view, rewards and Win-seeking, 24 pass).
+  - Consequences: the 7 Win-seeking games recorded before the change are set aside
+    (`runtime/teacher/ws-v0-fixed-spawns`) and recording restarted (`ws-v1`, 80 games). The BC v2
+    closed-loop evaluation was restarted under the new settings (2 games done before were set
+    aside). The stock teacher data (131 games, 1.44 M rows, `ds-v2`) predates the change: all of it
+    has team 1 on the allies spawns. It is used only for pre-training (BC v3, from v2, focal fire
+    loss, 40 min, running); the Win-seeking fine-tune and DAgger data have both assignments.
