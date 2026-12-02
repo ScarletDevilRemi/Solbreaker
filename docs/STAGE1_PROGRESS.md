@@ -162,3 +162,11 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
     aside). The stock teacher data (131 games, 1.44 M rows, `ds-v2`) predates the change: all of it
     has team 1 on the allies spawns. It is used only for pre-training (BC v3, from v2, focal fire
     loss, 40 min, running); the Win-seeking fine-tune and DAgger data have both assignments.
+- 05:55 BC v3 (stock pre-training continued from v2 on all 131 stock games, 112 train / 19 held
+  out, focal fire loss with class weight 30, 40 min, to step 9 887). Held-out, teacher-forced:
+  drive 75.0 %, target 93.3 %, look 93.3 %, cell top-1 10.1 % / top-3 29.8 % / median 6.0 px,
+  sub 10.1 %. Fire (187 held-out shots, 0.51 % of steps): average precision 0.113; at the stored
+  threshold 0.6, recall 36 %, precision 13.9 % (27.2 % within +-1 step); at 0.5, recall 70 %,
+  precision 7 % (13.8 % within +-1). Focal loss squeezes p(fire) below 0.7, so thresholds above
+  that never fire. (Held-out games differ from v2's, so the two runs are not directly comparable.)
+  The consolidated stock set (25 GB) was deleted to make room; the per-game files are kept.
