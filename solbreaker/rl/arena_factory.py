@@ -169,8 +169,12 @@ class HeadlessArena:
     def finished(self):
         return bool(self.arena.finished_at)
 
-    def advance(self, ticks=1):
-        """Run up to ``ticks`` fixed steps (fewer if the game ends). Returns the drained events."""
+    def advance(self, ticks=1, on_tick=None):
+        """Run up to ``ticks`` fixed steps (fewer if the game ends). Returns the drained events.
+
+        ``on_tick(events)`` is called after every fixed step with that step's events,
+        which is when the server would format and send them to clients.
+        """
         arena = self.arena
         drained = []
         for _ in range(ticks):
@@ -186,6 +190,8 @@ class HeadlessArena:
                                              _canonical(event.data))).encode())
             self.event_count += len(events)
             drained.extend(events)
+            if on_tick is not None:
+                on_tick(events)
         return drained
 
     # -- client input path -------------------------------------------------
@@ -337,6 +343,10 @@ def _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minut
             arena.bot_director = BotDirector(arena)   # phases/patrols must include the host
         while not arena.advance_build():
             pass
+        # pybullet's threaded rayTestBatch (numThreads=2, used for batches of 128+ rays)
+        # terminates the process with exit status 255 on this macOS build; see
+        # docs/STAGE0_RESULTS.md. Single-threaded batches give identical hits.
+        arena.world._ray_threads = 1
         for seat, eid in seats.items():
             tank, load = arena.vehicles[eid], loadouts[seat]
             rack = dict(zip(load.shells[::2], load.shells[1::2], strict=True))

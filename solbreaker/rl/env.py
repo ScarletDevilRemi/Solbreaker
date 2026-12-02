@@ -1,0 +1,273 @@
+"""Multi-agent 7v7 Encounter environment at 10 Hz (6 fixed ticks per step).
+
+Every action is delivered as client RPC bytes through ``battle.dispatch_input``
+(``HeadlessArena.send_*``): control flags, a world aim point, fire, shell selection
+and consumable use. Nothing moves a tank or turret directly; the turret traverses
+toward the aim point at its real speed and dispersion blooms physically.
+
+Action (per policy seat, a dict of ints):
+
+=============  =========  =====================================================
+``drive``      9          none, F, B, L, R, FL, FR, BL, BR (control flags)
+``target``     8          0 = no target, k = enemy slot k-1 (must be spotted)
+``cell``       144        aim cell on the target's 12x12 shading grid (row*12+col)
+``lead``       45         9 forward/back x 5 sideways target-frame speeds, times
+                          the shell's flight time to the target
+``look``       48         16 yaw x 3 pitch, used only when there is no target
+``fire``       2          send Fire
+``shell``      4          0 = keep, k = select shell slot k-1
+``consumable`` 4          0 = none, k = use consumable slot k-1
+=============  =========  =====================================================
+
+Rewards are returned per component (see ``REWARD_COMPONENTS``); a timeout counts as
+a loss for both teams. ``privileged_state()`` exposes full state for critics and is
+never mixed into the actor observation.
+"""
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+
+from .arena_factory import STEP, build_arena, tier_x_loadout, MapResources
+from .client_view import ClientView, vehicle_card
+from .shading import GRID, Shader, grid_for
+
+TICKS_PER_STEP = 6
+FORWARD, BACKWARD, LEFT, RIGHT = 1, 2, 4, 8
+DRIVE_FLAGS = (0, FORWARD, BACKWARD, LEFT, RIGHT, FORWARD | LEFT, FORWARD | RIGHT,
+               BACKWARD | LEFT, BACKWARD | RIGHT)
+LEAD_FORWARD = tuple(v * 3. for v in range(-4, 5))      # m/s along the target hull: -12..12
+LEAD_SIDE = tuple(v * 3. for v in range(-2, 3))          # m/s across the target hull: -6..6
+LOOK_YAWS = 16
+LOOK_PITCHES = (-.06, 0., .06)                            # radians relative to horizontal
+LOOK_DISTANCE = 300.
+ACTION_SIZES = dict(drive=9, target=8, cell=GRID * GRID, lead=len(LEAD_FORWARD) * len(LEAD_SIDE),
+                    look=LOOK_YAWS * len(LOOK_PITCHES), fire=2, shell=4, consumable=4)
+REWARD_COMPONENTS = ('damage_dealt', 'damage_received', 'kills', 'spotting_damage', 'capture_points', 'win')
+
+
+def noop_action():
+    return dict(drive=0, target=0, cell=GRID * GRID // 2, lead=len(LEAD_FORWARD) * len(LEAD_SIDE) // 2,
+                look=0, fire=0, shell=0, consumable=0)
+
+
+class BlitzEnv:
+    """``reset(seed, map_key, lineup, policy_seats) -> {seat: obs}``; ``step({seat: action})``."""
+
+    def __init__(self, game, *, minutes=7, shading=True, cache_resources=True):
+        self.game = game
+        self.minutes = minutes
+        self.shading_enabled = shading
+        self.cache_resources = cache_resources
+        self._resources = {}
+        self.match = None
+        self.timings = dict(input=0., ticks=0., observe=0., shading=0., steps=0)
+
+    # -- lifecycle ---------------------------------------------------------
+    def _map_resources(self, map_key):
+        if not self.cache_resources:
+            return None
+        if map_key not in self._resources:
+            self._resources[map_key] = MapResources(self.game, map_key)
+        return self._resources[map_key]
+
+    def close(self):
+        if self.match is not None:
+            self.match.close()
+            self.match = None
+        for resources in self._resources.values():
+            resources.close()
+        self._resources.clear()
+
+    def reset(self, seed, map_key, lineup=None, policy_seats=()):
+        if self.match is not None:
+            self.match.close()
+        self.match = build_arena(self.game, map_key, seed, lineup, policy_seats, minutes=self.minutes,
+                                 resources=self._map_resources(map_key))
+        match, arena = self.match, self.match.arena
+        cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
+        self.views = {seat: ClientView(match, seat, cards, arena.terrain) for seat in match.accounts}
+        self.shader = Shader(arena) if self.shading_enabled else None
+        self.targets = {seat: None for seat in match.accounts}
+        self._health = {eid: v.health for eid, v in arena.vehicles.items()}
+        self._capture = {eid: v.capture_points for eid, v in arena.vehicles.items()}
+        self._rewards = None
+        return {seat: self._observe(seat) for seat in match.accounts}
+
+    def _loadout(self, seat):
+        load = tier_x_loadout(self.game, *self.match.lineup[seat])
+        return load.definition, load.vehicle_class
+
+    # -- actions -----------------------------------------------------------
+    def _apply(self, seat, action):
+        match, arena = self.match, self.match.arena
+        own = arena.vehicles[match.seats[seat]]
+        if not own.alive or arena.finished_at:
+            return
+        view = self.views[seat]
+        match.send_control(seat, DRIVE_FLAGS[int(action.get('drive', 0))])
+        slot = int(action.get('shell', 0))
+        if slot:
+            shells = sorted(own.ammo_by_shell)
+            if slot - 1 < len(shells) and own.ammo_by_shell[shells[slot - 1]] > 0:
+                match.send_select_shell(seat, shells[slot - 1])
+        target = int(action.get('target', 0))
+        target_entity = view.enemies[target - 1] if target else None
+        if target_entity is not None and target_entity in view.visible_enemies():
+            point = self.aim_point(own, arena.vehicles[target_entity], int(action.get('cell', 0)),
+                                   int(action.get('lead', 0)))
+            self.targets[seat] = target_entity
+        else:
+            point = self.look_point(own, int(action.get('look', 0)))
+            self.targets[seat] = None
+        match.send_aim_point(seat, point)
+        slot = int(action.get('consumable', 0))
+        if slot and slot - 1 < len(own.consumables) and own.consumables[slot - 1] is not None:
+            match.send_consumable(seat, own.consumables[slot - 1].spec.ident)
+        if action.get('fire'):
+            match.send_fire(seat)
+
+    def aim_point(self, own, target, cell, lead):
+        """Target + cell + lead -> the world point a client's reticle would send."""
+        arena = self.match.arena
+        grid = grid_for(arena, own, target)
+        row, col = divmod(cell % (GRID * GRID), GRID)
+        point = np.asarray(grid.cell_point(row, col))
+        forward_index, side_index = divmod(lead % (len(LEAD_FORWARD) * len(LEAD_SIDE)), len(LEAD_SIDE))
+        shell = arena.shell_for(own)
+        flight = grid.distance / max(getattr(shell, 'speed', 1.), 1.)
+        yaw = target.pose.yaw
+        forward = np.array((math.sin(yaw), 0., math.cos(yaw)))
+        right = np.array((math.cos(yaw), 0., -math.sin(yaw)))
+        point = point + (LEAD_FORWARD[forward_index] * forward + LEAD_SIDE[side_index] * right) * flight
+        return tuple(map(float, point))
+
+    def look_point(self, own, look):
+        arena = self.match.arena
+        yaw_index, pitch_index = divmod(look % (LOOK_YAWS * len(LOOK_PITCHES)), len(LOOK_PITCHES))
+        origin, _ = arena.shot_ray(own)
+        yaw = own.pose.yaw + yaw_index * math.tau / LOOK_YAWS
+        pitch = LOOK_PITCHES[pitch_index]
+        direction = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
+        return tuple(o + d * LOOK_DISTANCE for o, d in zip(origin, direction))
+
+    # -- stepping ----------------------------------------------------------
+    def step(self, actions):
+        match, arena = self.match, self.match.arena
+        started = time.perf_counter()
+        for seat in sorted(match.accounts):
+            self._apply(seat, actions.get(seat, noop_action()))
+        after_input = time.perf_counter()
+        self._rewards = {seat: dict.fromkeys(REWARD_COMPONENTS, 0.) for seat in match.accounts}
+        views = tuple(self.views.values())
+
+        def on_tick(events):
+            for view in views:
+                view.on_tick(events)
+            self._score(events)
+
+        match.advance(TICKS_PER_STEP, on_tick=on_tick)
+        after_ticks = time.perf_counter()
+        terminated = bool(arena.finished_at)
+        if terminated:
+            for seat in match.accounts:
+                self._rewards[seat]['win'] = 1. if arena.winner == seat[0] else -1.
+        observations = {seat: self._observe(seat) for seat in match.accounts}
+        done = time.perf_counter()
+        t = self.timings
+        t['input'] += after_input - started
+        t['ticks'] += after_ticks - after_input
+        t['observe'] += done - after_ticks
+        t['steps'] += 1
+        terminations = {seat: terminated or not arena.vehicles[match.seats[seat]].alive for seat in match.accounts}
+        terminations['__all__'] = terminated
+        truncations = {seat: False for seat in match.accounts}
+        truncations['__all__'] = False
+        info = dict(tick=arena.step_count, winner=arena.winner if terminated else None,
+                    finish_reason=arena.finish_reason if terminated else None)
+        return observations, self._rewards, terminations, truncations, info
+
+    def _score(self, events):
+        arena, match = self.match.arena, self.match
+        rewards = self._rewards
+        seat_of = match.entity_seat
+        for event in events:
+            if event.kind == 'health' and event.target in self._health:
+                before, after = self._health[event.target], event.data['health']
+                self._health[event.target] = after
+                damage = before - after
+                if damage <= 0:
+                    continue
+                victim = arena.vehicles[event.target]
+                shooter = arena.vehicles.get(event.actor)
+                victim_seat = seat_of.get(event.target)
+                if victim_seat in rewards:
+                    rewards[victim_seat]['damage_received'] += damage
+                if shooter is None or shooter.team == victim.team:
+                    continue
+                shooter_seat = seat_of.get(event.actor)
+                if shooter_seat in rewards:
+                    rewards[shooter_seat]['damage_dealt'] += damage
+                spotter = arena.last_spotters.get(event.target)
+                spotter_seat = seat_of.get(spotter)
+                if spotter_seat in rewards and spotter != event.actor and spotter_seat[0] == shooter.team:
+                    rewards[spotter_seat]['spotting_damage'] += damage
+            elif event.kind == 'killed':
+                killer_seat = seat_of.get(event.actor)
+                victim = arena.vehicles.get(event.target)
+                killer = arena.vehicles.get(event.actor)
+                if killer_seat in rewards and victim is not None and killer is not None and killer.team != victim.team:
+                    rewards[killer_seat]['kills'] += 1
+        for seat in rewards:
+            entity = match.seats[seat]
+            points = arena.vehicles[entity].capture_points
+            rewards[seat]['capture_points'] += points - self._capture[entity]
+            self._capture[entity] = points
+
+    # -- observations ------------------------------------------------------
+    def _observe(self, seat):
+        started = time.perf_counter()
+        obs = self.views[seat].observation()
+        shading = np.zeros((5, GRID, GRID), np.float32)
+        valid = False
+        target = self.targets.get(seat)
+        own = self.match.arena.vehicles[self.match.seats[seat]]
+        if (self.shader is not None and target is not None and own.alive
+                and target in self.views[seat].visible_enemies()):
+            shade_started = time.perf_counter()
+            classes, _ = self.shader.shade(own, self.match.arena.vehicles[target])
+            self.timings['shading'] += time.perf_counter() - shade_started
+            shading[classes, np.arange(GRID)[:, None], np.arange(GRID)[None, :]] = 1.
+            valid = True
+        obs['shading'] = shading
+        obs['shading_valid'] = np.array(valid)
+        obs['action_mask_target'] = np.concatenate(([True], obs['enemy_mask']))
+        self.timings['observe_inner'] = self.timings.get('observe_inner', 0.) + time.perf_counter() - started
+        return obs
+
+    def privileged_state(self):
+        """Full simulator state for training-time critics only (never an actor input)."""
+        arena = self.match.arena
+        rows = {}
+        for seat, entity in self.match.seats.items():
+            v = arena.vehicles[entity]
+            rows[seat] = dict(position=tuple(v.pose.position), yaw=v.pose.yaw, speed=v.speed, health=v.health,
+                              max_health=v.max_health, alive=v.alive, turret_yaw=v.gun.yaw, gun_pitch=v.gun.pitch,
+                              reload_left=max(0., v.reload_at - arena.simulation_time) if v.reload_at else 0.,
+                              clip=v.clip, ammo=dict(v.ammo_by_shell), shell=v.shell_id,
+                              spotted_by_enemy=not v.mad_unspotted, damage=v.damage, kills=v.kills)
+        capture = arena.base_capture
+        return dict(vehicles=rows, time=arena.simulation_time - arena.started,
+                    capture=tuple(capture.totals) if capture is not None else None)
+
+
+def random_action(rng, obs):
+    """Uniform random valid action (benchmarks only)."""
+    mask = obs['action_mask_target']
+    targets = np.flatnonzero(mask)
+    return dict(drive=int(rng.integers(9)), target=int(rng.choice(targets)), cell=int(rng.integers(GRID * GRID)),
+                lead=int(rng.integers(ACTION_SIZES['lead'])), look=int(rng.integers(ACTION_SIZES['look'])),
+                fire=int(rng.random() < .3), shell=int(rng.random() < .02) * int(rng.integers(1, 4)),
+                consumable=int(rng.random() < .01) * int(rng.integers(1, 4)))

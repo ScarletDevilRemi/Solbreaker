@@ -280,6 +280,7 @@ class Arena:
         recon_enabled = recon_enabled and not (self.mad_games_mode or self.uprising is not None)
         self.team_spotting = not recon_enabled
         self._spotting_checks = {}
+        self.last_spotters = {}  # target -> latest observer that spotted it
         # The dedicated stream must never alter ballistics or damage.
         self.recon_rng = random.Random(self.result_id+':recon') if recon_enabled else None
         self.recon = ReconState(random_sample=self.recon_rng.random) if recon_enabled else None
@@ -4292,6 +4293,8 @@ class Arena:
                 self._set_mad_spotted(vehicle, False, now)
                 continue
             if (observer := spotted.get(vehicle.entity_id)) is not None:
+                # Credit record only (spotting-damage reward); never read by game rules.
+                self.last_spotters[vehicle.entity_id] = observer.entity_id
                 retention = mad_games.SPOT_RETENTION
                 if vehicle.entity_id in short_retention:
                     retention *= (mad_games.SABOTEUR_RETENTION_FACTOR if vehicle.mad_passive == mad_games.SABOTEUR
