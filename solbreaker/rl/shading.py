@@ -37,6 +37,51 @@ CACHE_ANGLE = math.radians(1.5)     # reuse while relative geometry moves less t
 CACHE_DISTANCE = .02                # ... and range changes by under 2 %
 
 
+PROP_PASS_KINDS = ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR')
+PROP_FACTOR = .95          # ballistics.advance: AP/APCR keep 95 % penetration per prop crossed
+_MAX_PROPS = 6
+
+
+def static_occlusion(world, origin, ends, shell, batch=96):
+    """Terrain/prop occlusion of rays from ``origin`` to each of ``ends``.
+
+    Mirrors ``ballistics.advance``: AP and APCR shells pass through destructible
+    props (``world.breakable_bodies``), destroying them and keeping ``PROP_FACTOR``
+    of their penetration per prop; HE and HEAT shells detonate on them, and every
+    shell stops at terrain and indestructible map geometry. Returns
+    (blocked bool[k], props int[k]) where props counts the props crossed.
+    """
+    ends = np.asarray(ends, float)
+    k = len(ends)
+    blocked = np.zeros(k, bool)
+    props = np.zeros(k, int)
+    starts = np.repeat(np.asarray(origin, float)[None], k, axis=0)
+    passes = shell.kind in PROP_PASS_KINDS and not getattr(shell, 'railgun', False)
+    breakable = getattr(world, 'breakable_bodies', {}) if passes else {}
+    pending = np.arange(k)
+    for _ in range(_MAX_PROPS + 1):
+        if not len(pending):
+            break
+        hits = []
+        for i in range(0, len(pending), batch):     # 128+ rays take pybullet's threaded path (crashes on macOS)
+            chunk = pending[i:i + batch]
+            hits += world._visibility_rays([tuple(x) for x in starts[chunk]], [tuple(x) for x in ends[chunk]])
+        again = []
+        for index, hit in zip(pending, hits):
+            if hit[0] < 0 or hit[2] >= .999:
+                continue
+            if hit[0] in breakable and props[index] < _MAX_PROPS:
+                props[index] += 1
+                direction = ends[index] - starts[index]
+                direction /= max(np.linalg.norm(direction), 1e-9)
+                starts[index] = np.asarray(hit[3], float) + direction * 1e-3
+                again.append(index)
+            else:
+                blocked[index] = True
+        pending = np.asarray(again, int)
+    return blocked, props
+
+
 class _NominalRng:
     """Deterministic stand-in for the shell RNG: every roll at its midpoint."""
 
@@ -201,24 +246,20 @@ class Shader:
         rows = [i for i, hits in enumerate(first) if hits]
         if not rows:
             return out.reshape(GRID, GRID)
-        # Static occlusion (terrain and props), batched in one native call.
-        starts = [tuple(origin)] * len(rows)
-        ends = [first[i][0].point for i in rows]
-        # Batches of 128+ rays take pybullet's threaded path, which exits the process on macOS.
-        static = [hit for k in range(0, len(starts), 96)
-                  for hit in world._visibility_rays(starts[k:k + 96], ends[k:k + 96])]
+        # Static occlusion (terrain, map geometry; props only stop HE and HEAT).
+        static, props = static_occlusion(world, origin, [first[i][0].point for i in rows], shell)
         others = [v for v in arena.vehicles.values()
                   if v.entity_id not in (shooter.entity_id, target.entity_id)]
         blasts = {}
-        for i, hit in zip(rows, static):
+        for i, blocked, crossed in zip(rows, static, props):
             hits = first[i]
-            if hit[0] >= 0 and hit[2] < .999:
+            if blocked:
                 out[i] = OCCLUDED
                 continue
             if self._vehicle_blocks(others, origin, directions[i], hits[0].distance):
                 out[i] = OCCLUDED
                 continue
-            result = resolve_shell(hits, directions[i], shell, _NominalRng, state=PenetrationState(roll=1.),
+            result = resolve_shell(hits, directions[i], shell, _NominalRng, state=PenetrationState(roll=1., prop_factor=PROP_FACTOR ** crossed),
                                    target=target.entity_id)
             if result.outcome == 'penetrated':
                 out[i] = PENETRABLE

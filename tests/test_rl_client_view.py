@@ -213,6 +213,29 @@ class ClientViewParityTests(unittest.TestCase):
         finally:
             env.close()
 
+    def test_ally_reload_is_observed_and_enemy_reload_never_is(self):
+        # Live client: allied reload timers are shown (team panel / markers, UpdateArena15
+        # RELOAD_TIME), enemy reload timers are not.
+        env = BlitzEnv(GAME, shading=False)
+        try:
+            env.reset(23, 'rudniki', policy_seats=[(1, 0)])
+            view, arena = env.views[(1, 0)], env.match.arena
+            now = arena.simulation_time
+            ally, enemy = arena.vehicles[view.allies[0]], arena.vehicles[view.enemies[0]]
+            base = view.observation()
+            saved = ally.reload_at, enemy.reload_at
+            try:
+                enemy.reload_at = now + 7.
+                changed = view.observation()
+                for key in base:
+                    np.testing.assert_array_equal(np.asarray(base[key]), np.asarray(changed[key]), err_msg=key)
+                ally.reload_at = now + 7.
+                self.assertFalse(np.array_equal(view.observation()['allies'], base['allies']))
+            finally:
+                ally.reload_at, enemy.reload_at = saved
+        finally:
+            env.close()
+
 
 if __name__ == '__main__':
     unittest.main()

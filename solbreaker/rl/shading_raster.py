@@ -17,8 +17,9 @@ through them with a vectorised copy of ``armor.resolve_ap`` / ``resolve_heat`` /
   rasterized front surfaces are nearer than the target's first surface.
 
 Classes are the same five as ``shading.CLASS_NAMES``. Results are cached per
-(shooter, target, resolution) while the relative geometry moves less than 1 degree
-and the range less than 2 %.
+(shooter, target, resolution) while the relative geometry (line of sight in the
+target frame, turret yaw, gun pitch) moves less than about one pixel's worth of angle
+(1 degree at 48x48, 4 degrees at 12x12) and the range less than 2 %.
 """
 from __future__ import annotations
 
@@ -28,11 +29,11 @@ import time
 import numpy as np
 
 from ..orientation import matrix
-from .shading import (CACHE_DISTANCE, GRID, HE_SPLASH, MISS, NOT_PENETRABLE, OCCLUDED, PENETRABLE,
+from .shading import (CACHE_DISTANCE, PROP_FACTOR, static_occlusion, GRID, HE_SPLASH, MISS, NOT_PENETRABLE, OCCLUDED, PENETRABLE,
                       Shader, _NominalRng, _rotation, grid_for)
 
 FINE = 4 * GRID                        # 48 x 48: 4 x 4 sub-cells per action cell
-RASTER_CACHE_ANGLE = math.radians(1.)  # tighter than the ray-cast shader's 1.5 degrees
+RASTER_CACHE_ANGLE = math.radians(1.)  # at 48x48; scaled by 48/n for coarser grids (4 degrees at 12x12)
 _EPS = 1e-9
 
 
@@ -52,19 +53,22 @@ def _part_frame(model, name, turret_yaw, gun_pitch):
     return np.eye(3), np.zeros(3)
 
 
-class _Surfaces:
-    """All armor triangles of one vehicle pose in its hull frame, with per-triangle data."""
+class _Static:
+    """Per-model triangle data in part-local frames, built once and reused."""
 
-    def __init__(self, model, vehicle, rotation, movable_state):
-        a, b, c, part, material, thickness, factor, external, names = [], [], [], [], [], [], [], [], []
-        for index, (name, triangles, ids, thick, factors) in enumerate(model._parts_for_query(movable_state)):
-            rot, offset = _part_frame(model, name, vehicle.gun.yaw, vehicle.gun.pitch)
-            tri = triangles @ rot.T + offset
+    def __init__(self, model, movable_state):
+        a, b, c, part, material, thickness, factor, external, kind, names = [], [], [], [], [], [], [], [], [], []
+        for name, triangles, ids, thick, factors in model._parts_for_query(movable_state):
+            tri = np.asarray(triangles, float)
             a.append(tri[:, 0]); b.append(tri[:, 1]); c.append(tri[:, 2])
             k = len(tri)
-            part.append(np.full(k, index)); material.append(ids); thickness.append(thick); factor.append(factors)
+            # Parts are identified by name, as ArmorHit.part is in resolve_* and intersections().
+            ident = names.index(name) if name in names else len(names)
+            if name not in names:
+                names.append(name)
+            part.append(np.full(k, ident)); material.append(ids); thickness.append(thick); factor.append(factors)
             external.append(np.full(k, name.startswith(('chassis', 'gun'))))
-            names.append(name)
+            kind.append(np.full(k, 1 if name.startswith('turret') else 2 if name.startswith('gun') else 0))
         self.a, self.b, self.c = (np.concatenate(x) for x in (a, b, c))
         self.part = np.concatenate(part)
         self.material = np.concatenate(material)
@@ -72,10 +76,41 @@ class _Surfaces:
         self.factor = np.concatenate(factor).astype(float)
         self.external = np.concatenate(external)
         self.names = names
+        kind = np.concatenate(kind)
+        self.turret, self.gun = np.flatnonzero(kind == 1), np.flatnonzero(kind == 2)
         normal = np.cross(self.b - self.a, self.c - self.a)
         length = np.linalg.norm(normal, axis=1, keepdims=True)
         # Degenerate (zero-area) triangles get a zero normal and are never front-facing.
         self.normal = np.divide(normal, length, out=np.zeros_like(normal), where=length > 1e-12)
+
+
+_STATIC = {}
+
+
+def _static_for(model, movable_state):
+    key = (id(model), None if movable_state is None else tuple(movable_state.states))
+    entry = _STATIC.get(key)
+    if entry is None or entry[0] is not model:
+        entry = _STATIC[key] = (model, _Static(model, movable_state))
+    return entry[1]
+
+
+class _Surfaces:
+    """All armor triangles of one vehicle pose in its hull frame, with per-triangle data."""
+
+    def __init__(self, model, vehicle, rotation, movable_state):
+        static = _static_for(model, movable_state)
+        for name in ('part', 'material', 'thickness', 'factor', 'external', 'names'):
+            setattr(self, name, getattr(static, name))
+        a, b, c, normal = static.a.copy(), static.b.copy(), static.c.copy(), static.normal.copy()
+        for rows, frame in ((static.turret, 'turret'), (static.gun, 'gun')):
+            if len(rows):
+                rot, offset = _part_frame(model, frame, vehicle.gun.yaw, vehicle.gun.pitch)
+                a[rows] = a[rows] @ rot.T + offset
+                b[rows] = b[rows] @ rot.T + offset
+                c[rows] = c[rows] @ rot.T + offset
+                normal[rows] = normal[rows] @ rot.T
+        self.a, self.b, self.c, self.normal = a, b, c, normal
         self.rotation = rotation
         self.position = np.asarray(vehicle.pose.position, float)
 
@@ -141,9 +176,11 @@ def _rasterize(surfaces, origin_w, plane, n):
 class RasterShader(Shader):
     """Drop-in for ``shading.Shader`` with ``shade(shooter, target, n=FINE)``."""
 
-    def __init__(self, arena, n=FINE):
+    def __init__(self, arena, n=FINE, adaptive=True):
         super().__init__(arena)
         self.n = n
+        self.adaptive = adaptive
+        self.occlusion_rays = 0
         self._splash = {}          # (definition, shell, part, material, thickness) -> bool
 
     def shade(self, shooter, target, n=None):
@@ -152,7 +189,7 @@ class RasterShader(Shader):
         grid = grid_for(self.arena, shooter, target)
         key = self._key(shooter, target, grid)
         entry = self._cache.get((shooter.entity_id, target.entity_id, n))
-        if entry is not None and self._reusable(entry[0], key):
+        if entry is not None and self._reusable(entry[0], key, RASTER_CACHE_ANGLE * FINE / n):
             self.cached += 1
             self.seconds += time.perf_counter() - started
             return entry[1], grid
@@ -163,12 +200,12 @@ class RasterShader(Shader):
         return classes, grid
 
     @staticmethod
-    def _reusable(old, new):
+    def _reusable(old, new, angle=RASTER_CACHE_ANGLE):
         if old[4] != new[4] or old[5] != new[5]:
             return False
-        if math.acos(float(np.clip(np.dot(old[0], new[0]), -1., 1.))) > RASTER_CACHE_ANGLE:
+        if math.acos(float(np.clip(np.dot(old[0], new[0]), -1., 1.))) > angle:
             return False
-        if abs(old[1] - new[1]) > RASTER_CACHE_ANGLE or abs(old[2] - new[2]) > RASTER_CACHE_ANGLE:
+        if abs(old[1] - new[1]) > angle or abs(old[2] - new[2]) > angle:
             return False
         return abs(old[3] - new[3]) <= CACHE_DISTANCE * max(old[3], 1.)
 
@@ -218,16 +255,11 @@ class RasterShader(Shader):
         directions = points[hit_pixels] - origin
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
         dirs_h = directions @ rotation
-        outcome, last = self._resolve(shell, surfaces, T, Tt, dirs_h)
         # Occlusion: terrain/props on the way to the first surface, then other vehicles.
         first_t = Tt[:, 0]
         ends = origin + directions * first_t[:, None]
-        blocked = np.zeros(P, bool)
-        starts = [tuple(origin)] * P
-        ends_list = [tuple(e) for e in ends]
-        for k in range(0, P, 96):
-            hits = world._visibility_rays(starts[k:k + 96], ends_list[k:k + 96])
-            blocked[k:k + 96] = [h[0] >= 0 and h[2] < .999 for h in hits]
+        blocked, props = self._static_blocked(world, origin, ends, hit_pixels, n, shell)
+        outcome, last = self._resolve(shell, surfaces, T, Tt, dirs_h, PROP_FACTOR ** props)
         blocked |= self._vehicles_block(shooter, target, origin, plane, n, hit_pixels, first_t)
         classes = np.full(P, NOT_PENETRABLE, np.int8)
         classes[outcome == 1] = PENETRABLE
@@ -241,8 +273,53 @@ class RasterShader(Shader):
         out[hit_pixels] = classes
         return out.reshape(n, n)
 
+    def _static_blocked(self, world, origin, ends, hit_pixels, n, shell):
+        """Terrain/prop occlusion of each covered pixel's ray to its first armor surface.
+
+        Returns (blocked bool[P], props int[P]) from ``shading.static_occlusion``. With
+        ``adaptive`` (the default) rays are cast at even (row, col) pixels first; an odd
+        pixel inherits the answer when every cast even pixel of its 2x2 neighbourhood
+        agrees (same blocked flag and prop count), and is cast itself otherwise, so
+        occlusion edges stay at full resolution.
+        """
+        P = len(hit_pixels)
+        rows, cols = hit_pixels // n, hit_pixels % n
+        state = np.full(n * n, -1, np.int16)          # -1 not cast, else blocked + 2 * props
+
+        def cast(sel):
+            if not len(sel):
+                return
+            blocked, props = static_occlusion(world, origin, ends[sel], shell)
+            state[hit_pixels[sel]] = blocked.astype(np.int16) + 2 * props
+            self.occlusion_rays += len(sel)
+
+        if not self.adaptive:
+            cast(np.arange(P))
+        else:
+            anchor = (rows % 2 == 0) & (cols % 2 == 0)
+            cast(np.flatnonzero(anchor))
+            rest = np.flatnonzero(~anchor)
+            r0, c0 = rows[rest] - rows[rest] % 2, cols[rest] - cols[rest] % 2
+            votes = []
+            for dr in (0, 2):
+                for dc in (0, 2):
+                    rr, cc = r0 + dr, c0 + dc
+                    inside = (rr < n) & (cc < n)
+                    v = np.full(len(rest), -1, np.int16)
+                    v[inside] = state[rr[inside] * n + cc[inside]]
+                    votes.append(v)
+            votes = np.stack(votes, axis=1)
+            known = votes >= 0
+            some = known.any(axis=1)
+            first = np.where(known, votes, -1).max(axis=1)
+            same = some & np.all(~known | (votes == first[:, None]), axis=1)
+            state[hit_pixels[rest[same]]] = first[same]
+            cast(rest[~same])
+        code = state[hit_pixels]
+        return (code % 2) == 1, code // 2
+
     @staticmethod
-    def _resolve(shell, s, T, Tt, dirs):
+    def _resolve(shell, s, T, Tt, dirs, prop_factor=None):
         """Vectorised nominal (roll 1) resolve_ap / resolve_heat / resolve_he.
 
         Returns per pixel: outcome (1 penetrated, 0 otherwise) and the column of the
@@ -314,7 +391,7 @@ class RasterShader(Shader):
                 last[sel] = k
                 continue
             # Armor piercing (AP / APCR).
-            power = base - spent[rows]
+            power = base * (1. if prop_factor is None else prop_factor[rows]) - spent[rows]
             zero = thick == 0
             ric = ~skip & ~ext & ~zero & (angle >= shell.ricochet) & (shell.caliber <= 3 * thick)
             normalization = np.where(shell.caliber > 2 * thick,

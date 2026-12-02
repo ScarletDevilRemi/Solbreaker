@@ -118,7 +118,8 @@ class ShadingTests(unittest.TestCase):
         try:
             arena = match.arena
             shooter = arena.vehicles[match.seats[(1, 0)]]
-            raster, ray = RasterShader(arena), Shader(arena)
+            raster, ray = RasterShader(arena, adaptive=False), Shader(arena)
+            adaptive = RasterShader(arena)
             hits = 0
             for slot in range(1, 7):
                 target = arena.vehicles[match.seats[(1, slot)]]
@@ -130,6 +131,8 @@ class ShadingTests(unittest.TestCase):
                 finally:
                     shading.GRID = GRID
                 np.testing.assert_array_equal(fine, reference)
+                # Adaptive occlusion (rays at even pixels, refined at disagreements) is near-exact.
+                self.assertGreaterEqual((adaptive.classify(shooter, target, grid, 24) == reference).mean(), .98)
                 hits += int((fine != CLASS_NAMES.index('miss')).sum())
             self.assertGreater(hits, 0)
         finally:
