@@ -85,6 +85,7 @@ class _Range:
         finally:
             del arena.shell_for
             self.aim = None
+        self.last_events = events
         return [e for e in events if e.kind == 'impact' and e.data.get('shot') == shot]
 
 
@@ -152,18 +153,16 @@ class WreckTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assert_absorbed(self.hp[len(self.hp) // 2], shell)
 
-    @unittest.expectedFailure
     def test_shell_through_wreck_gun_or_tracks_stops_at_the_wreck(self):
-        # Current server: a wreck's gun, tracks and spaced armour are treated as on a live
-        # tank (``external`` outcome), so AP/APCR/HEAT continue through them and hit the
-        # live tank behind. Live rule: the wreck absorbs the shell. Fix pending the
-        # owner's approval because the live server uses the same ballistics code.
+        # Before ``ballistics.WRECKS_ABSORB_SHELLS`` a wreck's gun, tracks and spaced armour
+        # acted as on a live tank (``external``): AP/APCR/HEAT went on into the tank behind.
         self.assertTrue(self.non_hp)
         for kind, shell in self.range.shells().items():
-            if kind in CHEMICAL and kind == 'HIGH_EXPLOSIVE':
-                continue                    # HE already detonates on the first surface
-            with self.subTest(kind=kind):
-                self.assert_absorbed(self.non_hp[0], shell)
+            for point in self.non_hp[:3]:
+                with self.subTest(kind=kind, point=point):
+                    self.assert_absorbed(point, shell)
+                    module_hits = [e for e in self.range.last_events if e.kind == 'module_hit']
+                    self.assertEqual(module_hits, [])
 
     def test_shading_treats_the_wreck_as_a_full_blocker(self):
         from solbreaker.rl.shading_raster import pixel_points

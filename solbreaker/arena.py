@@ -88,6 +88,10 @@ class Arena:
     # Local sandbox ram rule (opt-in ground impacts only), not a client value:
     # HP per kJ of the normal impact energy share each participant absorbs.
     RAM_DAMAGE_PER_KILOJOULE = .5
+    # HE that detonates on a wreck (``ballistics.WRECKS_ABSORB_SHELLS``) still splashes
+    # live enemies nearby. Pending the owner's confirmation of the live rule; set False
+    # to let the wreck absorb the splash as well.
+    WRECK_HE_SPLASH = True
     def __init__(self, accounts, descriptor, terrain, collision_scene=None, *,
                  space_id=1, entity_base=0, solo=True, now=None, shell=None, incremental=False,
                  vehicle_scenes=None, map_spec=None, recon_enabled=False, recon_game=None,
@@ -4875,6 +4879,10 @@ class Arena:
             # A penetrating HE bursts inside the vehicle. Its blast does not
             # also damage neighbouring tanks. Otherwise evaluate every living
             # enemy at this collision time, never at the fire-time position.
+            wreck_contact = target is not None and not target.alive
+            if wreck_contact and not self.WRECK_HE_SPLASH:
+                self._apply_impact(event,event.result,event.target,direct=True,shell=shell,fire_at=fire_at)
+                return
             if event.result.outcome!='penetrated' and self.world is not None:
                 primary = None
                 extra = []
@@ -6659,6 +6667,7 @@ class Arena:
                     impact = advance(projectile,self.world,segment_before,segment_after,
                                      segment_end-segment_start,self.rng,sweep_cache=armor_sweeps.get(key),
                                      missile_target=target,
+                                     wrecks=frozenset(e for e,v in self.vehicles.items() if not v.alive),
                                      segment_limit=self.proving_ground.shot_limit if self.proving_ground else None)
                     if impact:
                         break
