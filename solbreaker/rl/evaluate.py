@@ -40,9 +40,20 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True):
     try:
         obs = env.reset(seed, map_key, None, seats)
         done, info, step = False, {}, 0
-        alive = lambda seat: env.match.arena.vehicles[env.match.seats[seat]].alive
+        tank = lambda seat: env.match.arena.vehicles[env.match.seats[seat]]
+        # Behaviour checks: fire commands, distance driven, steps standing still, alive steps.
+        fires, moved, still, lived, last = 0, 0., 0, 0, {}
         while not done:
-            actions = actor(step, {s: o for s, o in obs.items() if alive(s)})
+            actions = actor(step, {s: o for s, o in obs.items() if tank(s).alive})
+            fires += sum(int(a.get('fire', 0)) for a in actions.values())
+            for seat in actions:
+                p = tank(seat).pose.position
+                if seat in last:
+                    d = ((p[0] - last[seat][0]) ** 2 + (p[2] - last[seat][2]) ** 2) ** .5
+                    moved += d
+                    still += d < .05
+                last[seat] = p
+                lived += 1
             obs, _, terms, _, info = env.step(actions)
             done = terms['__all__']
             step += 1
@@ -53,7 +64,9 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True):
         received = sum(row['damage_dealt'] for seat, row in tally.items() if seat[0] != policy_team)
         return dict(map=map_key, seed=seed, policy_team=policy_team, winner=winner, score=score,
                     spawns_swapped=env.match.spawns_swapped, finish_reason=info.get('finish_reason'), steps=step, damage_dealt=dealt,
-                    damage_received=received, seconds=round(time.perf_counter() - started, 1))
+                    damage_received=received, seconds=round(time.perf_counter() - started, 1),
+                    behaviour=dict(fire_commands=fires, metres_driven=round(moved, 1),
+                                   still_fraction=round(still / max(lived, 1), 3), tank_steps=lived))
     finally:
         env.close()
 

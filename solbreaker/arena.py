@@ -1489,8 +1489,12 @@ class Arena:
         if damage <= 0:
             return
         # Projectile substeps accumulate floating-point time independently of
-        # the fixed grid. Clip only that numerical boundary drift.
-        at = max(self.module_clock, min(now, contact.at))
+        # the fixed grid. Clip only that numerical boundary drift. A repair kit
+        # used earlier in this interval (at its input time, after the interval
+        # start) may already have moved the track clock past an earlier shell
+        # contact time; such a hit lands at the repair time instead.
+        at = max(self.module_clock, min(now, contact.at),
+                 *(t.last_time for t in target.tracks.values() if t.last_time is not None))
         self._advance_tracks(target, at)
         state = target.tracks[contact.hit.part]
         if self.mad_games_mode:
