@@ -127,6 +127,37 @@ def shade(scene, shell_index=0, n=FINE):
     return shell, grid, np.asarray(classes).reshape(n, n)
 
 
+def props_on_line(scene, n=FINE):
+    """Intact destructible props crossed by the gun's rays to the target's grid cells."""
+    arena, A, T = scene['arena'], scene['shooter'], scene['target']
+    world = arena.world
+    grid = shading.grid_for(arena, A, T)
+    origin = np.asarray(grid.origin, float)
+    offsets = (np.arange(n) + .5) / n - .5
+    ends = [np.asarray(grid.center) + np.asarray(grid.right) * (c * grid.width) - np.asarray(grid.up) * (r * grid.height)
+            for r in offsets for c in offsets]
+    keys = set()
+    for end in ends:
+        start = origin.copy()
+        direction = (end - origin) / np.linalg.norm(end - origin)
+        for _ in range(256):
+            hit = world._visibility_rays([tuple(start)], [tuple(end)])[0]
+            key = world.breakable_bodies.get(hit[0]) if hit[0] >= 0 and hit[2] < .999 else None
+            if key is None:
+                break
+            keys.add(key)
+            start = np.asarray(hit[3], float) + direction * 1e-3
+    return sorted(keys)
+
+
+def break_props(scene, keys):
+    """Mark ``keys`` broken, as they would be after earlier shots or rams in the replay."""
+    world = scene['arena'].world
+    A, T = scene['shooter'], scene['target']
+    d = np.asarray(T.pose.position) - np.asarray(A.pose.position)
+    return [k for k in keys if world.destroy(k, (float(d[0]), float(d[2])))]
+
+
 def grid_image(classes, scale=8, mirror=False):
     """The grid as the shooter sees it (``mirror`` when ``grid.right`` points screen-left)."""
     from PIL import Image
@@ -249,6 +280,9 @@ def main(argv=None):
     p.add_argument('--screenshot', help='client frame to overlay (optional)')
     p.add_argument('--outline-region', type=int, nargs=4, help='x0 y0 x1 y1 to search for the red outline')
     p.add_argument('--reference-cells', help='reference.json with the client\'s supported green cells')
+    p.add_argument('--break-props-on-line', action='store_true',
+                   help='break every destructible prop between the gun and the target first '
+                        '(the replay does not tell us which props were already broken)')
     p.add_argument('--out', required=True)
     args = p.parse_args(argv)
     out = Path(args.out)
@@ -257,6 +291,8 @@ def main(argv=None):
     for t in args.time:
         scene = rebuild(args.game, args.replay, t, args.shooter, args.target, args.target_entity, args.map)
         try:
+            crossing = props_on_line(scene)
+            broken = break_props(scene, crossing) if args.break_props_on_line else []
             shell, grid, classes = shade(scene, args.shell)
             tag = f't{t:.2f}'
             arena, A, T = scene['arena'], scene['shooter'], scene['target']
@@ -269,6 +305,7 @@ def main(argv=None):
                        gun_vs_aim_deg=math.degrees(math.acos(max(-1., min(1., float(
                            np.dot(direction, aim_dir) / np.linalg.norm(aim_dir)))))),
                        poses={str(k): v for k, v in scene['poses'].items()}, target_gun=scene['target_gun'],
+                       props_on_line=len(crossing), props_broken=len(broken),
                        class_counts={shading.CLASS_NAMES[c]: int((classes == c).sum()) for c in range(5)})
             if args.screenshot:
                 shot = Image.open(args.screenshot)

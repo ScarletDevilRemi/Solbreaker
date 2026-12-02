@@ -39,27 +39,36 @@ CACHE_DISTANCE = .02                # ... and range changes by under 2 %
 
 PROP_PASS_KINDS = ('ARMOR_PIERCING', 'ARMOR_PIERCING_CR')
 PROP_FACTOR = .95          # ballistics.advance: AP/APCR keep 95 % penetration per prop crossed
-_MAX_PROPS = 6
+_SAFETY_PASSES = 256       # loop bound only; ballistics has no cap on props crossed
 
 
 def static_occlusion(world, origin, ends, shell, batch=96):
     """Terrain/prop occlusion of rays from ``origin`` to each of ``ends``.
 
-    Mirrors ``ballistics.advance``: AP and APCR shells pass through destructible
-    props (``world.breakable_bodies``), destroying them and keeping ``PROP_FACTOR``
-    of their penetration per prop; HE and HEAT shells detonate on them, and every
-    shell stops at terrain and indestructible map geometry. Returns
-    (blocked bool[k], props int[k]) where props counts the props crossed.
+    Mirrors ``ballistics.advance`` against the world's current state:
+
+    * props already destroyed are gone from the collision world
+      (``World.destroy`` removes their bodies), so rays pass them for every shell;
+    * AP and APCR shells pass through intact destructible props
+      (``world.breakable_bodies``), keeping ``PROP_FACTOR`` of their penetration
+      per prop. The first contact destroys the whole prop (all its bodies), so
+      further bodies of a prop already crossed cost nothing more;
+    * HE and HEAT shells detonate on an intact prop, and every shell stops at
+      terrain and indestructible map geometry.
+
+    The world is never changed. Returns (blocked bool[k], props int[k]) where
+    props counts the distinct props crossed.
     """
     ends = np.asarray(ends, float)
     k = len(ends)
     blocked = np.zeros(k, bool)
     props = np.zeros(k, int)
+    crossed = [set() for _ in range(k)]
     starts = np.repeat(np.asarray(origin, float)[None], k, axis=0)
     passes = shell.kind in PROP_PASS_KINDS and not getattr(shell, 'railgun', False)
     breakable = getattr(world, 'breakable_bodies', {}) if passes else {}
     pending = np.arange(k)
-    for _ in range(_MAX_PROPS + 1):
+    for _ in range(_SAFETY_PASSES):
         if not len(pending):
             break
         hits = []
@@ -70,15 +79,19 @@ def static_occlusion(world, origin, ends, shell, batch=96):
         for index, hit in zip(pending, hits):
             if hit[0] < 0 or hit[2] >= .999:
                 continue
-            if hit[0] in breakable and props[index] < _MAX_PROPS:
-                props[index] += 1
-                direction = ends[index] - starts[index]
-                direction /= max(np.linalg.norm(direction), 1e-9)
-                starts[index] = np.asarray(hit[3], float) + direction * 1e-3
-                again.append(index)
-            else:
+            key = breakable.get(hit[0])
+            if key is None:
                 blocked[index] = True
+                continue
+            if key not in crossed[index]:
+                crossed[index].add(key)
+                props[index] += 1
+            direction = ends[index] - starts[index]
+            direction /= max(np.linalg.norm(direction), 1e-9)
+            starts[index] = np.asarray(hit[3], float) + direction * 1e-3
+            again.append(index)
         pending = np.asarray(again, int)
+    blocked[pending] = True                         # pathological geometry: treat as blocked
     return blocked, props
 
 

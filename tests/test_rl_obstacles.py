@@ -317,6 +317,30 @@ class PropTests(unittest.TestCase):
                     self.assertTrue(b)
         self.assertNotIn(key, r.world.destroyed)      # shading never changes the world
 
+    def test_shading_uses_the_current_broken_state_of_props(self):
+        r = self.range
+        shells = r.shells()
+        kinetic = next((s for k, s in shells.items() if k in KINETIC), None)
+        chemical = next((s for k, s in shells.items() if k in CHEMICAL), None)
+        if kinetic is None or chemical is None:
+            self.skipTest('shooter lacks a kinetic or a chemical shell')
+        for key, point in self.scenarios():
+            origin = r.gun_origin()
+            _, props = shading.static_occlusion(r.world, origin, [point], kinetic)
+            if props[0] == 1:                      # exactly this one prop on the line
+                break
+        else:
+            self.skipTest('no single-prop line found')
+        b, _ = shading.static_occlusion(r.world, origin, [point], chemical)
+        self.assertTrue(b[0])                      # intact: HE/HEAT detonate on it
+        direction = np.asarray(point) - origin
+        self.assertTrue(r.world.destroy(key, (float(direction[0]), float(direction[2]))))
+        for shell in (kinetic, chemical):
+            with self.subTest(kind=shell.kind):
+                b, props = shading.static_occlusion(r.world, origin, [point], shell)
+                self.assertFalse(b[0])             # broken: nothing left to stop or slow the shell
+                self.assertEqual(props[0], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
