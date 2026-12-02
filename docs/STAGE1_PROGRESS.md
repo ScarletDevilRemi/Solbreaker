@@ -1,0 +1,66 @@
+# Stage 1 progress log
+
+Overnight run, 2-3 December 2026. Rules in force: at most 80 % of CPU (9 niced single-thread
+workers) and GPU (paced to an 80 % duty cycle), worker processes recycled so total memory stays
+around 5 GB, `~/Documents/ChatGPT/rat` untouched, replays read only, **no training on replay data**.
+
+## 1a. Teacher
+
+**Choice of teacher.** The brief asked to port the Codex "Win-seeking" bot if it is clearly stronger
+than stock over at least 200 side-swapped games, and to use stock otherwise. Reading the ChatGPT
+branches (read only, nothing imported):
+
+- `win-seeking-pilot` (`bot_win_seeking.py`, commit b6e8ece) is a 49-line clock/scoreboard rule on
+  top of `bot_match_strategy.MatchStrategy` (331 lines) plus the corridor, objective-route,
+  objective-access, team-focus and supply modules and about 330 changed lines in `bot_ai.py` and
+  `bot_navigation.py`.
+- The "existing Win-seeking" controller that the ChatGPT docs evaluate (`docs/NEURAL_PILOT.md`,
+  `docs/BLITZ_BOT_IO.md`) also loads a **position policy** and capture-route model.
+  `train_bot_position.py` fits that position policy "by human imitation", i.e. from replay data.
+  Using that controller as our teacher would put replay-derived behaviour into our training data,
+  which the rules forbid, so only the scripted part is a candidate.
+- Their published strength evidence is thin: 3/7/2 W/D/L against stock in 12 games (Elo 262, 95 %
+  interval -721 to 1072), and 5/3/0 on eight archived assignments.
+
+So I am measuring the scripted part alone (`--candidate-strategy win-seeking-pilot`, no position,
+opening or capture-route model) against stock with the ChatGPT branch's own `bot_elo_series`, run
+from a read-only export in my scratch directory: 52 opening blocks x 4 games = 208 games, both
+lineups and both spawn sides per block, 8 training maps, 7 workers. Until it is shown clearly
+stronger, **the teacher is the stock bot**, and the pipeline below is built for it.
+
+Result: _running_.
+
+**Recording teacher data** (`solbreaker/rl/teacher.py`). All 14 seats are stock bots. Each seat gets a
+`ClientView` (what a client in that seat would receive: same concealment rules as a policy seat; a
+seat without an account uses a stand-in observer with only its team), observed exactly as
+`BlitzEnv` observes a policy seat. What the stock bot does in the following 6-tick step becomes the
+label for each head (control flags -> `drive`; its target if visible to the view -> `target`; its
+gun aim point intersected with the target grid -> `cell`/`sub`; zero `lead` (it aims at the
+position); `look` from the aim direction when it has no target; `fire` from its shot events; shell
+and consumable from their events). Data is stored as 64-step windows every 192 steps per seat
+(phase-shifted across seats) for sequence training, compact (float16 entity features, uint8 shading
+classes and dynamic map channels, static map channels once per game). Only seats in a window are
+observed, so recording costs about a third of a full 14-seat observation.
+
+**DAgger hooks.** `TeacherRecorder.reset(..., learner_seats=...)`: the stock bot keeps deciding for
+the learner's tanks at its normal decision ticks; its control flags and aim point are recorded as
+the label and then replaced by the learner's action every tick; its fire decisions are intercepted
+and recorded instead of fired, and the learner's own fire goes through the server's fire path.
+Shell and consumable selection are not driven for learner tanks (stock never uses them).
+
+## 1b. Policy network (`solbreaker/rl/policy.py`)
+
+2 984 098 parameters. Own/ally/enemy entity tokens (enemy tokens include a small CNN over that
+enemy's 12x12 coarse shading) -> 2-layer transformer (d = 128, 4 heads); CNNs over the local terrain
+(5x32x32), the whole-map raster (10x32x32) and the target's 48x48 fine shading (kept as a 12x12
+feature map); fused to 512 -> GRU(512). Heads: drive, fire, shell, consumable, look from the GRU
+state; target = "none" plus a score per enemy token, masked to visible living enemies; cell = 1x1
+conv over the shading feature map conditioned on the chosen target; sub conditioned on target and
+cell; lead conditioned on target. `forward` rejects any input key outside the actor observation.
+Tests: `tests/test_rl_policy.py` (shapes and size, masking of hidden enemies, rejection of
+non-actor inputs, recurrent state carry-over, conditioning, and teacher label geometry).
+
+## Log
+
+- 02:52 Stage 0 memory fix measured (STAGE0_RESULTS 7.12): 5.1 GB total peak, 4.07 M decisions/h.
+- 02:58 Prop shading fix; 121B frame rerun: the wall disagreement is static map geometry, not props.
