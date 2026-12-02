@@ -580,6 +580,7 @@ solbreaker/neural_tank_game_hud.py
 solbreaker/neural_tank_lesson.py
 solbreaker/neural_tank_overnight.py
 solbreaker/neural_tank_paired_lesson.py
+solbreaker/neural_tank_palette_check.py
 solbreaker/neural_tank_policy.py
 solbreaker/neural_tank_replays.py
 solbreaker/neural_tank_room_demos.py
@@ -788,6 +789,7 @@ tests/test_neural_tank_game_hud.py
 tests/test_neural_tank_lesson.py
 tests/test_neural_tank_overnight.py
 tests/test_neural_tank_paired_lesson.py
+tests/test_neural_tank_palette_check.py
 tests/test_neural_tank_policy.py
 tests/test_neural_tank_replays.py
 tests/test_neural_tank_room_demos.py

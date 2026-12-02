@@ -69,3 +69,22 @@ The frozen readout marked all eight supported cell centers as plain in Basic. It
 3. **Check the closed loop on one local seat.** Record the observation, the chosen control, the accepted game action and the next observation. A camera change must move the view appropriately, a shell change must update the cue when displayed, and terrain must still block it. Compare against independent recorder footage before using the local grid for seven-seat training. The same actor can then learn from ordinary gameplay controls and receive wins, hits and damage as later outcomes.
 
 There are 535 distinct Hall of Fame games in the audited collection. The current decoder accepts 232 for movement, identifies 2,914 recorder projectiles and verifies zero target-choice labels. The existing 5×7 teacher already exercises the ring and patch logic on authored boards. The missing evidence for using its rule on genuine game views is a synchronized, shell- and legend-aware spatial input. [Replay audit implementation](../solbreaker/bot_replay_choice_audit.py) · [Board teacher](../solbreaker/neural_tank_board_teacher.py) · [Measured native results](NEURAL_END_TO_END.md)
+
+### Shoot at Green experiment
+
+In the T-22 replay, a reader using one Shoot at Green image and the shipping palette recovered seven of eight reference cells in the manually reviewed target regions. It missed the turret cell. It counted zero green pixels in the sampled foreground wall and outline-only controls. A later pair from the same engagement also showed the exposed side strip. The checks cover one encounter and depend on the reviewed foreground and target masks.
+
+The seven contiguous cells supplied one offline patch-center selection. The displayed dispersion ring measured 281.47 pixels in radius with 29 of its 32 dots detected. A box containing the entire displayed opponent covered at most 73.47% of that disk, ruling out the 80% condition at that pause. Gun readiness and a settled ring were unknown. Five rows of square cells covering the ring diameter lost the narrow green strip entirely. Selecting the patch at its original resolution preserved the evidence.
+
+The frozen Win-seeking controller reproduced five wins, three draws and zero losses against stock on the eight archived Fort Despair and Mines assignments. In a separate ordinary Fort Despair room, the observer counted 9,275 living-seat decisions with an opponent visible and zero scope images. Neither the aim-only nor the aim-and-wait variant has exercised its intervention in a native match. The live-compatible Mac 11.21 client exposes an older red highlight and an undocumented inversion flag. The 11.22 replay client supplies Shoot at Green and returned error 126 on the local M48 Middleburg recording made with 11.21. The private server currently supports graphical battle entry on 11.21. [Build profiles](../solbreaker/build_info.py) · [Recorded-frame assay](../solbreaker/neural_tank_palette_check.py)
+
+On eight fresh development assignments the same controller won five, drew three and lost zero against stock. All five wins came by capture. The team fired 464 shots, hit 283 times and dealt 93,265 total damage. The two seeds were 1724063411 on Fort Despair and 1724063412 on Mines, each played with two equipped Tier X lineups from both spawn sides. The assignments and entry fingerprints are saved for the two challengers. Their effects on shot quality and match outcomes remain unmeasured.
+
+To repeat the replay check on the Mac with the retained original captures, run this from the repository root.
+
+```sh
+.venv/bin/python -m solbreaker.neural_tank_palette_check \
+  --evidence runtime/tank-aware/replay-palette-pair \
+  --palette '/Applications/World of Tanks Blitz.app/Contents/Resources/Data/optionsGlobal.yaml.dvpl' \
+  --output runtime/tank-aware/shoot-green-experiment/replay-check.json
+```

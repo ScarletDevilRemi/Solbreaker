@@ -48,6 +48,23 @@ class TankScopeTests(unittest.TestCase):
         self.assertEqual(measured['center_px'], list(centre))
         self.assertEqual(measured['aligned_dots'],32)
 
+    def test_large_displayed_sight_does_not_establish_sniper_mode(self):
+        from PIL import Image, ImageDraw
+        from solbreaker.neural_tank_scope_hud import displayed_dispersion_ring, displayed_scope
+
+        im = Image.new('RGB', (1280, 720), (90, 110, 75))
+        centre = (630, 355)
+        radius = 141
+        draw = ImageDraw.Draw(im)
+        for angle in np.arange(32)*np.pi/16:
+            x = round(centre[0]+radius*np.cos(angle))
+            y = round(centre[1]+radius*np.sin(angle))
+            draw.ellipse((x-1, y-1, x+1, y+1), fill=(82, 239, 23))
+        measured = displayed_dispersion_ring(im)
+        self.assertEqual(measured['center_px'], list(centre))
+        self.assertAlmostEqual(measured['radius_px'], radius, delta=1)
+        self.assertIsNone(displayed_scope(im))
+
     def test_own_frame_and_detail_flow_through_recurrent_actor(self):
         import torch
         from solbreaker.neural_tank_policy import TankPolicy

@@ -63,7 +63,9 @@ def _ring(points, w, h):
         offsets = (points[i+1:]-point) / 2
         radii = np.hypot(offsets[:, 0], offsets[:, 1])
         cx, cy = (point+offsets).T
-        keep = ((radii > h*.016) & (radii < h*.14) & (abs(cx-w/2) < w*.12) & (abs(cy-h/2) < h*.19))
+        # The dot search covers the middle half of the viewport vertically.
+        # The 32-dot sight can fill that field while zoom is settling.
+        keep = ((radii > h*.016) & (radii < h/4) & (abs(cx-w/2) < w*.12) & (abs(cy-h/2) < h*.19))
         bins = np.floor(np.column_stack((cx[keep], cy[keep], radii[keep])) / cell + .5)
         votes.update(map(tuple, bins.astype(int)))
     matches = []
@@ -98,14 +100,14 @@ def _ring(points, w, h):
     return covered, cx, cy, radius
 
 
-def displayed_scope(image):
-    """Return an observed sniper ring, else abstain. Coordinates refer to the input image."""
+def displayed_dispersion_ring(image, *, require_sniper_vignette=False):
+    """Measure the dotted Blitz HUD sight. Chase view can display this sight too."""
     w, h = image.size
     if image.mode != 'RGB' or not 1.3 <= w/h <= 2.5 or h < 600 or w*h > 16_777_216:
         return None
     if h > 1440:
         image = image.resize((round(w*1440/h), 1440), Image.Resampling.BILINEAR)
-    if not _vignette(image):
+    if require_sniper_vignette and not _vignette(image):
         return None
     ring = _ring(_dot_centres(image), *image.size)
     if ring is None:
@@ -113,3 +115,8 @@ def displayed_scope(image):
     count, x, y, radius = ring
     return dict(center_px=[round(x*w/image.width), round(y*h/image.height)],
                 radius_px=round(radius*h/image.height, 2), aligned_dots=count)
+
+
+def displayed_scope(image):
+    """Return an observed sniper ring, else abstain. Coordinates refer to the input image."""
+    return displayed_dispersion_ring(image, require_sniper_vignette=True)
