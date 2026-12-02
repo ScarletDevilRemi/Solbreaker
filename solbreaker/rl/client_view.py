@@ -16,9 +16,11 @@ player's byte stream:
 * turret yaw and gun pitch arrive packed with every motion pose (property 2), so a
   visible enemy's gun direction is known;
 * module state (Vehicle properties 7-9: state modifiers such as fire and torn tracks,
-  critical and destroyed devices) is sent to every client for every vehicle
-  (``module_state`` / ``state_modifiers`` events); own crew injuries are the owner's
-  Avatar method 16.
+  critical and destroyed devices; ``module_state`` / ``state_modifiers`` events) is
+  sent for allies and visible enemies only: changes to an enemy concealed from the
+  viewer's team are not sent (live client: you do not learn you damaged an enemy you
+  cannot see), and ``mad_cloak`` un-hiding carries a fresh snapshot; own crew
+  injuries are the owner's Avatar method 16.
 
 The view consumes events and motion frames every fixed tick (as a client would)
 and the parity test (``tests/test_rl_client_view.py``) decodes the real byte
@@ -137,19 +139,34 @@ class ClientView:
                 if event.target in self.known:
                     self.known[event.target].alive = False
             elif kind == 'module_state':
+                if event.actor != self.entity and self._hidden(event):
+                    continue
                 known = self.known.get(event.actor)
                 if known is not None:
                     known.critical, known.destroyed = tuple(d['critical']), tuple(d['destroyed'])
                 if event.actor == self.entity and 'person' in d:
                     self.injured[d['extra']] = bool(d['injured'])
             elif kind == 'state_modifiers':
+                if event.actor != self.entity and self._hidden(event):
+                    continue
                 known = self.known.get(event.actor)
                 if known is not None:
                     known.modifiers = tuple(d['modifiers'])
             elif kind == 'mad_cloak':
                 actor = arena.vehicles.get(event.actor)
                 if actor is not None and actor.team != team and not d['enabled'] and actor.alive:
-                    self.known[event.actor].health = d.get('health', actor.health)
+                    known = self.known[event.actor]
+                    known.health = d.get('health', actor.health)
+                    if 'critical' in d:
+                        known.critical, known.destroyed = tuple(d['critical']), tuple(d['destroyed'])
+                        known.modifiers = tuple(d['modifiers'])
+
+    def _hidden(self, event):
+        d = event.data
+        if 'hidden_from_team' in d:
+            return d['hidden_from_team'] == self.team
+        vehicle = self.arena.vehicles.get(event.actor)
+        return vehicle is not None and mad_games.concealed(vehicle, self.team)
 
     def on_motion(self):
         """Apply the current 30 Hz motion frame once, as ``world_motion_messages`` would."""

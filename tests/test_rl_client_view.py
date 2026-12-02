@@ -199,6 +199,66 @@ class ClientViewParityTests(unittest.TestCase):
         finally:
             env.close()
 
+    def test_hidden_enemy_module_damage_and_fire_change_nothing_until_revealed(self):
+        # Live client: you do not learn that you damaged an enemy you cannot see. Module,
+        # crew and fire state of a concealed enemy is not sent; the reveal carries it.
+        env = BlitzEnv(GAME, shading=False)
+        try:
+            seat = (1, 0)
+            env.reset(23, 'rudniki', policy_seats=[seat])
+            arena = env.match.arena
+            view = env.views[seat]
+            decoder = StreamDecoder(arena, arena.players[env.match.accounts[seat]])
+            enemy = next(arena.vehicles[e] for e in view.enemies
+                         if arena.vehicles[e].mad_unspotted and arena.fires.get(e) is not None)
+            entity = enemy.entity_id
+
+            def deliver():
+                events, arena.events = arena.events, []
+                view.on_events(events)
+                decoder.on_tick(events)
+                return events
+
+            def assert_parity():
+                got, want = view.snapshot()[entity], decoder.state[entity]
+                for key in ('visible', 'health', 'alive', 'critical', 'destroyed', 'modifiers'):
+                    self.assertEqual(got[key], want[key], key)
+
+            deliver()
+            base = view.observation()
+            before = dict(view.snapshot()[entity])
+            now = arena.simulation_time
+            engine = arena.engines[entity]
+            engine.damage(engine.health)
+            arena._module_changed(enemy, 31, 1, now)
+            arena._queue_ignition(enemy, view.entity, now, 'test')
+            arena._start_pending_fire(enemy)
+            events = deliver()
+            kinds = {e.kind for e in events}
+            self.assertIn('module_state', kinds)
+            self.assertIn('state_modifiers', kinds)
+            self.assertTrue(arena._fire_active(enemy))
+            after = view.observation()
+            for key in base:
+                np.testing.assert_array_equal(np.asarray(base[key]), np.asarray(after[key]), err_msg=key)
+            for key in ('critical', 'destroyed', 'modifiers'):
+                self.assertEqual(view.snapshot()[entity][key], before[key], key)
+            assert_parity()
+            # Spotted: the reveal brings the current module and fire state.
+            arena._set_mad_spotted(enemy, True, now)
+            deliver()
+            assert_parity()
+            self.assertIn(31, decoder.state[entity]['destroyed'])
+            self.assertIn(4, decoder.state[entity]['modifiers'])
+            # Visible: later changes are sent as before.
+            arena.fires[entity].stop(now)
+            arena._publish_state_modifiers(enemy)
+            deliver()
+            assert_parity()
+            self.assertNotIn(4, decoder.state[entity]['modifiers'])
+        finally:
+            env.close()
+
     def test_observation_never_contains_unspotted_live_pose(self):
         env = BlitzEnv(GAME, shading=False)
         try:

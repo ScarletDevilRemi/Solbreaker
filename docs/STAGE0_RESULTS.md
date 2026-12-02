@@ -411,8 +411,10 @@ firing exact, dispersion-free shells through the server path.
 - Before the fix, a shell through a wreck's hull or turret already stopped there, but a wreck's gun,
   tracks and spaced armour acted as on a live tank: APCR through a wreck's gun went on and hit a live
   tank 27 m out. **Fixed** in `ballistics.advance` (`WRECKS_ABSORB_SHELLS`): any contact with a wreck
-  ends the shell there, not penetrated, no module or crew hits. HE still detonates there and, pending
-  confirmation, still splashes live tanks nearby (`Arena.WRECK_HE_SPLASH`).
+  ends the shell there, not penetrated, no module or crew hits. HE still detonates there and splashes
+  live tanks nearby (`Arena.WRECK_HE_SPLASH`; live rule confirmed by the owner, rare in practice).
+  Tested: M48A1 HE on a wreck 15 m out damages a Leopard 1 parked beside the wreck; with the switch
+  off the same shot does nothing to it.
 - Props already matched: APCR through 8 cars and walls on himmelsdorf destroyed each and hit the tank
   10 m behind (keeping 95 % penetration per prop); HE and HEAT detonated on the prop.
 - Shading follows the same rules: wrecks block, AP/APCR see through props with the 95 % factor, HE and
@@ -447,14 +449,51 @@ the machine's load was 15-33 from other jobs, median 117 s per game, 234 ticks/s
   No map is significant on its own; fort, 5-17 for team 2 before (p = 0.02), is now 15-17.
 - Endings: 160 timeouts (74 %), 47 eliminations, 10 captures. Stock bots still mostly draw.
 
+### 7.11 Damage to a hidden enemy stays hidden
+
+Live rule (owner): a player does not learn that they damaged an enemy they cannot see. `battle.py`
+already hid the HP change and the hit feedback for an enemy concealed from the receiving team; module,
+crew and fire state (Vehicle properties 7-9) still went to every client, so a blind hit that set an
+unseen tank on fire or broke its tracks showed on that enemy's card. Changed:
+
+- `Arena.emit` tags `module_state` and `state_modifiers` events with `hidden_from_team` at emit time
+  (as for `health` and `feedback`); `battle.py` does not send them to the clients of that team. The
+  owner still gets their own module, crew and fire messages.
+- The shooter's cumulative damage-dealt and assisted-damage counters (Avatar properties 10 and 12)
+  are not updated for a non-lethal hit on a hidden enemy; the next visible update carries the total.
+  A lethal hit is public (kill feed) and is reported as before.
+- When the enemy is spotted again, the `mad_cloak` reveal event carries a fresh module and modifier
+  snapshot next to the HP refresh it already had, so the client catches up.
+- `ClientView` applies the same rules. New parity test
+  (`test_hidden_enemy_module_damage_and_fire_change_nothing_until_revealed`): an unspotted enemy's
+  engine is destroyed and it catches fire; the whole observation is unchanged and the view equals the
+  decoded wire; on reveal both show the destroyed engine and the fire; after that a visible change
+  (fire out) reaches both. The test fails on the previous code.
+- Checked and unchanged: `module_hit` events are not sent to any client; the incoming-hit message
+  only goes to the victim.
+- Determinism after the change: stock fort 5001 and random rudniki 200 are identical across
+  `PYTHONHASHSEED` 1 and 999. The state hashes are unchanged from 7.9 (a418bc5170fa4594,
+  178996500a7be53a), so game outcomes are unaffected; the event hashes changed (1c6e3d421db6960d,
+  b580ec892247f7dc) only because events now carry the new `hidden_from_team` tags and reveal
+  snapshots.
+- Still open: a reconnect or practice respawn snapshot sends live HP and module
+  state of every vehicle, concealed ones included (not used by the RL path).
+
 ## Tests
 
 ```
 PYTHONPATH=. SOLBREAKER_GAME='/Applications/World of Tanks Blitz.app/Contents/Resources' \
   ../rat/.venv/bin/python -m unittest tests.test_rl_arena_factory tests.test_rl_env \
   tests.test_rl_client_view tests.test_rl_rewards tests.test_rl_modules tests.test_rl_obstacles \
-  tests.test_rl_replay_records
+  tests.test_rl_replay_records tests.test_static_visibility
 ```
+
+After the hidden-damage change (7.11) and the wreck splash test: all 55 pass (RL suites plus
+`test_static_visibility`, 209 s); parity coverage 36 633 hidden-enemy and 26 367 visible-enemy
+seat-steps, 45 re-spots, no mismatch. `test_mad_games`, `test_sandbox` and `test_uprising`, which also
+use these `battle.py` paths, pass (119 tests).
+
+Earlier runs:
 
 All 32 pass (534 s under load, 2 December, after the wreck fix); the env, client view and reward
 tests were run again after the last env change (14 tests, OK). The ballistics-related repo tests

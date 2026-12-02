@@ -89,8 +89,7 @@ class Arena:
     # HP per kJ of the normal impact energy share each participant absorbs.
     RAM_DAMAGE_PER_KILOJOULE = .5
     # HE that detonates on a wreck (``ballistics.WRECKS_ABSORB_SHELLS``) still splashes
-    # live enemies nearby. Pending the owner's confirmation of the live rule; set False
-    # to let the wreck absorb the splash as well.
+    # live enemies nearby (live rule, confirmed by the owner 2026-12-02; rare in practice).
     WRECK_HE_SPLASH = True
     def __init__(self, accounts, descriptor, terrain, collision_scene=None, *,
                  space_id=1, entity_base=0, solo=True, now=None, shell=None, incremental=False,
@@ -1697,6 +1696,12 @@ class Arena:
     def emit(self, kind, actor=0, target=0, **data):
         if kind in ('feedback', 'health') and target in self.vehicles:
             vehicle = self.vehicles[target]
+            data.setdefault('hidden_from_team', 3-vehicle.team
+                            if vehicle.mad_cloaked or vehicle.mad_unspotted else 0)
+        elif kind in ('module_state', 'state_modifiers') and actor in self.vehicles:
+            # Live client: module, crew and fire state of an enemy concealed from a
+            # team never reaches that team's clients (the owner still gets it).
+            vehicle = self.vehicles[actor]
             data.setdefault('hidden_from_team', 3-vehicle.team
                             if vehicle.mad_cloaked or vehicle.mad_unspotted else 0)
         if diagnostics.get_recorder() is not None:
@@ -4163,7 +4168,14 @@ class Arena:
         if hidden != was_hidden:
             if hidden:
                 self._lose_target(vehicle.entity_id, include_owner=False)
-            self.emit('mad_cloak', vehicle.entity_id, enabled=hidden, pose=vehicle.pose, health=vehicle.health)
+            reveal = {}
+            if not hidden:
+                # Snapshots the revealing clients need: state changed while hidden is
+                # only sent now (see the ``hidden_from_team`` tags in ``emit``).
+                critical, destroyed = self.module_state(vehicle)
+                reveal = dict(critical=critical, destroyed=destroyed, modifiers=self.state_modifiers(vehicle))
+            self.emit('mad_cloak', vehicle.entity_id, enabled=hidden, pose=vehicle.pose, health=vehicle.health,
+                      **reveal)
         ghost = self.uprising is not None and self.uprising.has(vehicle.entity_id, uprising.GHOST)
         if not self.team_spotting:
             return
@@ -5212,9 +5224,12 @@ class Arena:
         self._end_vehicle_cloak(target, at)
         if shell_hit and enemy:
             shooter.hits += 1
+        hidden_from_team = 3-target.team if target.mad_cloaked or target.mad_unspotted else 0
         if enemy:
             shooter.damage += damage
-            self.emit('damage_statistics',shooter.entity_id,damage=shooter.damage)
+            # A lethal hit is public (kill feed), so only a surviving hidden target hides it.
+            self.emit('damage_statistics',shooter.entity_id,damage=shooter.damage,
+                      hidden_from_team=hidden_from_team if damage < target.health else 0)
             if self.uprising is not None:
                 reward = uprising.damage_reward(shooter.damage, damage)
                 if damage == target.health:
@@ -5227,7 +5242,8 @@ class Arena:
             if sources:
                 helper = self.vehicles[max(sources,key=lambda row:row[1])[0]]
                 helper.assisted_damage += damage
-                self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage)
+                self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage,
+                          hidden_from_team=hidden_from_team if damage < target.health else 0)
         health_before_hit = target.health
         self._set_health(target, target.health - damage, at)
         if ram_blast_energy and not target.alive:
@@ -5235,7 +5251,6 @@ class Arena:
                       position=target.pose.position, at=at)
         self._reset_base_capture(target, source)
         target.damage_received += damage
-        hidden_from_team = 3-target.team if target.mad_cloaked or target.mad_unspotted else 0
         if not target.alive:
             was_hidden = target.mad_cloaked or target.mad_unspotted
             target.mad_cloaked = target.mad_unspotted = False

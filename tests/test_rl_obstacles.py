@@ -4,6 +4,7 @@ Live game rules (confirmed by the owner, 2026-12-02):
 
 * a destroyed tank's armour, spaced armour and gun are indestructible and absorb any
   shell that touches them: no penetration, no damage, no pass-through to a tank behind;
+* HE that detonates on a wreck still splashes live tanks nearby (rare in practice);
 * AP and APCR pass through destructible props (cars, walls, fences), destroying them;
   HE and HEAT detonate on them.
 
@@ -182,6 +183,56 @@ class WreckTests(unittest.TestCase):
                 non_hp += all(h.external or h.damage_factor <= 0 for h in wreck)
                 self.assertEqual(classes[k], shading.OCCLUDED, f'pixel {k} through {[h.part for h in wreck]}')
         self.assertGreater(crossing, 0)
+
+
+@requires_game
+class WreckSplashTests(unittest.TestCase):
+    """HE hitting a wreck 15 m out, with a thinly armoured live tank parked right beside it."""
+
+    def test_he_detonating_on_a_wreck_splashes_a_live_tank_beside_it(self):
+        r = _Range('rudniki')
+        try:
+            shell = r.shells().get('HIGH_EXPLOSIVE')
+            if shell is None:
+                self.skipTest('shooter has no HE')
+            x0, _, z0 = r.A.pose.position
+
+            def setup():
+                # Leopard 1 / T-100 LT: side armour thin enough for a tier X HE splash.
+                for seat in ((2, 6), (2, 5)):
+                    r.T = r.arena.vehicles[r.match.seats[seat]]
+                    for offset in (3.4, 3.6, 3.8, 4.0):
+                        for heading in np.linspace(0, 2 * math.pi, 24, endpoint=False):
+                            dx, dz = math.sin(heading), math.cos(heading)
+                            sx, sz = math.cos(heading), -math.sin(heading)      # sideways
+                            wx, wz = x0 + dx * 15, z0 + dz * 15
+                            if (r.place(r.A, x0, z0, heading) and r.place(r.W, wx, wz, heading)
+                                    and r.place(r.T, wx + sx * offset, wz + sz * offset, heading)):
+                                return np.array([sx, 0., sz])
+                return None
+
+            side = setup()
+            if side is None:
+                self.skipTest('no clear placement for the splash scenario')
+            r.match.advance(30)
+            r.arena._damage_health(r.W, r.W.health, r.A.entity_id, r.arena.simulation_time, shell_hit=False)
+            r.match.advance(30)
+            self.assertFalse(r.W.alive)
+            # Aim at the wreck's side facing the live tank.
+            point = tuple(np.asarray(r.W.pose.position) + side * 1.4 + (0., .9, 0.))
+            self.assertTrue(r.arena.WRECK_HE_SPLASH)
+            health = r.T.health
+            impacts = r.fire(point, shell)
+            self.assertEqual([i.target for i in impacts], [r.W.entity_id])
+            self.assertLess(r.T.health, health)
+            # Control: with the switch off, the wreck absorbs the splash too.
+            r.arena.WRECK_HE_SPLASH = False
+            health = r.T.health
+            impacts = r.fire(point, shell)
+            self.assertEqual([i.target for i in impacts], [r.W.entity_id])
+            self.assertEqual(r.T.health, health)
+        finally:
+            r.close()
 
 
 @requires_game
