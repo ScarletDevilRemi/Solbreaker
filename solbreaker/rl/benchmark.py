@@ -140,11 +140,8 @@ def _worker(args):
                        shading=not args.no_shading, resources=resources, sticky=args.sticky,
                        deadline=args.deadline)
             print(json.dumps(row), flush=True)
-            if args.deadline is not None:
-                if time.time() >= args.deadline:
-                    break
-                if not seeds:                   # keep playing new seeds until the deadline
-                    seeds.append(seed + 1000)
+            if args.deadline is not None and time.time() >= args.deadline:
+                break
     finally:
         if resources is not None:
             resources.close()
@@ -170,23 +167,55 @@ def _system_cpu_percent():
     return sum(float(x) for x in out.split()) / (os.cpu_count() or 1)
 
 
+def _rss_mb_of(pids):
+    """Current resident memory (MB) of each live pid."""
+    if not pids:
+        return {}
+    out = subprocess.run(['ps', '-o', 'pid=,rss=', '-p', ','.join(map(str, pids))],
+                         capture_output=True, text=True).stdout
+    return {int(a): int(b) / 1024 for a, b in (line.split() for line in out.splitlines() if line.strip())}
+
+
 def throughput(args):
-    """Fixed-length run of the full env at the capped worker count (``--minutes``)."""
+    """Fixed-length run of the full env at the capped worker count (``--minutes``).
+
+    Workers are recycled: each process plays ``--games-per-worker`` battles (default 1)
+    and exits, and a fresh one takes its slot, so memory a process keeps after a
+    battle (map scenes, physics worlds, caches) never accumulates.
+    """
     workers = _capped(args.workers, args.cpu_fraction)
     started = time.perf_counter()
     deadline = time.time() + args.minutes * 60
     load = os.getloadavg()[0]
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     maps = args.maps
-    procs = [_launch(args.game, 'random', maps[i % len(maps)], [args.seed + i], no_shading=args.no_shading,
-                     deadline=deadline) for i in range(workers)]
-    samples = []
-    while any(p.poll() is None for p in procs):
-        samples.append(_system_cpu_percent())
-        time.sleep(10)
-    games = []
-    for proc in procs:
-        games += [json.loads(line) for line in proc.stdout.read().splitlines() if line.startswith('{')]
+    per = max(1, args.games_per_worker)
+    launched, running, games, samples, memory = 0, [], [], [], []
+
+    def launch():
+        nonlocal launched
+        i = launched
+        launched += 1
+        seeds = [args.seed + 1000 * j + i for j in range(per)]
+        return _launch(args.game, 'random', maps[i % len(maps)], seeds, no_shading=args.no_shading,
+                       deadline=deadline)
+
+    last_sample = 0.
+    while True:
+        while len(running) < workers and time.time() < deadline - 30:
+            running.append(launch())
+        for proc in running[:]:
+            if proc.poll() is not None:
+                running.remove(proc)
+                games += [json.loads(line) for line in proc.stdout.read().splitlines() if line.startswith('{')]
+        if not running:
+            break
+        if time.time() - last_sample >= 10:
+            last_sample = time.time()
+            samples.append(_system_cpu_percent())
+            rss = _rss_mb_of([p.pid for p in running])
+            memory.append((sum(rss.values()), max(rss.values(), default=0.)))
+        time.sleep(.5)
     wall = time.perf_counter() - started
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu_s = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
@@ -207,7 +236,11 @@ def throughput(args):
         benchmark_cpu_percent=100 * cpu_s / (wall * (os.cpu_count() or 1)),
         system_cpu_percent_mean=float(np.mean(samples)) if samples else None,
         system_cpu_percent_max=float(np.max(samples)) if samples else None,
-        rss_mb_max=max((g['rss_mb'] for g in games), default=None))
+        rss_mb_max=max((g['rss_mb'] for g in games), default=None),
+        processes=launched, games_per_worker=per,
+        total_rss_mb_mean=float(np.mean([m[0] for m in memory])) if memory else None,
+        total_rss_mb_max=float(max(m[0] for m in memory)) if memory else None,
+        worker_rss_mb_max_sampled=float(max(m[1] for m in memory)) if memory else None)
     print(json.dumps(summary), flush=True)
     if args.output:
         Path(args.output).write_text(json.dumps(dict(summary=summary, games=games), indent=1))
@@ -304,6 +337,7 @@ def main(argv=None):
     t.add_argument('--seed', type=int, default=300)
     t.add_argument('--maps', nargs='+', default=['rudniki', 'fort', 'desert_train', 'himmelsdorf'])
     t.add_argument('--no-shading', action='store_true')
+    t.add_argument('--games-per-worker', type=int, default=1, help='battles per process before it is replaced')
     t.add_argument('--output')
     args = parser.parse_args(argv)
     {'game': _worker, 'scale': scale, 'fairness': fairness, 'throughput': throughput}[args.command](args)

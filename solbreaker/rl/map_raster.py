@@ -25,6 +25,7 @@ CELL = 2.
 DEEP_WATER = 1.2           # m: deeper water is treated as impassable (drowning risk)
 MAX_SLOPE = math.radians(35.)
 WALL = 1.               # m of hard cover above terrain blocks driving
+COVER_CHUNK = 20000          # triangles per sampling batch (bounds peak memory)
 LAYERS = ('height', 'cover', 'foliage', 'water', 'blocked')
 
 
@@ -63,29 +64,34 @@ class MapRaster:
         groups = [(scene.vertices, scene.triangles)]
         groups += [(d.vertices, d.triangles) for d in scene.destructibles.values()]
         for vertices, triangles in groups:
-            if not len(triangles):
-                continue
-            tri = np.asarray(vertices)[np.asarray(triangles)]            # (n, 3, 3)
-            # Sample each triangle at its vertices, edge midpoints and centroid, plus a
-            # grid over large triangles, so walls and roofs fill every cell they span.
-            pts = [tri[:, k] for k in range(3)]
-            pts += [(tri[:, a] + tri[:, b]) / 2 for a, b in ((0, 1), (1, 2), (2, 0))]
-            pts.append(tri.mean(axis=1))
-            samples = np.concatenate(pts)
-            span = np.ptp(tri[:, :, (0, 2)], axis=1).max(axis=1)
-            big = tri[span > CELL]
-            if len(big):
-                steps = 6
-                u, v = np.meshgrid(np.linspace(0, 1, steps), np.linspace(0, 1, steps))
-                keep = (u + v) <= 1
-                u, v = u[keep], v[keep]
-                a, b, c = big[:, 0], big[:, 1], big[:, 2]
-                extra = (a[:, None] + u[None, :, None] * (b - a)[:, None] + v[None, :, None] * (c - a)[:, None])
-                samples = np.concatenate([samples, extra.reshape(-1, 3)])
-            ground = terrain.sample_grid(samples[:, 0], samples[:, 2], grid)
-            above = np.clip(samples[:, 1] - ground, 0., 20.).astype(np.float32)
-            self._scatter_max(out, samples[:, 0], samples[:, 2], above)
+            vertices, triangles = np.asarray(vertices), np.asarray(triangles)
+            # In chunks: the samples of a whole city map would take ~1 GB at once.
+            for start in range(0, len(triangles), COVER_CHUNK):
+                self._cover_chunk(out, terrain, grid, vertices[triangles[start:start + COVER_CHUNK]])
         return out
+
+    def _cover_chunk(self, out, terrain, grid, tri):
+        if not len(tri):
+            return
+        # Sample each triangle at its vertices, edge midpoints and centroid, plus a
+        # grid over large triangles, so walls and roofs fill every cell they span.
+        pts = [tri[:, k] for k in range(3)]
+        pts += [(tri[:, a] + tri[:, b]) / 2 for a, b in ((0, 1), (1, 2), (2, 0))]
+        pts.append(tri.mean(axis=1))
+        samples = np.concatenate(pts)
+        span = np.ptp(tri[:, :, (0, 2)], axis=1).max(axis=1)
+        big = tri[span > CELL]
+        if len(big):
+            steps = 6
+            u, v = np.meshgrid(np.linspace(0, 1, steps), np.linspace(0, 1, steps))
+            keep = (u + v) <= 1
+            u, v = u[keep], v[keep]
+            a, b, c = big[:, 0], big[:, 1], big[:, 2]
+            extra = (a[:, None] + u[None, :, None] * (b - a)[:, None] + v[None, :, None] * (c - a)[:, None])
+            samples = np.concatenate([samples, extra.reshape(-1, 3)])
+        ground = terrain.sample_grid(samples[:, 0], samples[:, 2], grid)
+        above = np.clip(samples[:, 1] - ground, 0., 20.).astype(np.float32)
+        self._scatter_max(out, samples[:, 0], samples[:, 2], above)
 
     def _foliage(self, scene):
         out = np.zeros((self.nz, self.nx), np.float32)
