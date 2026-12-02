@@ -111,6 +111,40 @@ class ShadingTests(unittest.TestCase):
         finally:
             match.close()
 
+    def test_raster_shading_matches_ray_cast_at_the_same_pixels(self):
+        from solbreaker.rl import shading
+        from solbreaker.rl.shading_raster import RasterShader
+        match = arena_factory.build_arena(GAME, 'rudniki', 3)
+        try:
+            arena = match.arena
+            shooter = arena.vehicles[match.seats[(1, 0)]]
+            raster, ray = RasterShader(arena), Shader(arena)
+            hits = 0
+            for slot in range(1, 7):
+                target = arena.vehicles[match.seats[(1, slot)]]
+                grid = shading.grid_for(arena, shooter, target)
+                fine = raster.classify(shooter, target, grid, 24)
+                shading.GRID = 24
+                try:
+                    reference = ray._classify(shooter, target, grid)
+                finally:
+                    shading.GRID = GRID
+                np.testing.assert_array_equal(fine, reference)
+                hits += int((fine != CLASS_NAMES.index('miss')).sum())
+            self.assertGreater(hits, 0)
+        finally:
+            match.close()
+
+    def test_sub_cell_aim_point_is_the_fine_pixel_centre(self):
+        from solbreaker.rl.env import SUB, pixel_point
+        from solbreaker.rl.shading import Grid
+        grid = Grid((0., 0., 0.), (0., 0., 100.), (1., 0., 0.), (0., 1., 0.), 4.8, 2.4, 100.)
+        self.assertTrue(np.allclose(pixel_point(grid, 0, 0), (-2.35, 1.175, 100.)))
+        # The 4x4 sub-cells of a cell average to the cell centre.
+        row, col = 5, 7
+        points = [pixel_point(grid, row * SUB + r, col * SUB + c) for r in range(SUB) for c in range(SUB)]
+        self.assertTrue(np.allclose(np.mean(points, axis=0), grid.cell_point(row, col)))
+
 
 if __name__ == '__main__':
     unittest.main()

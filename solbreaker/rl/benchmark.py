@@ -66,7 +66,8 @@ def play(game, mode, map_key, seed, *, max_ticks=None, shading=True, resources=N
             timings = dict(env.timings)
             extra = dict(steps=steps, decisions=steps * len(POLICY_TEAM),
                          input_s=timings['input'], ticks_s=timings['ticks'], observe_s=timings['observe'],
-                         shading_s=timings['shading'], shading_grids=env.shader.computed if env.shader else 0,
+                         shading_s=timings['shading'], enemy_shading_s=timings.get('enemy_shading', 0.),
+                         shading_grids=env.shader.computed if env.shader else 0,
                          shading_cached=env.shader.cached if env.shader else 0)
         finally:
             env.close()

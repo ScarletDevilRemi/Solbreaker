@@ -10,7 +10,9 @@ Action (per policy seat, a dict of ints):
 =============  =========  =====================================================
 ``drive``      9          none, F, B, L, R, FL, FR, BL, BR (control flags)
 ``target``     8          0 = no target, k = enemy slot k-1 (must be spotted)
-``cell``       144        aim cell on the target's 12x12 shading grid (row*12+col)
+``cell``       144        aim cell on the target's 12x12 grid (row*12+col)
+``sub``        16         4x4 sub-cell inside ``cell`` (row*4+col): the aim point is the
+                          centre of one pixel of the 48x48 shading the policy observes
 ``lead``       45         9 forward/back x 5 sideways target-frame speeds, times
                           the shell's flight time to the target
 ``look``       48         16 yaw x 3 pitch, used only when there is no target
@@ -22,7 +24,13 @@ Action (per policy seat, a dict of ints):
 Rewards are returned per component (see ``REWARD_COMPONENTS``); a timeout counts as
 a loss for both teams. All components except ``spotting_assist`` and ``win`` are deltas of
 the server's own per-tank tally (``TALLY_FIELDS``); ``info['tally']`` carries the cumulative
-tally for all 14 tanks. ``privileged_state()`` exposes full state for critics and is
+tally for all 14 tanks.
+
+Observation additions: ``shading`` (5, 48, 48) one-hot classes for the current target
+(``shading_raster.RasterShader``, same pixel centres as ``cell``+``sub``), and
+``enemy_shading`` (7, 5, 12, 12): a coarse 12x12 shading of every visible enemy slot, so
+the policy can compare targets before switching (zeros and ``enemy_shading_valid`` False
+for unseen slots). ``privileged_state()`` exposes full state for critics and is
 never mixed into the actor observation.
 """
 from __future__ import annotations
@@ -34,7 +42,10 @@ import numpy as np
 
 from .arena_factory import STEP, build_arena, tier_x_loadout, MapResources
 from .client_view import ClientView, vehicle_card
-from .shading import GRID, Shader, grid_for
+from .shading import GRID, grid_for
+from .shading_raster import FINE, RasterShader
+
+SUB = FINE // GRID                     # 4 x 4 sub-cells per aim cell
 
 TICKS_PER_STEP = 6
 FORWARD, BACKWARD, LEFT, RIGHT = 1, 2, 4, 8
@@ -45,7 +56,7 @@ LEAD_SIDE = tuple(v * 3. for v in range(-2, 3))          # m/s across the target
 LOOK_YAWS = 16
 LOOK_PITCHES = (-.06, 0., .06)                            # radians relative to horizontal
 LOOK_DISTANCE = 300.
-ACTION_SIZES = dict(drive=9, target=8, cell=GRID * GRID, lead=len(LEAD_FORWARD) * len(LEAD_SIDE),
+ACTION_SIZES = dict(drive=9, target=8, cell=GRID * GRID, sub=SUB * SUB, lead=len(LEAD_FORWARD) * len(LEAD_SIDE),
                     look=LOOK_YAWS * len(LOOK_PITCHES), fire=2, shell=4, consumable=4)
 REWARD_COMPONENTS = ('damage_dealt', 'damage_received', 'kills', 'tracking_assist', 'spotting_assist',
                      'damage_blocked', 'capture_points', 'defense_points', 'win')
@@ -56,17 +67,18 @@ TALLY_FIELDS = dict(damage_dealt='damage', damage_received='damage_received', ki
 
 
 def noop_action():
-    return dict(drive=0, target=0, cell=GRID * GRID // 2, lead=len(LEAD_FORWARD) * len(LEAD_SIDE) // 2,
+    return dict(drive=0, target=0, cell=GRID * GRID // 2, sub=0, lead=len(LEAD_FORWARD) * len(LEAD_SIDE) // 2,
                 look=0, fire=0, shell=0, consumable=0)
 
 
 class BlitzEnv:
     """``reset(seed, map_key, lineup, policy_seats) -> {seat: obs}``; ``step({seat: action})``."""
 
-    def __init__(self, game, *, minutes=7, shading=True, cache_resources=True):
+    def __init__(self, game, *, minutes=7, shading=True, enemy_shading=True, cache_resources=True):
         self.game = game
         self.minutes = minutes
         self.shading_enabled = shading
+        self.enemy_shading_enabled = enemy_shading
         self.cache_resources = cache_resources
         self._resources = {}
         self.match = None
@@ -96,7 +108,7 @@ class BlitzEnv:
         match, arena = self.match, self.match.arena
         cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
         self.views = {seat: ClientView(match, seat, cards, arena.terrain, match.resources.raster) for seat in match.accounts}
-        self.shader = Shader(arena) if self.shading_enabled else None
+        self.shader = RasterShader(arena) if self.shading_enabled else None
         self.targets = {seat: None for seat in match.accounts}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}
         self._tally = {eid: self._read_tally(v) for eid, v in arena.vehicles.items()}
@@ -125,7 +137,7 @@ class BlitzEnv:
         target_entity = view.enemies[target - 1] if target else None
         if target_entity is not None and target_entity in view.visible_enemies():
             point = self.aim_point(own, arena.vehicles[target_entity], int(action.get('cell', 0)),
-                                   int(action.get('lead', 0)))
+                                   int(action.get('lead', 0)), int(action.get('sub', 0)))
             self.targets[seat] = target_entity
         else:
             point = self.look_point(own, int(action.get('look', 0)))
@@ -137,12 +149,13 @@ class BlitzEnv:
         if action.get('fire'):
             match.send_fire(seat)
 
-    def aim_point(self, own, target, cell, lead):
-        """Target + cell + lead -> the world point a client's reticle would send."""
+    def aim_point(self, own, target, cell, lead, sub=0):
+        """Target + cell + sub-cell + lead -> the world point a client's reticle would send."""
         arena = self.match.arena
         grid = grid_for(arena, own, target)
         row, col = divmod(cell % (GRID * GRID), GRID)
-        point = np.asarray(grid.cell_point(row, col))
+        sub_row, sub_col = divmod(sub % (SUB * SUB), SUB)
+        point = pixel_point(grid, row * SUB + sub_row, col * SUB + sub_col)
         forward_index, side_index = divmod(lead % (len(LEAD_FORWARD) * len(LEAD_SIDE)), len(LEAD_SIDE))
         shell = arena.shell_for(own)
         flight = grid.distance / max(getattr(shell, 'speed', 1.), 1.)
@@ -258,19 +271,34 @@ class BlitzEnv:
     def _observe(self, seat):
         started = time.perf_counter()
         obs = self.views[seat].observation()
-        shading = np.zeros((5, GRID, GRID), np.float32)
+        shading = np.zeros((5, FINE, FINE), np.float32)
         valid = False
         target = self.targets.get(seat)
-        own = self.match.arena.vehicles[self.match.seats[seat]]
-        if (self.shader is not None and target is not None and own.alive
-                and target in self.views[seat].visible_enemies()):
+        arena = self.match.arena
+        own = arena.vehicles[self.match.seats[seat]]
+        view = self.views[seat]
+        visible = view.visible_enemies() if own.alive else ()
+        if self.shader is not None and target is not None and target in visible:
             shade_started = time.perf_counter()
-            classes, _ = self.shader.shade(own, self.match.arena.vehicles[target])
+            classes, _ = self.shader.shade(own, arena.vehicles[target], FINE)
             self.timings['shading'] += time.perf_counter() - shade_started
-            shading[classes, np.arange(GRID)[:, None], np.arange(GRID)[None, :]] = 1.
+            shading[classes, np.arange(FINE)[:, None], np.arange(FINE)[None, :]] = 1.
             valid = True
         obs['shading'] = shading
         obs['shading_valid'] = np.array(valid)
+        slots = len(view.enemies)
+        enemy = np.zeros((slots, 5, GRID, GRID), np.float32)
+        enemy_valid = np.zeros(slots, bool)
+        if self.shader is not None and self.enemy_shading_enabled:
+            shade_started = time.perf_counter()
+            for k, entity in enumerate(view.enemies):
+                if entity in visible:
+                    classes, _ = self.shader.shade(own, arena.vehicles[entity], GRID)
+                    enemy[k, classes, np.arange(GRID)[:, None], np.arange(GRID)[None, :]] = 1.
+                    enemy_valid[k] = True
+            self.timings['enemy_shading'] = self.timings.get('enemy_shading', 0.) + time.perf_counter() - shade_started
+        obs['enemy_shading'] = enemy
+        obs['enemy_shading_valid'] = enemy_valid
         obs['action_mask_target'] = np.concatenate(([True], obs['enemy_mask']))
         self.timings['observe_inner'] = self.timings.get('observe_inner', 0.) + time.perf_counter() - started
         return obs
@@ -291,11 +319,20 @@ class BlitzEnv:
                     capture=tuple(capture.totals) if capture is not None else None)
 
 
+def pixel_point(grid, row, col, n=FINE):
+    """World centre of pixel (row, col) of an n x n grid (same points as the shading)."""
+    c, r, u = np.asarray(grid.center), np.asarray(grid.right), np.asarray(grid.up)
+    x = ((col + .5) / n - .5) * grid.width
+    y = (.5 - (row + .5) / n) * grid.height
+    return c + r * x + u * y
+
+
 def random_action(rng, obs):
     """Uniform random valid action (benchmarks only)."""
     mask = obs['action_mask_target']
     targets = np.flatnonzero(mask)
     return dict(drive=int(rng.integers(9)), target=int(rng.choice(targets)), cell=int(rng.integers(GRID * GRID)),
+                sub=int(rng.integers(SUB * SUB)),
                 lead=int(rng.integers(ACTION_SIZES['lead'])), look=int(rng.integers(ACTION_SIZES['look'])),
                 fire=int(rng.random() < .3), shell=int(rng.random() < .02) * int(rng.integers(1, 4)),
                 consumable=int(rng.random() < .01) * int(rng.integers(1, 4)))
