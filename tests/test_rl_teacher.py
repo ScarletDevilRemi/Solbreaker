@@ -33,6 +33,19 @@ class TeacherTests(unittest.TestCase):
                 picked = target > 0
                 self.assertTrue(mask[picked, target[picked] - 1].all())
 
+    def test_scripted_strategy_teacher_records_valid_labels(self):
+        from solbreaker.rl.env import ACTION_SIZES
+        from solbreaker.rl.teacher import HEADS, collect_game
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'g.npz'
+            summary = collect_game(GAME, 'fort', 7, None, path, max_steps=80, window=16, period=32,
+                                   strategy='win-seeking-pilot')
+            self.assertGreater(summary['decisions'], 0)
+            with np.load(path) as z:
+                for head in HEADS:
+                    y = z['label_' + head]
+                    self.assertTrue(((y >= 0) & (y < ACTION_SIZES[head])).all(), head)
+
     def test_learner_seats_are_driven_by_the_learner_and_labelled_by_the_teacher(self):
         from solbreaker.rl.env import DRIVE_FLAGS
         from solbreaker.rl.teacher import TeacherRecorder

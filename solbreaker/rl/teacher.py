@@ -93,14 +93,16 @@ def look_index(own_yaw, origin, point):
 class TeacherRecorder(BlitzEnv):
     """All-stock 7v7 game; ``reset`` -> {seat: obs}; ``step()`` -> (obs, labels, done, info)."""
 
-    def reset(self, seed, map_key, lineup=None, policy_seats=(), learner_seats=()):
+    def reset(self, seed, map_key, lineup=None, policy_seats=(), learner_seats=(), strategies=None):
         """``learner_seats`` (DAgger): seats driven by ``step(actions)`` instead of the stock
         bot. The stock bot still decides for them every decision tick; its decision is
-        recorded as the label and then replaced by the learner's action."""
+        recorded as the label and then replaced by the learner's action. ``strategies``
+        (e.g. ``{1: 'win-seeking-pilot', 2: 'win-seeking-pilot'}``) makes the teacher a scripted
+        strategy bot instead of stock for those teams."""
         if self.match is not None:
             self.match.close()
         self.match = build_arena(self.game, map_key, seed, lineup, (), minutes=self.minutes,
-                                 resources=self._map_resources(map_key))
+                                 resources=self._map_resources(map_key), strategies=strategies)
         match, arena = self.match, self.match.arena
         cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
         self.seats = sorted(match.seats)
@@ -281,10 +283,11 @@ def recording(step, seat_index, window, period, seats=14):
 
 
 def collect_game(game, map_key, seed, lineup, out_path, *, window=64, period=192, minutes=7,
-                 max_steps=None, env=None, learner=None, learner_seats=()):
+                 max_steps=None, env=None, learner=None, learner_seats=(), strategy=None):
     """Play one game and write its demonstration windows to ``out_path`` (.npz).
 
-    Without ``learner`` every seat is the stock teacher. With ``learner`` (DAgger), the
+    Without ``learner`` every seat is the teacher: stock, or ``strategy`` (a scripted
+    strategy name) on both teams. With ``learner`` (DAgger), the
     seats in ``learner_seats`` are driven by ``learner(step, {seat: obs}) -> {seat: action}``
     and labelled with the teacher's decision in the states the learner reaches; only
     learner seats are recorded then.
@@ -294,7 +297,8 @@ def collect_game(game, map_key, seed, lineup, out_path, *, window=64, period=192
     started = time.perf_counter()
     learner_seats = tuple(learner_seats) if learner is not None else ()
     try:
-        obs = env.reset(seed, map_key, lineup, learner_seats=learner_seats)
+        strategies = {1: strategy, 2: strategy} if strategy else None
+        obs = env.reset(seed, map_key, lineup, learner_seats=learner_seats, strategies=strategies)
         seats = env.seats
         index = {seat: i for i, seat in enumerate(seats)}
         static_map = obs[seats[0]]['map'][list(STATIC_MAP)].astype(np.float16)
@@ -363,7 +367,8 @@ def expand(arrays, i=None):
                 enemy_shading=enemy, enemy_shading_valid=enemy[..., 0, 0] != INVALID)
 
 
-def collect_task(game, map_key, seed, out_path, checkpoint=None, learner_team=1, window=64, period=192):
+def collect_task(game, map_key, seed, out_path, checkpoint=None, learner_team=1, window=64, period=192,
+                 strategy=None):
     """One collection game (worker entry point for ``rl.pool``)."""
     learner, seats = None, ()
     if checkpoint:
@@ -371,7 +376,7 @@ def collect_task(game, map_key, seed, out_path, checkpoint=None, learner_team=1,
         learner = PolicyActor.load(checkpoint, 'cpu', greedy=False, seed=seed)
         seats = tuple((learner_team, s) for s in range(7))
     summary = collect_game(game, map_key, seed, None, out_path, window=window, period=period,
-                           learner=learner, learner_seats=seats)
+                           learner=learner, learner_seats=seats, strategy=strategy)
     return {k: summary[k] for k in ('map', 'seed', 'steps', 'decisions', 'winner', 'finish_reason', 'seconds')}
 
 
@@ -392,6 +397,7 @@ def main(argv=None):
     p.add_argument('--window', type=int, default=64)
     p.add_argument('--period', type=int, default=192)
     p.add_argument('--checkpoint', help='DAgger: learner checkpoint driving one team (alternating)')
+    p.add_argument('--strategy', help='scripted teacher strategy for both teams (default: stock)')
     args = p.parse_args(argv)
     workers = min(args.workers or worker_budget(args.cpu_fraction), worker_budget(args.cpu_fraction))
     out = Path(args.output).resolve()
@@ -403,8 +409,10 @@ def main(argv=None):
         if not path.exists():
             tasks.append(dict(game=args.game, map_key=map_key, seed=seed, out_path=str(path),
                               checkpoint=str(Path(args.checkpoint).resolve()) if args.checkpoint else None,
-                              learner_team=1 + i % 2, window=args.window, period=args.period))
-    print(json.dumps(dict(games=len(tasks), workers=workers, checkpoint=args.checkpoint)), flush=True)
+                              learner_team=1 + i % 2, window=args.window, period=args.period,
+                              strategy=args.strategy))
+    print(json.dumps(dict(games=len(tasks), workers=workers, checkpoint=args.checkpoint, strategy=args.strategy)),
+          flush=True)
     for task, result, error in run_tasks('solbreaker.rl.teacher:collect_task', tasks, workers):
         print(json.dumps(result if error is None else dict(error=error, map=task['map_key'], seed=task['seed'])),
               flush=True)
