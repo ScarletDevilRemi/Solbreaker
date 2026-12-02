@@ -123,3 +123,15 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   vs team 2 once (101 games; eliminations 14 vs 12), and team 1's spawn is not generally nearer
   the circle (-45..+49 m by map). So the engine itself seems to favour team 1 at capture, and
   Win-seeking, which presses capture, gains most there. Root cause being traced.
+- 05:20 Side asymmetry traced: **map spawn data, not code**. Team 1 always gets the map's "allies"
+  first-wave spawns and team 2 the "enemies" ones (`map_catalog._spawn_points`). By driving distance
+  on the bots' own navigation graph (nearest tank to the circle) the allies side is much closer on
+  most training maps: desert_train 234 vs 342 m, faust 248 vs 400, lumber 194 vs 264, skit 204 vs
+  278, canyon 226 vs 252, fort 238 vs 238; on rudniki and pliego the circle is not reachable on the
+  ordinary graph from either side. Stock captures follow this (team 1: lumber 5, skit 4, canyon 2).
+  Swap test (16 games, spawn sets exchanged between teams): Win-seeking as team 2 on the allies
+  spawns won 4/4; as team 1 on the enemies spawns scored 0.5; moving the host seat changed nothing.
+  Side-swapped evaluation already averages the two spawn sides, so its Elo stays fair; the
+  per-side numbers should be read as per spawn set. Quirk noticed: `TrainingBot.random =
+  Random(entity_id)` gives each seat the same aim-noise stream in every game regardless of seed
+  (not changed: it is part of stock determinism).
