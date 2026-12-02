@@ -2,6 +2,8 @@
 
 ## Current training objective
 
+The [Blitz client I/O inventory](BLITZ_BOT_IO.md) covers how each player gets observations, which controls reach the game, and how to represent the shell-specific highlight for supervised learning.
+
 One shared policy must play seven tanks, each from its own player-visible observations, vehicle profile and 192-value recurrent memory. The deployed policy must decide all of the following.
 
 1. Where and how to drive, position the hull relative to opponents and cover, steer, or hold position.

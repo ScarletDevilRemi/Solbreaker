@@ -13,6 +13,7 @@ README.md
 README.ru.md
 SECURITY.md
 THIRD_PARTY_NOTICES.md
+docs/BLITZ_BOT_IO.md
 docs/CLIENT_PATCHES.md
 docs/DEVELOPMENT.ru.md
 docs/INSTALL.ru.md
