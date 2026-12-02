@@ -640,7 +640,6 @@ class Arena:
                     self.time_stop_enabled = False
                     self.emit('time_stop_worker_error', reason=str(error))
         if self.training_bots:
-            from .bot_navigation import Navigation
             if self.bot_director is None:self.bot_director=BotDirector(self)
             if self.bot_director.navigation is None:
                 if self._bot_navigation_builder is None:
@@ -648,7 +647,7 @@ class Arena:
                     self._navigation_cpu_ms = 0.
                     goals={eid:self.bot_director.patrol_goal(self.vehicles[eid],self.training_bots[eid])
                            for eid in self.training_bots}
-                    self._bot_navigation_builder=Navigation.build(self.world,self.training_bots,goals)
+                    self._bot_navigation_builder=self.bot_director.build_navigation(goals)
                 cpu = time.thread_time()
                 try:
                     next(self._bot_navigation_builder)
@@ -3321,6 +3320,10 @@ class Arena:
         vehicle = self.vehicle_for(account_id)
         if setting == 17 and shell_id == 0:
             return self.reload_magazine(account_id)
+        return self.select_vehicle_shell(vehicle, setting, shell_id)
+
+    def select_vehicle_shell(self, vehicle, setting, shell_id):
+        """Apply a shell selection at the current simulation tick for a player or a bot."""
         if (not self.started or self.finished_at or not vehicle.alive or setting not in (0,1)
                 or type(shell_id) is not int or vehicle.ammo_by_shell.get(shell_id,0)<=0):
             return False
@@ -5121,6 +5124,11 @@ class Arena:
                 shooter.piercings += 1
                 target.piercings_received += 1
             self.emit('feedback',event.shooter,target.entity_id,outcome=result.outcome)
+            if direct and shell is not None:
+                # Only bots under an optional match strategy carry this record.
+                observer = getattr(self.training_bots.get(event.shooter), 'shell_feedback', None)
+                if observer is not None:
+                    observer.record(target.entity_id, shell.compact_id, damage > 0)
         if damage:
             damage = self._damage_health(target, damage, event.shooter, fire_at, shell_hit=True,
                                          hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect))
