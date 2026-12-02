@@ -2,17 +2,22 @@
 
 The 48 HUD values and owner card use the replay-training schema. Other tanks
 occupy their public roster slots. A rival slot is revealed only by that
-observer's recent personal sighting. The v1 actor has no trained channel
-mapping for the 16 numeric marker fields, so those channels remain zero.
+observer's recent personal sighting. V1 actors keep numeric marker fields
+masked. V2 also observes the owner's controls and spotted minimap markers.
 """
 from collections import deque
 from dataclasses import dataclass
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .bot_demonstrations import FRESH_SECONDS, GAP_SECONDS, MAX_METRES_PER_SECOND, _ally_context
 from .neural_arena import TEAM_SIZE, _seats
+from .neural_tank_game_hud import marker_fields, owner_hud
+
+if TYPE_CHECKING:
+    from .neural_tank_scope import TankPixels
 
 
 @dataclass(frozen=True)
@@ -20,7 +25,7 @@ class TankRoomObservation:
     entity_ids: np.ndarray       # [7] own-team spawn order
     marker_eids: np.ndarray      # [7,13] routing metadata, -1 if absent
     hud: np.ndarray              # [7,48], including observation bits
-    public: np.ndarray           # [7,13,16], reserved in the v1 actor
+    public: np.ndarray           # [7,13,16], visible marker data in v2
     visible: np.ndarray          # [7,13] friends on minimap, then personal rival contacts
     model_ids: np.ndarray        # [7,14] owner, six friends, seven rivals
     static: np.ndarray           # [7,14,24] normalized nominal garage values
@@ -28,6 +33,7 @@ class TankRoomObservation:
     alive: np.ndarray            # [7] living, active AI seats
     reset: np.ndarray            # [7] discard prior recurrent state for this seat
     card_schema_sha256: str
+    pixels: 'TankPixels | None' = None
 
 
 def _position(tank):
@@ -59,12 +65,13 @@ def _discontinuous(last, now, position):
 class TankRoomView:
     """One room/team, with a shared GarageCards catalog. Times use the native simulation clock."""
 
-    def __init__(self, director, team, garage_cards):
+    def __init__(self, director, team, garage_cards, *, game_hud=False):
         if team not in (1,2):
             raise ValueError('Select team one or two')
         self.arena = director.arena
         self.team = team
         self.cards = garage_cards
+        self.game_hud = game_hud
         self.seats = None
         self.rivals = None
         self._sample_at = None
@@ -74,6 +81,7 @@ class TankRoomView:
         self._reset = set()
         self._last_reset = {}
         self._cards = {}
+        self._sightings = {}
 
     def _enabled(self, eid, tank):
         return (tank is not None and tank.alive and eid in self.arena.training_bots
@@ -83,6 +91,7 @@ class TankRoomView:
         if not self._enabled(eid,tank):
             self._life.pop(eid,None)
             self._history.pop(eid,None)
+            self._sightings.pop(eid,None)
             return
         new = self._life.get(eid) is not tank
         if not new and not sample_due:
@@ -91,6 +100,7 @@ class TankRoomView:
         if position is None:
             self._life.pop(eid,None)
             self._history.pop(eid,None)
+            self._sightings.pop(eid,None)
             return
         if new:
             self._life[eid] = tank
@@ -100,6 +110,7 @@ class TankRoomView:
             history.clear()
         if not history:
             self._reset.add(eid)
+            self._sightings.pop(eid,None)
         if not history or now > history[-1][0]:
             history.append((now,*position))
         while len(history)>1 and history[1][0] < now-4.5:
@@ -118,9 +129,27 @@ class TankRoomView:
             self._sample_at = now
         for eid in self.seats:
             self._track(eid,self.arena.vehicles.get(eid),now,due)
+            if self.game_hud and eid in self._life:
+                self._sample_sightings(eid, now)
 
-    def _put_card(self, obs, row, slot, tank, own=False):
-        raw = tank.descriptor
+    def _sample_sightings(self, eid, now):
+        # Called immediately after per-seat perception on every simulation tick. The
+        # same tick may also be observed for control; read each new sighting just once.
+        ai = self.arena.training_bots[eid]
+        snapshots = self._sightings.setdefault(eid, {})
+        for other in snapshots.keys() - ai.visible:
+            del snapshots[other]
+        for other in ai.visible:
+            seen = ai.known.get(other)
+            if seen is None or seen[1] != now or (other in snapshots and snapshots[other][0] == now):
+                continue
+            target = self.arena.vehicles.get(other)
+            if target is not None:
+                raw = target.descriptor
+                snapshots[other] = (now, raw[:2] if isinstance(raw, bytes) else None,
+                                    round(target.health / target.max_health, 2))
+
+    def _put_card(self, obs, row, slot, raw, own=False):
         if not isinstance(raw,bytes) or len(raw)<2:
             return
         public_type = raw[:2]
@@ -165,15 +194,20 @@ class TankRoomView:
                 history.clear()
                 history.append((now,x,z))
                 self._reset.add(eid)
+                if self.game_hud:
+                    self._sightings.pop(eid,None)
+                    self._sample_sightings(eid, now)
             obs.alive[row] = True
             if eid in self._reset:
                 self._reset.remove(eid)
                 self._last_reset[eid] = now
             obs.reset[row] = self._last_reset.get(eid) == now
-            self._put_card(obs,row,0,tank,own=True)
+            self._put_card(obs,row,0,tank.descriptor,own=True)
             hud = obs.hud[row]
             hud[:3] = (now-a.started)/420,x/512,z/512
             hud[12:15] = 1
+            if self.game_hud:
+                owner_hud(hud, a, tank, now)
             for seconds,i,scale in ((1,3,35),(4,5,140)):
                 p = _past(self._history[eid],now-seconds)
                 if p is not None:
@@ -194,18 +228,33 @@ class TankRoomView:
                 if j < TEAM_SIZE-1:
                     if other not in allies:
                         continue
+                    other_tank = a.vehicles[other]
+                    raw = other_tank.descriptor
+                    if self.game_hud:
+                        _, mx, mz = allies[other]
+                        hp = round(other_tank.health / other_tank.max_health, 2)
                 else:
                     if other not in ai.visible:
                         continue
                     seen = ai.known.get(other)
                     if seen is None or not 0 <= now-seen[1] <= FRESH_SECONDS:
                         continue
-                # A personally missing rival is never looked up in arena.vehicles.
-                other_tank = a.vehicles.get(other)
-                if other_tank is not None:
-                    obs.marker_eids[row,j] = other
-                    obs.visible[row,j] = True
-                    self._put_card(obs,row,j+1,other_tank)
+                    if self.game_hud:
+                        if seen[1] < history[0][0]:
+                            continue
+                        mx, _, mz = seen[0]
+                        snapshot = self._sightings[eid].get(other)
+                        raw, hp = snapshot[1:] if snapshot and snapshot[0] == seen[1] else (None, None)
+                    else:
+                        other_tank = a.vehicles.get(other)
+                        if other_tank is None:
+                            continue
+                        raw = other_tank.descriptor
+                obs.marker_eids[row,j] = other
+                obs.visible[row,j] = True
+                self._put_card(obs,row,j+1,raw)
+                if self.game_hud:
+                    marker_fields(obs.public[row,j], x, z, mx, mz, hp)
         return obs
 
 
@@ -225,7 +274,13 @@ def tank_actor_step(policy, obs, hidden=None, *, slow_target=None, slow_goal=Non
             raise ValueError('Expected seven recurrent seat states')
         h = torch.where((alive & ~reset)[:,None],h,0.)
         visible = tensor(obs.visible)
-        h,tokens = policy.actor.encode_context(None,None,tensor(obs.hud),None,tensor(obs.public),visible,h,
+        wide = detail = None
+        if obs.pixels is not None:
+            from .neural_tank_scope import encode_pixels
+            wide, detail = encode_pixels(policy, obs.pixels, TEAM_SIZE)
+        elif obs.hud[:,24:28].any():
+            raise ValueError('Camera observation bits require acquired player-view pixels')
+        h,tokens = policy.actor.encode_context(wide,detail,tensor(obs.hud),None,tensor(obs.public),visible,h,
                                                 tensor(obs.model_ids),tensor(obs.static),tensor(obs.known))
         h = torch.where(alive[:,None],h,0.)
         outputs = policy.actor.action_logits(h,tokens,visible,

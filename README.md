@@ -216,9 +216,9 @@ latest successful report to `runtime/multiplayer-check.json`.
 
 ### Train a neural team with self-play
 
-The tank-aware actor can learn from Hall of Fame recorder movement and synthetic HUD lessons. Start a resumable offline run on macOS and compare its four-second forecasts against simple baselines. [Results and overnight commands](docs/NEURAL_END_TO_END.md#run-the-offline-trainer)
+The end-to-end project uses one tank-aware actor for driving, turret movement, firing, ammunition and consumables. Pretraining uses Hall of Fame movement, actual Blitz scope colors and native game-button demonstrations. The headless evaluator tests those controls with HUD and minimap data. Per-tank scope images have been verified in recorded replays only. [Current end-to-end training and verification](docs/NEURAL_END_TO_END.md)
 
-Run multi-agent PPO locally on full native seven-a-side games. The trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
+The movement specialist runs multi-agent PPO on full native seven-a-side games. It selects destinations and holds while the game controllers handle combat. Its trainer supports replay warm starts, interrupted-run recovery, paired stock-anchored Elo evaluation and portable hardware benchmarks. [Terminal commands and model details](docs/NEURAL_SELF_PLAY.md)
 
 The combat trainer gives each bot a choice once per second to engage a visible opponent or hold fire. It supports both stock imitation and learning from random weights, with a damage reward that fades as training progresses. [Combat training and overnight evaluation](docs/NEURAL_BLITZ_COMBAT.md)
 

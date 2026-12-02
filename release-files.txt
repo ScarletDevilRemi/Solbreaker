@@ -571,8 +571,11 @@ solbreaker/neural_subspace.py
 solbreaker/neural_tank_board_readout.py
 solbreaker/neural_tank_board_teacher.py
 solbreaker/neural_tank_button_imitation.py
+solbreaker/neural_tank_control_demos.py
+solbreaker/neural_tank_control_fit.py
 solbreaker/neural_tank_controls.py
 solbreaker/neural_tank_drive_controls.py
+solbreaker/neural_tank_game_hud.py
 solbreaker/neural_tank_lesson.py
 solbreaker/neural_tank_overnight.py
 solbreaker/neural_tank_paired_lesson.py
@@ -582,8 +585,12 @@ solbreaker/neural_tank_room_demos.py
 solbreaker/neural_tank_room_probe.py
 solbreaker/neural_tank_room_view.py
 solbreaker/neural_tank_rooms.py
+solbreaker/neural_tank_scope.py
+solbreaker/neural_tank_scope_hud.py
+solbreaker/neural_tank_scope_owner.py
 solbreaker/neural_tank_tile_imitation.py
 solbreaker/neural_tank_training.py
+solbreaker/neural_tank_trigger_fit.py
 solbreaker/neural_teacher.py
 solbreaker/neural_training.py
 solbreaker/orientation.py
@@ -772,8 +779,11 @@ tests/test_neural_search_rewards.py
 tests/test_neural_subspace.py
 tests/test_neural_tank_board_teacher.py
 tests/test_neural_tank_button_imitation.py
+tests/test_neural_tank_control_demos.py
+tests/test_neural_tank_control_fit.py
 tests/test_neural_tank_controls.py
 tests/test_neural_tank_drive_controls.py
+tests/test_neural_tank_game_hud.py
 tests/test_neural_tank_lesson.py
 tests/test_neural_tank_overnight.py
 tests/test_neural_tank_paired_lesson.py
@@ -782,8 +792,10 @@ tests/test_neural_tank_replays.py
 tests/test_neural_tank_room_demos.py
 tests/test_neural_tank_room_view.py
 tests/test_neural_tank_rooms.py
+tests/test_neural_tank_scope.py
 tests/test_neural_tank_tile_imitation.py
 tests/test_neural_tank_training.py
+tests/test_neural_tank_trigger_fit.py
 tests/test_neural_teacher.py
 tests/test_neural_tools.py
 tests/test_neural_training.py
@@ -825,6 +837,7 @@ tools/build_proving_ground.py
 tools/build_release.py
 tools/build_support_checks.py
 tools/build_tier_x_fittings.py
+tools/capture_blitz_owner.swift
 tools/create-shortcut.vbs
 tools/install_dependencies.py
 tools/launch_gui.pyw

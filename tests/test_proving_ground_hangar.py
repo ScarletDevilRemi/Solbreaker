@@ -90,6 +90,9 @@ class ProvingGroundHangarTests(unittest.TestCase):
 
     def test_friends_can_start_on_the_same_team(self):
         base = self.endpoint()
+        arena = base.arenas.create.return_value
+        arena.vehicles = {205: object(), 212: object(), 213: object()}
+        arena.players = {1: SimpleNamespace(vehicle_id=212), 2: SimpleNamespace(vehicle_id=205)}
         base.rooms = RoomManager(base)
         room = base.rooms.create(1, map_id=PROVING_GROUND_ID)
         base.rooms.join(2, room.id, team=1)
@@ -103,6 +106,8 @@ class ProvingGroundHangarTests(unittest.TestCase):
                          (PROVING_GROUND_ID, base.game, ()))
         self.assertFalse(options['solo'])
         base.begin_load.assert_called_once()
+        event, = (c for c in base.server.event.call_args_list if c.args == ('shared_requested',))
+        self.assertEqual(event.kwargs['player_vehicles'], {'1': 212, '2': 205})
 
     def test_mac_solo_requests_use_normal_refusal_before_queue_or_arena_creation(self):
         from solbreaker.account import join_failure

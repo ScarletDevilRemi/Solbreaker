@@ -1,6 +1,76 @@
-# End-to-end Blitz policy and first overnight run
+# End-to-end Blitz policy
 
-**Design for the macOS 11.22 game.** Seven seats share one 264,334-parameter actor. Each seat has its own 192-value recurrent memory, its own vehicle profile and its own player-visible view. A separate 43,489-parameter critic estimates the team's result during training. A local PyTorch design probe instantiates these dimensions. A playable visual seat and a resumable visual MAPPO runner are still engineering work.
+## Current training objective
+
+One shared policy must play seven tanks, each from its own player-visible observations, vehicle profile and 192-value recurrent memory. The deployed policy must decide all of the following.
+
+1. Where and how to drive, position the hull relative to opponents and cover, steer, or hold position.
+2. Which visible opponent to engage, how to turn the turret and elevate the gun, when to enter sniper view, where to aim using the game's shell-specific weakpoint highlights, and when to fire.
+3. Which equipped ammunition to select and when to activate each installed consumable.
+
+Game physics, collision, reload limits and input handlers execute the chosen actions. Scripted bots provide demonstrations and opponents. The direct student owns its controls in evaluation. Its visual input may come from its own rendered HUD or a headless equivalent verified against the game's displayed cues. The current actor has 264,334 parameters and the separate design critic has 43,489. A larger model is a later comparison.
+
+**Checkpoint lineage.** The 535 Hall of Fame archives contain 535 distinct battles. The current decoder accepts 232 for movement learning; it supplies no verified human weakpoint-aim or target-nomination labels. The direct student descends from the replay-trained fit-010 actor, then a native driving-imitation fit using the damage-dealing Win-seeking teacher. The December 1 warm start adds a real-display shading fit, native control labels and a validation-calibrated trigger. The 2,120-game combat run trained a separate target-choice model with stock aiming. The separate 24-hour movement run was paused at 1,000 games and 125 updates. Both remain available as baselines.
+
+**What has reached the game.** The direct student sends drive, turn, turret yaw, gun pitch, trigger, ammo-slot and consumable-slot commands. The headless evaluation masks missing camera pixels and zoom. A shooting outcome in those games measures the student's direct controls under that limitation. Shading pretraining correctly classified 10 annotated points in one held-out replay frame; the annotations capture displayed shading and contain zero aim or fire commands. A bounded attempt to bind a live owner's view produced zero applied controls. The next milestone is a frozen actor receiving the current owner's scope cue, issuing its own aim and trigger decisions, and changing the subsequent native action and observation. An overnight end-to-end RL run follows that check. The longer-term 400 stock-anchored Elo target requires fresh paired games.
+
+### Repeat the supervised warm start and native evaluation
+
+From the project root on the Mac, use the local game resources, saved teacher and reviewed replay frames. The first fit teaches the actor's detail encoder from displayed shading. The damage-dealing teacher then supplies actual game controls on separate training, validation and test maps. Use a fresh output directory for each experiment.
+
+```sh
+py="$PWD/.venv/bin/python"
+game='/Applications/World of Tanks Blitz.app'
+archive="$PWD/runtime/neural-self-play/pilot"
+tanks="$PWD/runtime/tank-aware"
+initial="$tanks/teacher-pilot/imitation/student.npz"
+run=$(mktemp -d "$tanks/direct-repeat-XXXXXXXX")
+scope="$PWD/runtime/neural-end-to-end/player-view/shading.json"
+held_scope="$tanks/end-to-end-20261201/scope-audit/held-out-shading.json"
+
+"$py" -m solbreaker.neural_display_shading --policy-kind tank --initial "$initial" \
+  --manifest "$scope" --validation "$held_scope" --epochs 60 --device cpu \
+  --output "$run/display.npz" --report "$run/display.json"
+```
+
+The interval recorder takes each tank's observation before the teacher acts. At 10 Hz it labels drive and traverse from the decision tick, then tracks the next six 60 Hz ticks for trigger and item use. A firing example requires a personally visible opponent, ammunition and an inactive reload timer at the decision. The recorder masks inaccessible, conflicting and incomplete labels. Both fits use the same 12 training games. Two Canyon games select the checkpoint and trigger threshold. The holdout commands score the exported weights on two Faust games.
+
+```sh
+"$py" -m solbreaker.neural_tank_control_demos --action-interval --game "$game" \
+  --baselines-from "$archive" --training-maps desert_train pliego lumber \
+  --validation-maps canyon --test-maps faust --seed 2026120331 --workers 2 \
+  --output "$run/intervals"
+for step in fit holdout; do
+  "$py" -m solbreaker.neural_tank_control_fit "$step" --initial "$run/display.npz" \
+    --demos "$run/intervals" --epochs 12 --steps 32 --output "$run/controls"
+done
+for step in fit holdout; do
+  "$py" -m solbreaker.neural_tank_trigger_fit "$step" --initial "$run/controls/student.npz" \
+    --demos "$run/intervals" --output "$run/calibrated"
+done
+"$py" -m solbreaker.neural_tank_rooms --game "$game" --maps rudniki fort \
+  --model parent "$initial" --model direct "$run/controls/student.npz" \
+  --model interval "$run/calibrated/student.npz" --seed 2026120158 \
+  --workers 2 --output "$run/rooms"
+```
+
+The December 1 corrected direct-control checkpoint is `5336948e…`. Its trigger-calibrated descendant is `c87c7d5e…`. In the 12 training games the teacher scored 104,193 damage. The student received 298 usable fire presses, 231 ammo selections and 171 consumable activations. Each seat received opponent HP only at its own sightings. The fix changed 281 HP observations across 16 teacher games. Every game result and button label reproduced.
+
+On 34,190 held-out decisions on Faust, the direct checkpoint matched 65 of the 86 labeled trigger presses and made 12,369 false presses. The calibrated checkpoint matched 15 and made 813 false presses. Discrete press counts use the exported actor's decisions. Probability metrics use the fitted probability before the validation-selected operating threshold is folded into the actor for play. The native test uses two Tier X lineups on Mines and Fort Despair, from both spawn sides against stock. The corrected checkpoints and receipts are under `runtime/tank-aware/end-to-end-20261201/verified-obs/`.
+
+| Eight games against stock | Wins | Draws | Losses | Shots | Hits | Total team damage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Driving-imitation parent with its own combat outputs | 0 | 4 | 4 | 991 | 0 | 0 |
+| Direct control after supervised training | 0 | 3 | 5 | 830 | 4 | 1,550 |
+| Same policy after trigger calibration | 0 | 4 | 4 | 226 | 1 | 293 |
+
+All 28 native game receipts, including four stock mirrors, reproduced their assigned equipped lineups. Across 114,061 living-seat decisions the calibrated model received zero rendered scope crops. Across its eight games the team changed selected ammunition 16,693 times and activated consumables 258 times. Its descriptive rating was −91 against stock at 100. With only two independently seeded map blocks the conservative 95% interval runs from −1,572 to 648. The 400-Elo target still needs fresh games.
+
+On one recorded sniper view, both corrected actors changed their horizontal and vertical turret commands when only the scope crop was desaturated. Both kept the trigger released. Applying those two recorded commands in identical native openings produced differences of 2.43° horizontally and 3.79° vertically. Repeating one command reproduced the joint trace exactly. On a different player's replay, the frozen encoder and its auxiliary readout correctly distinguished five shaded and five plain points in one frame. The next test needs a current seat's own HUD and an observed response to its controls.
+
+The Mac capture tool can locate the displayed sniper reticle without manual coordinates. On the 84 frames used to develop and check the detector, it returned a crop on four of seven known scoped frames, zero of 75 chase frames and neither of the two uncertain transitions. Its median detection time was 2.1 ms on this Mac, excluding capture and actor inference. A new capture needs independent verification.
+
+The sections below record the design and earlier experiments, including the movement-only and synthetic training commands.
 
 ## What the actor knows about tanks
 

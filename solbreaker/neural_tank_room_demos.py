@@ -120,6 +120,9 @@ class DrivingObserver:
     def append(self,tick,obs,flags,consumed):
         if np.any(obs.public) or np.any(obs.hud[:,24:28]):
             raise RuntimeError('Observation schema changed; update explicit stored channels')
+        self._append_observation(tick, obs, flags, consumed)
+
+    def _append_observation(self,tick,obs,flags,consumed):
         present = np.concatenate((obs.alive[:,None],obs.visible),axis=1)
         new = present & ~self.seen
         self.static[new],self.known[new],self.model_ids[new] = obs.static[new],obs.known[new],obs.model_ids[new]
@@ -197,7 +200,7 @@ def load_room(root,index):
     return receipt,data
 
 
-def _record(task):
+def _record(task, observer_type=DrivingObserver, check=_check, counts=_counts):
     from .bot_elo_matches import PolicySpec,run_game
     from .neural_tank_rooms import garage
     game,archive,out,index,case,plan_sha,card_sha=task
@@ -209,11 +212,11 @@ def _record(task):
         nonlocal observer
         if len(entries)!=14 or any(e['tier']!=10 for e in entries):
             raise ValueError('Expected 14 fully equipped Tier X game seats')
-        observer=DrivingObserver(director,case['side'],cards)
+        observer=observer_type(director,case['side'],cards)
     room=run_game(game,case['map'],case['seed'],case['lineup'],case['side'],
                   load_teacher(archive),PolicySpec('stock'),on_start=start)
     rows=observer.arrays()
-    _check(rows)
+    check(rows)
     n=room['native']
     if n['physics']!='native' or not n['native_ground_steps']:
         raise RuntimeError('Expected real native driving')
@@ -225,18 +228,26 @@ def _record(task):
                  entry_sha256=room['entry_sha256'],card_schema_sha256=card_sha,winner=room['winner'],
                  outcome='draw' if not room['winner'] else 'win' if room['winner']==case['side'] else 'loss',
                  ticks=n['ticks'],native_steps=n['native_ground_steps'],duration_seconds=n['seconds'],
-                 finish=n['finish_reason'],team_scores=n['teams'],counts=_counts(rows))
+                 finish=n['finish_reason'],team_scores=n['teams'],counts=counts(rows))
     _save(out/f'room-{index:05d}.json',receipt)
     return receipt
 
 
-def collect(game,archive,output,train,validation,test,*,seed=2026120107,workers=2):
+def collect(game,archive,output,train,validation,test,*,seed=2026120107,workers=2,controls=False,interval=False):
     from .bot_stream_battles import _isolated_map
     from .map_catalog import load_map_spec
     from .neural_evaluation import _engine
     from .neural_tank_rooms import garage
     from .neural_training import _worker_environment
     from .resource_source import resolve_resource_root
+    if controls:
+        from . import neural_tank_control_demos as control_demos
+        read = control_demos.load_room
+        record = control_demos.record_interval if interval else control_demos.record
+    elif interval:
+        raise ValueError('Interval buttons require the native control demonstration schema')
+    else:
+        read, record = load_room, _record
     game=Path(resolve_resource_root(game)).resolve()
     archive=Path(archive).resolve()
     out=Path(output).resolve()
@@ -253,6 +264,8 @@ def collect(game,archive,output,train,validation,test,*,seed=2026120107,workers=
     with _worker_environment(),_run_lock(out):
         from .neural_evaluation import _source_names
         sources=set(_source_names()) | {Path(__file__).name,'neural_tank_room_view.py','neural_tank_replays.py'}
+        if controls:
+            sources.update(control_demos.SOURCES)
         engine=_engine(sorted(sources))
         card_sha=garage(game).sha256
         plan=dict(format=FORMAT,cases=cases,geometry_sha256=geometry,card_schema_sha256=card_sha,
@@ -261,6 +274,10 @@ def collect(game,archive,output,train,validation,test,*,seed=2026120107,workers=
                   unsupported_labels=['camera_x','camera_y','target','goal','zoom','fire','ammo','supply'],
                   public_input='TankRoomView immediately after ordinary perception; direct drive/turn keys consumed at the same native tick',
                   engine=engine)
+        if controls:
+            plan.update(control_demos.PROTOCOL)
+            if interval:
+                plan.update(control_demos.INTERVAL_PROTOCOL)
         plan=json.loads(json.dumps(plan))
         path=out/'plan.json'
         if path.exists():
@@ -274,17 +291,17 @@ def collect(game,archive,output,train,validation,test,*,seed=2026120107,workers=
         tasks=[];results={}
         for i,case in enumerate(cases):
             if (out/f'room-{i:05d}.json').exists():
-                results[i],_=load_room(out,i)
+                results[i],_=read(out,i)
             else:
                 tasks.append((game,archive,out,i,case,pin,card_sha))
         def done(j,r):
             results[tasks[j][3]]=r
-            print(f"Finished {len(results)}/{len(cases)} native driving demonstrations",flush=True)
+            print(f"Finished {len(results)}/{len(cases)} native demonstrations",flush=True)
         if workers==1:
             for j,task in enumerate(tasks):
-                done(j,_record(task))
+                done(j,record(task))
         elif tasks:
-            _isolated_map(_record,tasks,min(len(tasks),workers),on_result=done)
+            _isolated_map(record,tasks,min(len(tasks),workers),on_result=done)
         summary={}
         for split in ('train','validation','test'):
             rows=[r for r in results.values() if r['case']['split']==split]

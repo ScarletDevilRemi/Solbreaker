@@ -1815,7 +1815,8 @@ class BaseEndpoint(asyncio.DatagramProtocol):
             self.begin_load(arena,selected)
         self.server.event('shared_requested',arena_id=arena.result_id,accounts=account_ids,
                           map_id=spec.map_id,map_key=spec.key,battle_mode=room_mode,
-                          entities=list(arena.vehicles),teams=list(teams),bot_counts=list(bot_counts))
+                          entities=list(arena.vehicles),teams=list(teams),bot_counts=list(bot_counts),
+                          player_vehicles={str(i): arena.players[i].vehicle_id for i in account_ids})
         return arena
 
     def garage_bot_rules(self, account_id):

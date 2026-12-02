@@ -55,10 +55,10 @@ def extract(policy, arrays, receipt):
     if not keep.any():
         raise ValueError('Room has no verified button labels')
     records = torch.empty((int(keep.sum()), policy.actor.controls.in_features))
-    previous = np.full((7, 2), -1, np.int64)
+    previous = np.full(arrays['actions'].shape[1:], -1, np.int64)
     prior = np.full_like(arrays['actions'], -1)
     h = target = goal = None
-    public = np.zeros((7, 13, 16), np.float32)
+    empty_markers = np.zeros((7, 13, 16), np.float32)
     players = np.arange(7)
     markers = np.full((7, 13), -1, np.int64)
     offset = 0
@@ -80,6 +80,7 @@ def extract(policy, arrays, receipt):
             if not alive[i].any():
                 continue
             ids, static, known = expand_cards(arrays, i)
+            public = arrays['public'][i] if 'public' in arrays else empty_markers
             obs = TankRoomObservation(players, markers, arrays['hud'][i], public, arrays['visible'][i],
                                       ids, static, known, alive[i], arrays['reset'][i], policy.card_schema_sha256)
             slow = i % 10 == 0

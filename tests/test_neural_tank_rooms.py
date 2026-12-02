@@ -33,7 +33,7 @@ class RoomActorTests(unittest.TestCase):
         with patch('solbreaker.neural_tank_controls.TankTeamControls',side_effect=attach), \
                 patch('solbreaker.neural_tank_room_view.TankRoomView',return_value=view), \
                 patch('solbreaker.neural_tank_room_view.tank_actor_step',side_effect=step):
-            actor=RoomActor(director,1,None,None)
+            actor=RoomActor(director,1,SimpleNamespace(actor=SimpleNamespace(game_hud=False)),None)
             for tick in range(61):
                 director.arena.step_count=tick
                 actor.tick(actor.controls,tick/60)

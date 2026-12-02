@@ -27,13 +27,14 @@ def digest(path):
 
 class RoomActor:
     """One recurrent state per tank. Slow choices condition the fast logits."""
-    def __init__(self, director, team, policy, cards, *, slots=None, drive_only=False):
+    def __init__(self, director, team, policy, cards, *, slots=None, drive_only=False, camera_source=None):
         from .neural_tank_controls import TankTeamControls
         from .neural_tank_room_view import TankRoomView
 
         self.policy = policy
-        self.view = TankRoomView(director, team, cards)
+        self.view = TankRoomView(director, team, cards, game_hud=policy.actor.game_hud)
         self.arena = director.arena
+        self.camera_source = camera_source
         self.first_tick = None
         self.hidden = self.target = self.goal = None
         self.stats = Counter()
@@ -65,7 +66,14 @@ class RoomActor:
         alive = np.asarray(obs.alive, dtype=bool)
         if not np.any(alive):
             return
-        if np.any(obs.hud[:, 24:28]):
+        camera_source = getattr(self, 'camera_source', None)
+        if camera_source is not None:
+            from .neural_tank_scope import with_seat_frames
+            frames = camera_source(self.arena.unique_id, tick, tuple(obs.entity_ids[alive]))
+            obs = with_seat_frames(obs, frames, source='live-player', session=self.arena.unique_id, step=tick)
+            self.stats['observed_viewports'] += int(obs.hud[:,24].sum())
+            self.stats['observed_scope_crops'] += int(obs.hud[:,25].sum())
+        elif np.any(obs.hud[:, 24:28]):
             raise RuntimeError('Headless room unexpectedly advertised player-view pixels')
         slow_tick = elapsed_ticks % 60 == 0
         if not slow_tick:
@@ -83,6 +91,13 @@ class RoomActor:
             self.stats['slow_batches'] += 1
         actions = torch.stack([logits.argmax(1) for logits in fast], dim=1).cpu().numpy()
         controls.apply(actions)
+        if camera_source is not None:
+            owned = np.zeros(7, dtype=bool)
+            # The driving-only comparison owns no trigger or turret controls.
+            owned[list(getattr(controls, 'slots', ()))] = True
+            scoped_contact = alive & owned & (obs.hud[:,25] > .5) & obs.visible[:,6:].any(axis=1)
+            self.stats['scope_contact_decisions'] += int(scoped_contact.sum())
+            self.stats['scope_contact_fire_requests'] += int(actions[scoped_contact,FAST_HEADS.index('fire')].sum())
         self.choice_hash.update(np.asarray(tick, dtype='<i8').tobytes())
         self.choice_hash.update(alive.tobytes())
         self.choice_hash.update(actions[alive].astype(np.uint8).tobytes())
@@ -165,6 +180,13 @@ def summarize(games):
                            mean_opponent_damage=sum(t['damage'] for t in opponent)/len(rows),
                            finish_reasons=dict(Counter(g['reason'] for g in rows)),
                            total_native_steps=sum(g['native_steps'] for g in rows))
+        actors = [g['actor']['counts'] for g in rows if g.get('actor')]
+        if actors:
+            result[arm]['visual_evidence'] = {
+                field: sum(counts.get(field, 0) for counts in actors)
+                for field in ('alive_seat_decisions', 'observed_viewports', 'observed_scope_crops',
+                              'scope_contact_decisions', 'scope_contact_fire_requests')
+            }
     return result
 
 
@@ -210,7 +232,7 @@ def main(argv=None):
                 if side == 1:  # The stock mirror is physically identical when only its scoring perspective changes.
                     tasks.append((game,case,'stock',None))
     source = Path(__file__).parent
-    modules = ('neural_tank_rooms','neural_tank_room_view','neural_tank_controls','neural_tank_policy',
+    modules = ('neural_tank_rooms','neural_tank_room_view','neural_tank_game_hud','neural_tank_controls','neural_tank_policy',
                'bot_ai','arena','bot_elo_matches','bot_policy_evaluation')
     if args.with_stock_combat:
         modules += ('neural_tank_drive_controls',)
