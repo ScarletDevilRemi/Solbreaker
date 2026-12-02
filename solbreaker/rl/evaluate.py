@@ -58,6 +58,24 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True):
         env.close()
 
 
+def play_strategy(game, map_key, seed, strategy, policy_team, minutes=7):
+    """One all-bot game with ``strategy`` on ``policy_team`` and stock on the other team."""
+    from .arena_factory import STEP, build_arena
+    started = time.perf_counter()
+    match = build_arena(game, map_key, seed, minutes=minutes, strategies={policy_team: strategy})
+    try:
+        limit = round(match.arena.battle_seconds / STEP) + 2
+        while not match.finished and match.tick < limit:
+            match.advance(60)
+        winner = match.arena.winner or 0
+        score = .5 if winner == 0 else float(winner == policy_team)
+        return dict(map=map_key, seed=seed, policy_team=policy_team, winner=winner, score=score,
+                    finish_reason=match.arena.finish_reason, ticks=match.tick,
+                    seconds=round(time.perf_counter() - started, 1), strategy=strategy)
+    finally:
+        match.close()
+
+
 def elo(scores_by_pair, anchor=100., iterations=2000, seed=0):
     """Stock-anchored Elo from per-pair score lists (one opponent: closed-form MLE)."""
     flat = [s for pair in scores_by_pair for s in pair]
@@ -115,15 +133,21 @@ def run(args):
             if (map_key, seed, team) not in done:
                 jobs.append((map_key, seed, team))
     print(json.dumps(dict(checkpoint=args.checkpoint, games=len(jobs), workers=workers)), flush=True)
-    tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
-                  minutes=args.minutes, greedy=not args.sample) for m, s, t in jobs]
+    if args.strategy:
+        function = 'solbreaker.rl.evaluate:play_strategy'
+        tasks = [dict(game=args.game, map_key=m, seed=s, strategy=args.strategy, policy_team=t, minutes=args.minutes)
+                 for m, s, t in jobs]
+    else:
+        function = 'solbreaker.rl.evaluate:play'
+        tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
+                      minutes=args.minutes, greedy=not args.sample) for m, s, t in jobs]
     with out.open('a') as f:
-        for task, row, error in run_tasks('solbreaker.rl.evaluate:play', tasks, workers):
+        for task, row, error in run_tasks(function, tasks, workers):
             if error is not None:
                 print(json.dumps(dict(error=error, map=task['map_key'], seed=task['seed'],
                                       policy_team=task['policy_team'])), flush=True)
                 continue
-            row['checkpoint'] = str(args.checkpoint)
+            row['checkpoint'] = str(args.checkpoint or args.strategy)
             rows.append(row)
             f.write(json.dumps(row) + '\n')
             f.flush()
@@ -138,7 +162,8 @@ def run(args):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--game', required=True)
-    p.add_argument('--checkpoint', required=True)
+    p.add_argument('--checkpoint', help='policy checkpoint to evaluate')
+    p.add_argument('--strategy', help='or a scripted bot strategy, e.g. win-seeking-pilot')
     p.add_argument('--pairs', type=int, default=24)
     p.add_argument('--maps', nargs='+', default=list(EVAL_MAPS))
     p.add_argument('--seed', type=int, default=910000)
@@ -147,7 +172,10 @@ def main(argv=None):
     p.add_argument('--cpu-fraction', type=float, default=CPU_FRACTION)
     p.add_argument('--sample', action='store_true', help='sample actions instead of greedy')
     p.add_argument('--output', required=True, help='games .jsonl (resumable)')
-    run(p.parse_args(argv))
+    args = p.parse_args(argv)
+    if bool(args.checkpoint) == bool(args.strategy):
+        p.error('give exactly one of --checkpoint and --strategy')
+    run(args)
 
 
 if __name__ == '__main__':
