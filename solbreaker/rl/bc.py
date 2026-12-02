@@ -306,9 +306,7 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
     return result
 
 
-def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
-    """Fire metrics for "fire if p(fire) >= t" on the held-out games; returns the t with the best
-    +-1-step F1."""
+def _held_out(checkpoint, directory, device):
     import torch
     from .policy import Policy
     state = torch.load(checkpoint, map_location='cpu')
@@ -320,6 +318,20 @@ def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
     model = Policy()
     model.load_state_dict(state['model'])
     model.to(device).eval()
+    return state, model, data
+
+
+def evaluate_checkpoint(checkpoint, directory, max_chunks=600, device='mps'):
+    """``evaluate`` on the checkpoint's held-out games, at its stored fire threshold (else 0.5)."""
+    state, model, data = _held_out(checkpoint, directory, device)
+    return evaluate(model, data, device, max_chunks, threshold=state.get('fire_threshold') or .5)
+
+
+def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
+    """Fire metrics for "fire if p(fire) >= t" on the held-out games; returns the t with the best
+    +-1-step F1."""
+    import torch
+    state, model, data = _held_out(checkpoint, directory, device)
     probs, labels = [], []
     with torch.no_grad():
         for obs, y, valid in data.sequential(max_chunks):
@@ -421,6 +433,9 @@ def main(argv=None):
     f.add_argument('--checkpoint', required=True)
     f.add_argument('--data', required=True)
     f.add_argument('--write', action='store_true', help='store the F1-best threshold in the checkpoint')
+    e = sub.add_parser('evaluate')
+    e.add_argument('--checkpoint', required=True)
+    e.add_argument('--data', required=True)
     t = sub.add_parser('train')
     t.add_argument('--data', required=True)
     t.add_argument('--output', required=True)
@@ -451,6 +466,8 @@ def main(argv=None):
             state = torch.load(args.checkpoint, map_location='cpu')
             state['fire_threshold'] = result['best']['threshold']
             torch.save(state, args.checkpoint)
+    elif args.command == 'evaluate':
+        print(json.dumps(evaluate_checkpoint(args.checkpoint, args.data), indent=1))
     else:
         train(args)
 
