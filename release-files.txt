@@ -550,6 +550,7 @@ solbreaker/neural_compare.py
 solbreaker/neural_contact.py
 solbreaker/neural_contact_curriculum.py
 solbreaker/neural_curriculum_training.py
+solbreaker/neural_device_probe.py
 solbreaker/neural_display_shading.py
 solbreaker/neural_evaluation.py
 solbreaker/neural_exploration.py
@@ -561,6 +562,8 @@ solbreaker/neural_player_view.py
 solbreaker/neural_population.py
 solbreaker/neural_population_games.py
 solbreaker/neural_ppo.py
+solbreaker/neural_resources.py
+solbreaker/neural_room_scheduler.py
 solbreaker/neural_search_campaign.py
 solbreaker/neural_search_metrics.py
 solbreaker/neural_search_rewards.py
@@ -750,6 +753,7 @@ tests/test_neural_blitz_shadow_student.py
 tests/test_neural_contact.py
 tests/test_neural_contact_curriculum.py
 tests/test_neural_curriculum_training.py
+tests/test_neural_device_probe.py
 tests/test_neural_display_shading.py
 tests/test_neural_evaluation.py
 tests/test_neural_incumbent_teacher.py
@@ -760,6 +764,8 @@ tests/test_neural_player_view.py
 tests/test_neural_population.py
 tests/test_neural_population_games.py
 tests/test_neural_ppo.py
+tests/test_neural_resources.py
+tests/test_neural_room_scheduler.py
 tests/test_neural_search_campaign.py
 tests/test_neural_search_metrics.py
 tests/test_neural_search_rewards.py

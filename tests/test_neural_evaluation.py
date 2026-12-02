@@ -56,6 +56,20 @@ class EvaluationCacheTests(unittest.TestCase):
         return evaluation.evaluate(self.geometry.parent, self.run, self.output, maps=('map',),
                                    arms=arms, progress=None, combat_controller=combat_controller)
 
+    def test_adaptive_evaluation_resumes_existing_receipts_with_same_provenance(self):
+        self.run_eval('initial')
+        target = next(self.output.glob('initial-stock-*.json'))
+        original = target.read_bytes()
+        target.unlink()
+        def process(run, cases, workers, *, room_limit, on_result):
+            self.assertEqual(len(cases), 1)
+            self.assertEqual(room_limit(0, workers), 1)
+            on_result(0, run(cases[0]))
+        with patch('solbreaker.neural_room_scheduler.adaptive_rooms', side_effect=process):
+            evaluation.evaluate(self.geometry.parent, self.run, self.output, maps=('map',),
+                                arms=('initial',), workers=2, progress=None, room_limit=lambda *_: 1)
+        self.assertEqual(target.read_bytes(), original)
+
     @staticmethod
     def entry(case):
         return hashlib.sha256(evaluation._opening_key(case).encode()).hexdigest()

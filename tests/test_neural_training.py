@@ -104,6 +104,29 @@ class NeuralTrainingTests(unittest.TestCase):
         self.assertIn(replay['optimizer_sha256'], a['optimizer'])
         self.assertEqual(replay['update_metrics']['team_steps'], 9)
 
+    def test_adaptive_partial_resume_preserves_rng_optimizer_and_checkpoint(self):
+        def dispatch(run, tasks, workers, *, room_limit, on_result):
+            self.assertEqual(workers, 2)
+            self.assertEqual(room_limit(0, workers), 1)
+            if len(tasks) == 3:
+                on_result(1, run(tasks[1]))
+                raise InterruptedError('host paused')
+            self.assertEqual(len(tasks), 2)
+            for i, task in enumerate(tasks):
+                on_result(i, run(task))
+        options = dict(matches=3, workers=2, room_limit=lambda active, cap: 1)
+        with patch('solbreaker.neural_room_scheduler.adaptive_rooms', side_effect=dispatch):
+            with self.assertRaisesRegex(InterruptedError, 'host paused'):
+                self.start(**options)
+            self.assertEqual(trainer.read_checkpoint(self.root/'a')['updates'], 0)
+            adaptive = trainer.train(self.game, self.root/'a', resume=True, progress=None, **options)
+        fixed = self.start('fixed', matches=3)
+        self.assertEqual(len(self.calls), 6)
+        self.assertNotEqual(self.calls[:3], self.calls[3:])
+        self.assertCountEqual(self.calls[:3], self.calls[3:])
+        for key in ('configuration', 'model', 'optimizer', 'opponents', 'rng', 'outcomes'):
+            self.assertEqual(fixed[key], adaptive[key])
+
     def test_failure_between_update_and_commit_resumes_and_bounds_retention(self):
         out = self.root / 'a'
         original = trainer._save

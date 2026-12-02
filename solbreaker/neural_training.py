@@ -508,7 +508,7 @@ def _cumulative(root, state, metrics):
     return cumulative
 
 
-def _batch_work(root, game, state, workers, progress, directory, number, plan, timing):
+def _batch_work(root, game, state, workers, progress, directory, number, plan, timing, room_limit=None):
     pending = [case for case in plan['cases'] if not _case_path(directory, case['index']).exists()]
     if progress:
         progress(f"Update {number} · {len(plan['cases']) - len(pending)}/{len(plan['cases'])} games already saved")
@@ -522,7 +522,11 @@ def _batch_work(root, game, state, workers, progress, directory, number, plan, t
             progress(f"Game {case['index'] + 1} · {case['map']} · {case['opponent']} · "
                      f"score {row['score']:g} · {row['simulation_wall_seconds']:.2f}s")
     if tasks:
-        _run_jobs(tasks, min(workers, len(tasks)), completed)
+        if room_limit is None:
+            _run_jobs(tasks, min(workers, len(tasks)), completed)
+        else:
+            from .neural_room_scheduler import adaptive_rooms
+            adaptive_rooms(_collect, tasks, workers, room_limit=room_limit, on_result=completed)
     current_collection_seconds = time.monotonic() - current_collection_started
     timing.mark('other')
     experience, receipts = _read_games(directory, plan)
@@ -571,7 +575,7 @@ def _batch_work(root, game, state, workers, progress, directory, number, plan, t
     return next_state
 
 
-def _one_batch(root, game, state, workers, matches, progress, started):
+def _one_batch(root, game, state, workers, matches, progress, started, room_limit=None):
     cfg = state['configuration']
     number = state['updates'] + 1
     directory = _batch_path(root, number)
@@ -590,7 +594,7 @@ def _one_batch(root, game, state, workers, matches, progress, started):
         _save(plan_file, plan)
     timing = _BatchTiming(directory, started, existed)
     try:
-        return _batch_work(root, game, state, workers, progress, directory, number, plan, timing)
+        return _batch_work(root, game, state, workers, progress, directory, number, plan, timing, room_limit)
     except BaseException:
         timing.mark(None)
         raise
@@ -644,7 +648,7 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
           position_path=None, capture_route_path=None, initial_policy=None, resume=False, device=None,
           learning_rate=None, epochs=None, decision_seconds=None, snapshot_every=None, gamma=None,
           gae_lambda=None, frozen_neural_opponent=None, combat_controller=None, search_curriculum=None,
-          progress=print, on_commit=None):
+          progress=print, on_commit=None, room_limit=None):
     """Train to an absolute match/update target, or until interrupted when neither is given.
 
     A committed state.json references immutable policy/Adam bytes and the NumPy training RNG.
@@ -652,6 +656,7 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
     schedule order regardless of worker completion order. An explicitly shortened last batch
     takes a PPO step with those games before committing the requested match target.
     An optional on_commit(state) callback can yield control after a complete batch by returning true.
+    room_limit(active, cap) optionally controls room admission in the coordinator.
     """
     started = time.monotonic()
     from .map_cache import _try_lock
@@ -683,6 +688,12 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
         if not resume and any(x != lock_path for x in root.iterdir()):
             raise ValueError('Training output already exists. Use resume for an existing training run.')
         with _training_session(root) as stop, _worker_environment():
+            def capacity(active, cap):
+                limit = room_limit(active, cap)
+                # A standalone stop promises to commit the current batch. Allow its
+                # remaining rooms to finish serially even if host load stays high.
+                return 1 if limit == 0 and stop.exists() else limit
+
             if resume:
                 state = read_checkpoint(root)
                 _options(maps, overrides, state['configuration'])
@@ -699,7 +710,8 @@ def train(game, run_dir, *, maps=None, seed=None, workers=1, games_per_update=No
             while (matches is None or state['matches'] < matches) and (updates is None or state['updates'] < updates):
                 if stop.exists():
                     break
-                state = _one_batch(root, game, state, workers, matches, progress, started)
+                state = _one_batch(root, game, state, workers, matches, progress, started,
+                                   capacity if room_limit is not None else None)
                 if on_commit is not None and on_commit(state):
                     break
                 started = time.monotonic()

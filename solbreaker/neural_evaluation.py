@@ -423,6 +423,7 @@ def evaluate(
     arms=('incumbent', 'scripted', 'initial', 'trained'),
     combat_controller=None,
     progress=print,
+    room_limit=None,
 ):
     from .neural_training import _worker_environment, combat_controller as configured_controller
     from .bot_stream_battles import _isolated_map
@@ -543,7 +544,10 @@ def evaluate(
             if progress:
                 progress(f'evaluation {paths[idx].stem} score={row["score"]}')
 
-        if workers == 1:
+        if room_limit is not None:
+            from .neural_room_scheduler import adaptive_rooms
+            adaptive_rooms(_bound_play, tasks, workers, room_limit=room_limit, on_result=record)
+        elif workers == 1:
             for i, task in enumerate(tasks):
                 record(i, _bound_play(task))
         elif tasks:
