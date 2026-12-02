@@ -123,7 +123,7 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   vs team 2 once (101 games; eliminations 14 vs 12), and team 1's spawn is not generally nearer
   the circle (-45..+49 m by map). So the engine itself seems to favour team 1 at capture, and
   Win-seeking, which presses capture, gains most there. Root cause being traced.
-- 05:20 Side asymmetry traced: **map spawn data, not code**. Team 1 always gets the map's "allies"
+- 05:03 Side asymmetry traced: **map spawn data, not code**. Team 1 always gets the map's "allies"
   first-wave spawns and team 2 the "enemies" ones (`map_catalog._spawn_points`). By driving distance
   on the bots' own navigation graph (nearest tank to the circle) the allies side is much closer on
   most training maps: desert_train 234 vs 342 m, faust 248 vs 400, lumber 194 vs 264, skit 204 vs
@@ -135,3 +135,13 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   per-side numbers should be read as per spawn set. Quirk noticed: `TrainingBot.random =
   Random(entity_id)` gives each seat the same aim-noise stream in every game regardless of seed
   (not changed: it is part of stock determinism).
+- 05:12 **Win-seeking re-measured in our engine** (ported scripted strategy, 120 side-swapped games,
+  60 pairs over the 8 training and 4 evaluation maps): **69 W / 38 D / 13 L, score 0.73, Elo 276
+  (95 % interval 227-328)**. On the allies spawns (team 1) Elo 425 [341, 536]; on the enemies spawns
+  (team 2) Elo 170 [106, 240], so it is better than stock from both spawn sets, not only where the
+  circle is close. By map (10 games each) the score is 0.6-1.0 everywhere except fort (0.5: 4 W
+  2 D 4 L). Weakest map-side cells: lumber team 2 0.2, skit team 2 0.4, fort team 2 0.4. By the
+  brief's test (clearly stronger, side-averaged, on our engine) **the teacher becomes Win-seeking**
+  (scripted part only, both teams). Recording started: 80 games, seeds 700000+, 4 workers
+  (`teacher --strategy win-seeking-pilot`). The stock data and BC v2 are kept as a pre-training
+  stage and a baseline.
