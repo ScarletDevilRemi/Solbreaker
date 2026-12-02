@@ -24,11 +24,13 @@ from hashlib import sha256
 import math
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import struct
 
 from ..arena import Arena
 from ..battle import dispatch_input
 from ..bot_ai import BotDirector, TrainingBot
+from .module_volumes import configure_scene
 from ..bot_roster import BOT_SCENE_FIELDS, TOP, BotVehicle, _bot_vehicle, vehicle_class
 from ..collision import CollisionScene
 from ..consumables import ConsumableState, resolve_loadout
@@ -93,8 +95,12 @@ def tier_x_loadout(game, nation, name):
 class MapResources:
     """Terrain and map collision scene for one map, reusable across seeds in a process."""
 
-    def __init__(self, game, map_key):
+    def __init__(self, game, map_key, modules='authored'):
+        from .module_volumes import AuthoredVolumes
         self.game = Path(game)
+        # Internal module source (engine, ammo rack, fuel, crew): see module_volumes.
+        self.modules = AuthoredVolumes() if modules == 'authored' else modules
+        self._module_settings = {}
         self.spec = load_map_spec(self.game, map_key)
         self.terrain = MapTerrain(self.game, self.spec)
         if any(len(spawns) < TEAM_SIZE for spawns in self.spec.team_spawns):
@@ -108,11 +114,28 @@ class MapResources:
         scene = self._vehicle_scenes.get(definition)
         if scene is None:
             scene = self.scene.for_vehicle(self.game, definition)
-            for name in BOT_SCENE_FIELDS:   # same internal-module fields as a stock bot scene
-                setattr(scene, name, None)
+            configure_scene(scene, self.game, self.modules)
             scene.prepare(self.terrain)
             self._vehicle_scenes[definition] = scene
         return scene
+
+    @property
+    def raster(self):
+        """Static client-local map layers (cover, foliage, water, blocked); built once."""
+        raster = getattr(self, '_raster', None)
+        if raster is None:
+            from .map_raster import MapRaster
+            raster = self._raster = MapRaster(self.scene, self.terrain)
+        return raster
+
+    def module_settings(self, definition):
+        """Internal-module scene fields for a stock bot of this type (same as a policy seat)."""
+        settings = self._module_settings.get(definition)
+        if settings is None:
+            source = SimpleNamespace(definition=definition, armor=SimpleNamespace(health=definition.health))
+            configure_scene(source, self.game, self.modules)
+            settings = self._module_settings[definition] = {name: getattr(source, name) for name in BOT_SCENE_FIELDS}
+        return settings
 
     def close(self):
         for scene in self._vehicle_scenes.values():
@@ -271,12 +294,15 @@ def _validate_seats(lineup, policy_seats):
     return policy
 
 
-def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7, resources=None):
+def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7, resources=None, modules='authored'):
     """Construct and start one deterministic game.
 
     ``lineup`` maps every (team, slot) to (nation, vehicle); ``policy_seats`` are the
     seats driven through the client input path. ``resources`` may be a cached
     ``MapResources`` for the same map (it is then not closed with the game).
+    ``modules`` selects the internal module source when ``resources`` is not given:
+    ``'authored'`` (default, approximate volumes), ``None`` (no internal modules), or a
+    ``module_volumes`` source such as ``ManifestVolumes``.
     """
     game = Path(game)
     os.environ.setdefault('SOLBREAKER_SIM_WORKERS', '0')   # no timing-dependent drive replicas
@@ -287,7 +313,7 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
     loadouts = {seat: tier_x_loadout(game, *tank) for seat, tank in lineup.items()}
     owns = resources is None
     if owns:
-        resources = MapResources(game, map_key)
+        resources = MapResources(game, map_key, modules)
     elif resources.spec.key != map_key:
         raise ValueError('Cached map resources belong to another map')
     try:
@@ -316,8 +342,11 @@ def _build(game, map_key, seed, lineup, policy, loadouts, resources, owns, minut
                  if (team, slot) not in account_ids]
     roster = tuple(BotVehicle(team, slot, loadouts[(team, slot)].definition, loadouts[(team, slot)].vehicle_class)
                    for team, slot in bot_seats)
+    bot_settings = tuple((definition, resources.module_settings(definition))
+                         for definition in dict.fromkeys(row.definition for row in roster))
     arena = Arena(accounts, scene.definition.descriptor, terrain, scene, now=START_CLOCK, map_spec=spec,
                   result_id=identity, solo=False, bot_game=game, bot_roster=roster, room_mode='encounter',
+                  bot_scene_settings=bot_settings,
                   room_settings=RoomBattleSettings(minutes=minutes), incremental=True,
                   vehicle_scenes=vehicle_scenes)
     try:

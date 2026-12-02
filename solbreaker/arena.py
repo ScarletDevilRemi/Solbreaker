@@ -4242,6 +4242,9 @@ class Arena:
             optics = getattr(observer.definition, 'spotting', None)
             if optics is not None and 114 in observer.definition.optional_devices:
                 sight *= 1. + optics.optics_bonus
+            # LOCAL (community-documented, unverified): an injured commander halves view
+            # range. Only vehicles with opt-in crew state are affected.
+            sight *= self._crew_role_factor(observer, 'commander')
             for target in targets:
                 if target.team == observer.team or target.mad_cloaked or target.entity_id in spotted:
                     continue
