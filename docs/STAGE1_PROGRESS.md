@@ -279,3 +279,28 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   234 fire commands per game: 65.1 shots and 40.0 hits (hit rate 62 %). Compared with v5 (-45.5),
   it trades better (receives 16 % less damage, deals 13 % more) and loses less often (14 against 21).
   It still never wins, so it is not above stock: it mostly holds for a timeout draw.
+- 3 Dec, 02:20Z. Disk survey (read-only). Free space recovered from 16 GB to about 115 GB during
+  the check, as ~/.cache/uv shrank from 115 to 65 GB (cleaned outside this work). Largest items:
+  ~/.cache/uv (115 GB, archive-v0), ~/Documents 103 GB (of which ChatGPT/rat/runtime is 45 GB,
+  almost all `wargaming-11.21.220` at 42 GB), ~/Downloads 45 GB, Application Support 22 GB,
+  ~/Projects 19 GB, ~/Library/Caches 13 GB, ~/.hermes 9.5 GB, the user temp folder 6.4 GB, and
+  this worktree's runtime 6.3 GB (teacher data 5.4 GB). Deleted-but-open files hold 2.3 GB, none
+  of it by our workers. There are no local snapshots.
+- PPO fine-tuning (`solbreaker/rl/ppo.py`, `tests/test_rl_ppo.py`):
+  - Recurrent PPO from BC v6, with KL to v6 (0.1), entropy 0.001, clip 0.2 and lr 1e-5.
+  - A separate privileged critic (MLP on the true state of all 14 tanks, never an actor input)
+    trains alone for the first 2 iterations.
+  - Reward per tank, per 1,000 HP: damage dealt +1, received -0.5, tracking/spotting assist +0.5.
+    Kills +0.2, capture/defence points +0.01. Outcome +/-3, where a timeout is a loss for both
+    sides; it is credited at a dead tank's last step, discounted.
+  - Every head is sampled, including fire.
+  - Per iteration: 8 games, each map/seed played from both sides against stock or Win-seeking in
+    turn, then 2 epochs over half of the 64-step chunks.
+  - Guards: workers are fresh niced processes, rollouts are deleted after each update, and only
+    the latest 3 checkpoints plus best.pt are kept. The run stops cleanly below 10 GB free or
+    when rollouts keep failing, and resumes from the latest checkpoint.
+  - A 10-minute dry run of the full loop on 1-minute games found three bugs: room minutes must be
+    an int, the loop spun when every rollout failed, and a None Elo broke the best comparison.
+- 03:02Z: 3-hour bug-finding run started (`runtime/ppo/run1`). Quick 24-game Elo (every head
+  sampled) every 30 minutes; the first one is v6 itself under full sampling, as the baseline.
+  It ends with a 48-game side-swapped Elo.
