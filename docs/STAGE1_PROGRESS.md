@@ -354,3 +354,93 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
 - 16:45Z PPO `run2` iteration 127: 24-game Elo vs stock 11.3 [-110.7, 114.5] (3 W / 12 D / 9 L), still 0.81 over the last 4 iterations.
 - 17:58Z PPO `run2` iteration 143: 24-game Elo vs stock 56.3 [-20.4, 114.5] (1 W / 19 D / 4 L), still 0.795 over the last 4 iterations.
 - 19:10Z PPO `run2` iteration 159: 24-game Elo vs stock 41.5 [-4.4, 85.5] (0 W / 20 D / 4 L), still 0.789 over the last 4 iterations.
+- 19:36Z: I stopped PPO run 2 with SIGTERM after 165 iterations (1,304 training games, 21 won).
+  My mistake: I had taken noon Vancouver as 20:00Z, but it is 19:00Z (UTC-7). The run exited
+  cleanly. The best checkpoint (iteration 32) is copied to `runtime/ppo/run2/best-iter0032.pt`,
+  and the latest is `iter0165.pt`. The final evaluations ran by hand afterwards, and the 80 %
+  load was released at 20:18Z.
+
+### PPO run 2: final results and diagnosis
+
+- **Final 48-game side-swapped Elo** (sampled heads, stock = 100, EVAL_MAPS, seeds 910000-910023):
+
+  | Checkpoint | Elo | 95% CI | W / D / L | Note |
+  |---|---|---|---|---|
+  | Best (iteration 32) | 49.0 | [11, 93] | 2 / 37 / 9 | |
+  | Best, held-out half only | 41.5 | — | 1 / 18 / 5 (24 games) | |
+  | Latest (iteration 165) | -28.6 | [-81, 19] | 0 / 31 / 17 | |
+
+  - Games are deterministic. The hourly 24-game quick evals all replay the same 24 games, and
+    the final 48 re-ran those 24 bit for bit. Best's 49.0 is therefore selection-biased; its
+    held-out 24 give 41.5.
+  - Neither checkpoint is clearly better than the start of the run (iteration 0: 26.5 on the
+    same 24 games). The latest is worse.
+- **Hourly trend** (same 24 games each time): 26.5, 11.3, 56.3, 41.5, -4.4, 56.3, 11.3, 26.5,
+  11.3, 56.3, 41.5. This is noise around about 30, with no trend.
+- **Standing still** (displacement under 0.05 m per 0.1 s step, so turning in place counts as
+  still), mean of each 16-iteration block in training:
+
+  | Iterations | 2-15 | 16-31 | 32-47 | 48-63 | 64-79 | 80-95 | 96-111 | 112-127 | 128-143 | 144-159 | 160-164 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | Still fraction | .821 | .809 | .809 | .803 | .822 | .802 | .806 | .808 | .803 | .797 | .769 |
+
+  - Against stock it was .83; against Win-seeking .78. In the final evals it was .79 for both
+    checkpoints, at about 1,700 m driven per game.
+- **KL to v6 and drive entropy, on-policy, per 16-iteration block**:
+  - KL to v6 (all heads): .023, .042, .056, .065, .070, .081, .084, .090, .092, .098, .096.
+    It rose steadily and had not plateaued.
+  - Drive entropy: .64, .60, .60, .62, .57, .60, .62, .58, .60, .61, .58. Flat.
+  - Cell entropy stayed at 2.73, sub 1.90 to 1.92, look .19, fire .045.
+  - The per-update approx KL was .006-.009, and the learning rate settled at 4.5e-5.
+- **Per-head comparison on 8 DAgger-2 teacher games** (entropy for v6 / best / latest; KL of
+  each checkpoint against v6):
+
+  | Head | Entropy (v6 / best / latest) | KL best vs v6 | KL latest vs v6 |
+  |---|---|---|---|
+  | drive | 0.907 / 0.920 / 0.947 | .015 | .036 |
+  | sub | 2.30 / 2.34 / 2.33 | .024 | .076 |
+  | look | — | .003 | .007 |
+  | cell | — | .0005 | .001 |
+  | others | — | about 0 | about 0 |
+
+  - Drive class probabilities, latest checkpoint vs v6:
+    - none .21 vs .21
+    - turning in place (L/R) .40 vs .40
+    - forward family .25 vs .24
+    - reverse family .13 vs .14
+  - The drive distribution has essentially not moved. Most of the change is in the aim sub-cell.
+- **Reward shares** (mean absolute per-seat return, all iterations): outcome 54 %, damage dealt
+  21 %, capture shaping 11 %, spotting 6 %, damage received 6 %, kills 2 %, defence 0.1 %,
+  tracking 0.2 %, own capture 0 %.
+  - The outcome was -3 in 98 % of games; draws are timeouts and count as losses.
+- **Capture shaping**: it was non-zero in all 165 iterations and never positive. The per-seat
+  return ranged from -0.93 to -0.18, mean -0.57. It fired only on the enemy capturing. Own
+  capture progress peaked at 0.018 per seat in a single iteration, so the policy never sampled
+  a capture worth reinforcing.
+- **Diagnosis: why driving has not changed.**
+  1. **The reward, mainly.** Nothing in the reward separates moving from not moving:
+     - The outcome is a near-constant -3. In 98 % of games it is a loss or a timeout counted as
+       a loss, so it has almost no variance to learn from.
+     - Capture shaping only ever penalises the enemy capturing. The policy never got a positive
+       capture example.
+     - Damage dealt and received are earned at least as well standing and shooting.
+     - Standing and shooting is a stable local optimum, and the sub-cell aim head is where the
+       gradient went.
+  2. **Credit assignment at 10 Hz.** The drive head re-samples every 100 ms. With v6's mix
+     (40 % turning in place, 21 % no input, 25 % forward, 14 % reverse) the tank jitters.
+     Getting somewhere needs a consistent drive choice for many seconds, so the per-step
+     drive log-prob gradient has very low signal-to-noise. Drive KL moved half as much as sub,
+     despite drive being the head we wanted to change.
+  3. **The KL anchor is not the binding limit.** kl_coef × KL is about 0.01 of the loss, and
+     the KL grew linearly without levelling off. The real cap is the per-update trust region
+     (approx KL ≈ target 0.01).
+  4. **Drive entropy is not the problem.** It is not collapsed (0.6 on-policy, 0.95 on
+     teacher states). There is per-step randomness, just no coherent exploration.
+- **What I'd change next** (proposals, not started):
+  - A temporally extended drive action: hold the sampled drive class for about 1 s, or use a
+    move-to-cell macro.
+  - Score a draw as 0 rather than a loss.
+  - Positive capture or advance shaping that a jittering policy can actually reach, for
+    example potential-based shaping on distance to the enemy base or on useful firing
+    positions.
+  - Fresh evaluation seeds for checkpoint selection, so "best" is not chosen on the test games.
