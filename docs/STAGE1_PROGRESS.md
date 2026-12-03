@@ -343,3 +343,5 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   it). It starts from run 1's best policy (iteration 22), with KL to v6. It ends by 20:00Z
   (12:00 Vancouver), leaving 25 minutes for the final 48-game Elo. A 24-game Elo every hour is
   appended below.
+- 07:11Z PPO `run2` iteration 0: 24-game Elo vs stock 26.5 [-90.8, 114.5] (2 W / 15 D / 7 L), still None over the last 0 iterations.
+- 08:23Z PPO `run2` iteration 16: 24-game Elo vs stock 11.3 [-90.8, 100.0] (1 W / 16 D / 7 L), still 0.82 over the last 4 iterations.
