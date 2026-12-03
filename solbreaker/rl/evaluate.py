@@ -2,7 +2,8 @@
 
 Each pair is one (map, seed): the mirrored seeded lineup is played twice, with the
 policy controlling team 1 and then team 2 (all 7 seats, through ``BlitzEnv``, i.e. the
-client RPC path); the other team is stock. A win scores 1, a draw 0.5, a loss 0.
+client RPC path); the other team is stock, or with ``--opponent`` another policy checkpoint
+(head to head; the ratings are then anchored on the opponent instead of stock). A win scores 1, a draw 0.5, a loss 0.
 
 ``elo`` fits stock-anchored ratings (stock = 100, 400-point logistic scale) by maximum
 likelihood, treating a draw as half a win, with a 95% interval from a bootstrap over
@@ -29,17 +30,22 @@ TRAIN_MAPS = ('rudniki', 'fort', 'desert_train', 'canyon', 'pliego', 'lumber', '
 EVAL_MAPS = ('holland', 'lagoon', 'erlenberg', 'himmelsdorf')
 
 
-def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, sample_heads=(), temperature=1.):
-    """One game; returns its outcome row."""
+def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, sample_heads=(), temperature=1.,
+         opponent=None):
+    """One game; returns its outcome row. ``opponent``: a checkpoint for the other team (same
+    acting settings) instead of the stock bots."""
     from .actor import PolicyActor
     from .env import BlitzEnv
     started = time.perf_counter()
     actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed, sample_heads=sample_heads,
                              temperature=temperature)
     seats = [(policy_team, s) for s in range(7)]
+    other = [(3 - policy_team, s) for s in range(7)]
+    rival = (PolicyActor.load(opponent, 'cpu', greedy=greedy, seed=seed + 1, sample_heads=sample_heads,
+                              temperature=temperature) if opponent else None)
     env = BlitzEnv(game, minutes=minutes, cache_resources=False)
     try:
-        obs = env.reset(seed, map_key, None, seats)
+        obs = env.reset(seed, map_key, None, seats + other if rival else seats)
         done, info, step = False, {}, 0
         tank = lambda seat: env.match.arena.vehicles[env.match.seats[seat]]
         arena = env.match.arena
@@ -60,7 +66,8 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
         flags = {seat: [] for seat in seats}       # control flags each step, while alive (key statistics)
         contact = None                             # first step with damage dealt or received by the team
         while not done:
-            actions = actor(step, {s: o for s, o in obs.items() if tank(s).alive})
+            actions = actor(step, {s: o for s, o in obs.items() if s[0] == policy_team and tank(s).alive})
+            theirs = rival(step, {s: o for s, o in obs.items() if s[0] != policy_team and tank(s).alive}) if rival else {}
             fires += sum(int(a.get('fire', 0)) for a in actions.values())
             for seat in actions:
                 p = tank(seat).pose.position
@@ -70,7 +77,7 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
                     still += d < .05
                 last[seat] = p
                 lived += 1
-            obs, _, terms, _, info = env.step(actions)
+            obs, _, terms, _, info = env.step({**actions, **theirs})
             for seat in actions:
                 flags[seat].append(int(tank(seat).flags) & 15)
             if contact is None and any(row['damage_dealt'] + row['damage_received'] > 0
@@ -90,7 +97,7 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
                                    metres_driven=round(moved, 1),
                                    still_fraction=round(still / max(lived, 1), 3), tank_steps=lived,
                                    first_contact_s=round(contact * .1, 1) if contact is not None else None,
-                                   keys=_key_summary(flags)))
+                                   keys=_key_summary(flags)), opponent=opponent)
     finally:
         env.close()
 
@@ -195,7 +202,8 @@ def run(args):
         function = 'solbreaker.rl.evaluate:play'
         tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
                       minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads),
-                      temperature=args.temperature)
+                      temperature=args.temperature,
+                      opponent=str(Path(args.opponent).resolve()) if args.opponent else None)
                  for m, s, t in jobs]
     with out.open('a') as f:
         for task, row, error in run_tasks(function, tasks, workers):
@@ -230,6 +238,7 @@ def main(argv=None):
     p.add_argument('--temperature', type=float, default=1., help='softmax temperature of sampled heads')
     p.add_argument('--sample-heads', nargs='*', default=[], help='heads sampled even when greedy, e.g. drive')
     p.add_argument('--output', required=True, help='games .jsonl (resumable)')
+    p.add_argument('--opponent', help='checkpoint playing the other team (default: stock bots)')
     args = p.parse_args(argv)
     if bool(args.checkpoint) == bool(args.strategy):
         p.error('give exactly one of --checkpoint and --strategy')
