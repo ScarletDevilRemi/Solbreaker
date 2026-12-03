@@ -206,3 +206,37 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
     files, 45 min) in progress.
 - 17:20 Replay view mode **confirmed** by the playback check: kind 23, 0 = sniper, 1 = arcade (24 of
   25 frames agree, recording time = playback + 7.4 s). Consumable slot order still unchecked.
+- 17:20 **BC v4 closed loop** (48 games, side-swapped, randomised spawns and noise):
+  - greedy: Elo -81 [-143, -20], 0 W / 25 D / 23 L; damage 5.9 k dealt vs 12.1 k received per game;
+    still 95.8 % of tank steps; 420 m driven per game (7 tanks); 65 fire commands.
+  - drive sampled: Elo -81 [-180, -4], 1 W / 23 D / 24 L; 6.1 k vs 12.7 k; still 80.8 %; 1.8 km
+    driven; 72 fire commands.
+- 17:20 BC v5 (DAgger round 1 retrain, step 19 774). Its held-out set mixes Win-seeking and
+  DAgger games, so its numbers are not comparable with v4's: drive 36 %, target 83 %, cell top-3
+  38 % / median 5.0 px, fire average precision 0.38 (teacher fires on 4.2 % of DAgger steps).
+- 17:20 **Diagnosis of the poor closed-loop play** (scripts in the session scratchpad; v5 on fort,
+  team 1 driven by the learner, Win-seeking labelling the learner's states):
+  - Inference matches training. Stepwise GRU inference (T = 1, state carried) equals the
+    full-sequence forward to 3e-5 with identical argmax. The actor builds its inputs with the
+    recorder's own `_compact`. The aim round trip (`pixel_point` -> `aim_pixel`) is tested. An
+    observation at step t is labelled with the teacher's action over the following 6 ticks, and
+    the actor's action is applied over the same 6 ticks.
+  - Aiming and firing work in closed loop: 27-47 shots per game with 58-85 % of shots hitting an
+    enemy (first v5 games with shot counting).
+  - The failure is driving. On its own states the learner chooses "stop" 39 % (sampled) to 70 %
+    (greedy) of the time, but the teacher on those same states chooses stop only 10 % and mostly
+    pivots (left/right 55 %). Per-step drive agreement with the teacher is 14-18 %, against 49 %
+    teacher-forced on recorded DAgger windows and 75 % on Win-seeking windows. Tanks stand still
+    85-92 % of steps, against 28-42 % for the Win-seeking team in the same game.
+  - Resetting the GRU every 32 steps changes little (still 71 %). A sampling temperature of 0.25
+    or 0.5 does not help either (still 87-88 %).
+  - Reading: classic compounding error in the drive head. In states the teacher never visits
+    (standing, mis-oriented), the learner falls back to the most common class. This is what DAgger
+    corrects, so round 2 is running with v5 as the learner (60 games, greedy with drive sampled,
+    as evaluated).
+- 17:20 Replay labels (analysis only): `solbreaker/rl/replay_labels.py` writes the aim point at
+  every trigger pull and at 10 Hz (hull-relative yaw, pitch, range bin, turret and gun angles, and
+  the offset in the nearest enemy's hull frame within 6 m) plus drive from hull motion with `stop`
+  kept. Left/right follow the engine's measured steering: LEFT lowers yaw (-0.068 rad per step),
+  RIGHT raises it, and reversing inverts. On the check replay, 22 of 22 shots are within 6 m of an
+  enemy hull; median offset (forward, right, up) = (0.54, -0.47, 1.22) m.
