@@ -110,13 +110,18 @@ class Windows:
                     length, rng)
 
     @classmethod
-    def from_game_file(cls, path, length, rng):
-        """One per-game ``.npz`` (as the teacher writes it), loaded into memory."""
+    def from_game_file(cls, path, length, rng, goal_labels=None):
+        """One per-game ``.npz`` (as the teacher writes it), loaded into memory. ``goal_labels``:
+        root written by ``rl.goal`` (``<root>/<teacher dir>/<game>.npy``); a game without a
+        label file gets -1 (no goal label) everywhere."""
         self = cls.__new__(cls)
         self.d = Path(path)
         with np.load(path) as z:
             self.arrays = {k: z[k] for k in FIELDS}
             self.labels = {k: z['label_' + k] for k in (*HEADS, *EXTRA)}
+            if goal_labels is not None:
+                side = Path(goal_labels) / self.d.parent.name / f'{self.d.stem}.npy'
+                self.labels['goal'] = np.load(side) if side.exists() else np.full(len(z['meta_seat']), -1, np.int16)
             self.static = z['static_map'][None]
             window, step = z['meta_window'], z['meta_step']
         self.game = np.zeros(len(window), np.int64)
@@ -174,7 +179,7 @@ class Windows:
         full[:, :, list(STATIC_MAP)] = self.static[games].astype(np.float32)
         full[:, :, list(DYNAMIC_MAP)] = obs.pop('map_dynamic').astype(np.float32) / 255.
         obs['map'] = full
-        labels = {k: np.asarray(self.labels[k][sorted_rows])[inverse].reshape(B, T) for k in (*HEADS, *EXTRA)}
+        labels = {k: np.asarray(self.labels[k][sorted_rows])[inverse].reshape(B, T) for k in self.labels}
         return obs, labels, valid
 
 
@@ -186,11 +191,12 @@ class GameStream:
     in a background thread. ``sequential`` walks the games in order (for evaluation).
     """
 
-    def __init__(self, paths, length, rng, buffer=12, refresh=8):
+    def __init__(self, paths, length, rng, buffer=12, refresh=8, goal_labels=None):
         import threading
         self.paths = [Path(p) for p in paths]
         self.length, self.rng, self.refresh = length, rng, refresh
-        self.buffer = [Windows.from_game_file(p, length, rng)
+        self.goal_labels = goal_labels
+        self.buffer = [Windows.from_game_file(p, length, rng, goal_labels)
                        for p in rng.permutation(self.paths)[:min(buffer, len(self.paths))]]
         self.loaded = {g.d for g in self.buffer}
         self.rows = None                      # unknown without reading every file
@@ -203,7 +209,8 @@ class GameStream:
         rest = [p for p in self.paths if p not in self.loaded]
         if not rest:
             return
-        game = Windows.from_game_file(rest[int(self.rng.integers(len(rest)))], self.length, self.rng)
+        game = Windows.from_game_file(rest[int(self.rng.integers(len(rest)))], self.length, self.rng,
+                                      self.goal_labels)
         with self._lock:
             self._next = game
 
@@ -234,7 +241,7 @@ class GameStream:
     def sequential(self, max_chunks=None):
         left = max_chunks
         for path in self.paths:
-            game = Windows.from_game_file(path, self.length, self.rng)
+            game = Windows.from_game_file(path, self.length, self.rng, self.goal_labels)
             for item in game.sequential(left):
                 yield item
             if left is not None:
@@ -304,6 +311,15 @@ def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, foc
         total = total + loss
         parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(n))
+    if 'goal' in y and 'goal' in out:
+        # Goal head (rl.goal): only rows with a teacher goal label (-1 = none, e.g. DAgger rows).
+        m = mask & (y['goal'] >= 0)
+        if m.any():
+            logits, target = out['goal'][m], y['goal'][m]
+            loss = F.cross_entropy(logits, target)
+            total = total + loss
+            parts['goal'] = float(loss.detach())
+            correct['goal'] = (int((logits.argmax(-1) == target).sum()), int(m.sum()))
     return total, parts, correct
 
 
@@ -376,7 +392,7 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
     with torch.no_grad():
         for obs, labels, valid in data.sequential(max_chunks):
             t, y, v = to_torch(obs, labels, valid, device)
-            out, _ = model(t, target=y['target'], cell=y['cell'])
+            out, _ = model(t, target=y['target'], cell=y['cell'], goal='goal' in y)
             _, _, correct = losses(out, y, v)
             for k, (c, n) in correct.items():
                 tally[k][0] += c
@@ -436,7 +452,7 @@ def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
     with torch.no_grad():
         for obs, y, valid in data.sequential(max_chunks):
             t, yy, v = to_torch(obs, y, valid, device)
-            out, _ = model(t, target=yy['target'], cell=yy['cell'])
+            out, _ = model(t, target=yy['target'], cell=yy['cell'], goal='goal' in yy)
             probs.append(out['fire'][v].softmax(-1)[:, 1].cpu().numpy())
             labels.append(yy['fire'][v].cpu().numpy())
     rows = []
@@ -464,8 +480,8 @@ def train(args):
         val = Windows(d, sorted(held) or games, args.length, np.random.default_rng(1))
     else:
         train_games, held = split_games(game_files(args.data), args.validation)
-        data = GameStream(train_games, args.length, rng, buffer=args.buffer_games)
-        val = GameStream(held, args.length, np.random.default_rng(1), buffer=1)
+        data = GameStream(train_games, args.length, rng, buffer=args.buffer_games, goal_labels=args.goal_labels)
+        val = GameStream(held, args.length, np.random.default_rng(1), buffer=1, goal_labels=args.goal_labels)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -496,13 +512,15 @@ def train(args):
         started = time.monotonic()
         obs, labels, valid = data.batch(args.batch)
         t, y, v = to_torch(obs, labels, valid, device)
-        out_, _ = model(t, target=y['target'], cell=y['cell'])
+        out_, _ = model(t, target=y['target'], cell=y['cell'], goal='goal' in y)
         loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in, fire_loss=args.fire_loss,
                                     fire_weight=args.fire_weight)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
         optimizer.step()
+        if 'goal' in parts:
+            model.goal_head_trained.fill_(True)
         if device.type == 'mps':
             torch.mps.synchronize()
         step += 1
@@ -560,6 +578,7 @@ def main(argv=None):
     t.add_argument('--fire-loss', choices=('weighted', 'focal'), default='weighted')
     t.add_argument('--fire-weight', type=float, default=FIRE_WEIGHT)
     t.add_argument('--resume')
+    t.add_argument('--goal-labels', help='rl.goal label root: also train the goal head (per-game input only)')
     t.add_argument('--fresh-optimizer', action='store_true')
     t.add_argument('--cpu', action='store_true')
     args = p.parse_args(argv)

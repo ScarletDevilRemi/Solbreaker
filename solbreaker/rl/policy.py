@@ -20,6 +20,13 @@ Heads: ``drive``, ``fire``, ``shell``, ``consumable``, ``look`` from the recurre
 is a 12x12 spatial map over the shading features conditioned on the chosen target;
 ``sub`` and ``lead`` are conditioned on the chosen target and cell. During training the
 conditioning uses the label (teacher forcing); when acting it uses the sampled value.
+
+``goal`` (``rl.goal``, 1026 logits) scores every pixel of the 32x32 whole-map raster as a
+drive-to cell (a convolution over the map layers plus own-relative and absolute
+coordinates, modulated by the recurrent state), then "hold" and "free drive". It is
+computed by ``goal_logits`` and returned by ``forward``. ``goal_trained`` (saved with the
+weights) is set once training has applied a goal loss; checkpoints saved before the goal
+head existed load with it freshly initialised and untrained.
 """
 from __future__ import annotations
 
@@ -28,6 +35,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from .env import ACTION_SIZES
+from .goal import GOAL_CELLS, GOAL_SIZE
 
 ACTOR_KEYS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map', 'shading', 'enemy_shading')
 SHADING_CLASSES = 5
@@ -84,6 +92,19 @@ class Policy(nn.Module):
         self.cell_embed = nn.Embedding(ACTION_SIZES['cell'], 32)
         self.sub = nn.Sequential(nn.Linear(HIDDEN + D + 32 + 32, 128), nn.GELU(), nn.Linear(128, ACTION_SIZES['sub']))
         self.lead = nn.Sequential(nn.Linear(HIDDEN + D, 128), nn.GELU(), nn.Linear(128, ACTION_SIZES['lead']))
+        # Goal head: map layers + 4 coordinate channels -> 32x32 cell scores; hold / free drive.
+        self.goal_map = nn.Sequential(nn.Conv2d(10 + 4, 32, 3, 1, 1), nn.GELU(),
+                                      nn.Conv2d(32, 32, 3, 1, 2, dilation=2), nn.GELU(),
+                                      nn.Conv2d(32, 32, 3, 1, 4, dilation=4), nn.GELU())
+        self.goal_ctx = nn.Linear(HIDDEN, 32)
+        self.goal_cell = nn.Sequential(nn.Conv2d(64, 32, 1), nn.GELU(), nn.Conv2d(32, 1, 1))
+        self.goal_special = nn.Linear(HIDDEN, GOAL_SIZE - GOAL_CELLS * GOAL_CELLS)
+        # Set by training once the goal head has had a loss; saved with the weights.
+        self.register_buffer('goal_head_trained', torch.zeros((), dtype=torch.bool))
+
+    @property
+    def goal_trained(self):
+        return bool(self.goal_head_trained)
 
     def initial_state(self, batch, device=None):
         return torch.zeros(1, batch, HIDDEN, device=device)
@@ -134,11 +155,45 @@ class Policy(nn.Module):
         out['lead'] = self.lead(context)
         return out
 
-    def forward(self, obs, state=None, *, target=None, cell=None):
+    def goal_logits(self, map_raster, h):
+        """(B, T, 10, 32, 32) map observation + (B, T, HIDDEN) core features -> (B, T, 1026)."""
+        B, T = h.shape[:2]
+        m = map_raster.reshape(B * T, *map_raster.shape[2:]).float()
+        n = GOAL_CELLS
+        axis = torch.linspace(-1., 1., n, device=m.device)
+        zz, xx = torch.meshgrid(axis, axis, indexing='ij')
+        own = m[:, 1].flatten(1)                                   # own-position channel
+        at = own.argmax(-1)
+        has = own.amax(-1) > 0
+        oi = torch.where(has, axis[at // n], torch.zeros_like(at, dtype=m.dtype))
+        oj = torch.where(has, axis[at % n], torch.zeros_like(at, dtype=m.dtype))
+        coords = torch.stack([zz.expand(B * T, n, n), xx.expand(B * T, n, n),
+                              zz - oi[:, None, None], xx - oj[:, None, None]], 1)
+        features = self.goal_map(torch.cat([m, coords], 1))
+        ctx = self.goal_ctx(h.reshape(B * T, -1))[..., None, None].expand(-1, -1, n, n)
+        cells = self.goal_cell(torch.cat([features, ctx], 1)).view(B, T, n * n)
+        return torch.cat([cells, self.goal_special(h)], -1)
+
+    def load_state_dict(self, state_dict, strict=True, assign=False):
+        """Older checkpoints have no goal head: load them with it freshly initialised."""
+        missing = [k for k in self.state_dict() if k not in state_dict]
+        if missing and all(k.startswith('goal_') for k in missing):
+            result = super().load_state_dict(state_dict, strict=False, assign=assign)
+            if strict and result.unexpected_keys:
+                raise RuntimeError(f'unexpected keys in state_dict: {result.unexpected_keys}')
+            self.goal_head_trained.fill_(False)
+            return result
+        return super().load_state_dict(state_dict, strict=strict, assign=assign)
+
+    def forward(self, obs, state=None, *, target=None, cell=None, goal=None):
         """Logits per head. ``target``/``cell`` (B, T) condition the dependent heads (labels
-        when training); if None they are the argmax of their own head."""
+        when training); if None they are the argmax of their own head. ``goal`` adds the goal
+        logits (default: only for a model whose goal head is trained)."""
         h, enemy_tokens, shade_map, state = self.core(obs, state)
-        return self.heads(h, enemy_tokens, shade_map, obs['enemy_mask'], target=target, cell=cell), state
+        out = self.heads(h, enemy_tokens, shade_map, obs['enemy_mask'], target=target, cell=cell)
+        if self.goal_trained if goal is None else goal:
+            out['goal'] = self.goal_logits(obs['map'], h)
+        return out, state
 
 
 def parameter_count(model):

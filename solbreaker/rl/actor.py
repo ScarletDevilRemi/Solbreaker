@@ -25,8 +25,10 @@ class PolicyActor:
     """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
 
     def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None, sample_heads=(),
-                 temperature=1.):
+                 temperature=1., use_goal=None):
         self.model = model.to(device).eval()
+        # Emit a ``goal`` action (rl.goal) only for a model with a trained goal head.
+        self.use_goal = getattr(model, 'goal_trained', False) if use_goal is None else use_goal
         # Fire when p(fire) >= threshold (greedy argmax almost never fires: shots are ~0.3 % of
         # teacher steps and their exact step is close to random).
         self.fire_threshold = fire_threshold
@@ -72,6 +74,8 @@ class PolicyActor:
         out = self.model.heads(feats, tokens, shade_map, mask, target=target, cell=cell)
         actions = {}
         picks = {k: self._pick(out[k], k) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
+        if self.use_goal:
+            picks['goal'] = self._pick(self.model.goal_logits(x['map'], feats), 'goal')
         if self.fire_threshold is not None:
             picks['fire'] = (out['fire'].softmax(-1)[..., 1] >= self.fire_threshold).long()
         for i, seat in enumerate(seats):

@@ -19,6 +19,10 @@ Action (per policy seat, a dict of ints):
 ``fire``       2          send Fire
 ``shell``      4          0 = keep, k = select shell slot k-1
 ``consumable`` 4          0 = none, k = use consumable slot k-1
+``goal``       1026       optional (``rl.goal``): a 32x32 map cell to drive to, hold, or
+                          free drive (use ``drive``). A decision is kept for 1 s unless
+                          interrupted; ``obs['goal_due']`` says when a new one is taken.
+                          Without ``goal`` the seat free-drives as before.
 =============  =========  =====================================================
 
 Rewards are returned per component (see ``REWARD_COMPONENTS``); a timeout counts as
@@ -121,6 +125,10 @@ class BlitzEnv:
         self.views = {seat: ClientView(match, seat, cards, arena.terrain, match.resources.raster) for seat in match.accounts}
         self.shader = RasterShader(arena) if self.shading_enabled else None
         self.targets = {seat: None for seat in match.accounts}
+        from .goal import GoalDriver, GoalPlanner
+        planner = GoalPlanner.from_raster(match.resources.raster)
+        self.goal_drivers = {seat: GoalDriver(planner, arena.map_spec.bounds) for seat in match.accounts}
+        self.step_index = 0
         self._enemy_memo = {}
         self._fine_memo = {}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}
@@ -140,7 +148,13 @@ class BlitzEnv:
         if not own.alive or arena.finished_at:
             return
         view = self.views[seat]
-        match.send_control(seat, DRIVE_FLAGS[int(action.get('drive', 0))])
+        driver = self.goal_drivers[seat]
+        goal = action.get('goal')
+        if goal is not None and driver.due(self.step_index):
+            driver.decide(goal, self.step_index, own.health)
+        x, _, z = own.pose.position
+        match.send_control(seat, driver.flags(self.step_index, x, z, own.pose.yaw, own.health,
+                                              DRIVE_FLAGS[int(action.get('drive', 0))]))
         slot = int(action.get('shell', 0))
         if slot:
             shells = sorted(own.ammo_by_shell)
@@ -203,6 +217,7 @@ class BlitzEnv:
             self._score(events)
 
         match.advance(TICKS_PER_STEP, on_tick=on_tick)
+        self.step_index += 1
         after_ticks = time.perf_counter()
         self._tally_deltas()
         terminated = bool(arena.finished_at)
@@ -307,6 +322,10 @@ class BlitzEnv:
         obs['shading_valid'] = np.array(valid)
         obs['enemy_shading'], obs['enemy_shading_valid'] = self._enemy_shading(seat, own, view, visible)
         obs['action_mask_target'] = np.concatenate(([True], obs['enemy_mask']))
+        driver = getattr(self, 'goal_drivers', {}).get(seat)       # (TeacherRecorder has none)
+        if driver is not None:
+            obs['goal_due'] = np.array(driver.due(self.step_index))
+            obs['goal_current'] = np.array(driver.goal, np.int16)
         self.timings['observe_inner'] = self.timings.get('observe_inner', 0.) + time.perf_counter() - started
         return obs
 
