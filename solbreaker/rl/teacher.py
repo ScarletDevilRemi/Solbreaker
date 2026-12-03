@@ -374,7 +374,9 @@ def collect_task(game, map_key, seed, out_path, checkpoint=None, learner_team=1,
     learner, seats = None, ()
     if checkpoint:
         from .actor import PolicyActor
-        learner = PolicyActor.load(checkpoint, 'cpu', greedy=False, seed=seed)
+        # Same decoding as evaluation: greedy, with the drive head sampled (``evaluate --sample-heads
+        # drive``); DAgger round 1 sampled every head.
+        learner = PolicyActor.load(checkpoint, 'cpu', greedy=True, seed=seed, sample_heads=('drive',))
         seats = tuple((learner_team, s) for s in range(7))
     summary = collect_game(game, map_key, seed, None, out_path, window=window, period=period,
                            learner=learner, learner_seats=seats, strategy=strategy)
