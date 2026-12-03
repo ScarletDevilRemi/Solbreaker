@@ -540,7 +540,7 @@ class SimRecorder:
                     if new != was:
                         self._add(now, f'prop{prop}', entity, bytes([len(new), *new]))
             if k.visible and k.position is not None:
-                self.poses[entity].append((k.seen_at, *k.position, k.yaw, 0., 0.))
+                self.poses[entity].append((k.seen_at, *k.position, k.yaw, v.pose.pitch, v.pose.roll))
                 self._add(k.seen_at, 'pose', entity, len(self.poses[entity]) - 1)
             self.prev[entity] = state
         for entity in self.view.allies:                  # UpdateArena 15: team reload timers
@@ -600,6 +600,101 @@ class SimRecorder:
                         (np.array(self.cam_t), np.array(self.cams, np.float64)))
 
 
+# -- shading on the replay's own scene ---------------------------------------------------
+INVALID = 255
+PARK = (-3000., -600., -3000.)
+
+
+class ReplayShading:
+    """Our shader (``RasterShader``) on the replay's scene: a headless arena holding the battle's
+    14 vehicles (``arena_factory.any_loadout``: top configuration, stock equipment). Each step the
+    vehicles the client can see are placed at their recorded hull poses with their recorded turret
+    and gun angles (own: the 0x27 record; others: packed property 2); vehicles out of the client's
+    area of interest are parked far away, so they neither occlude nor get shaded. The fine 48x48
+    grid is for the given target (the previous step's target, as in the teacher data); the coarse
+    12x12 grids for every visible enemy are refreshed every ``ENEMY_SHADING_PERIOD`` steps."""
+
+    def __init__(self, game, line, resources, seed=1):
+        from ..loadouts import vehicle_key
+        from .arena_factory import any_loadout, build_arena
+        from .shading_raster import RasterShader
+        lineup, loads, self.arena_id = {}, {}, {}
+        for team in (1, 2):
+            rows = sorted((r for r in line.roster if r['team'] == team), key=lambda r: r['entity'])
+            if len(rows) != 7:
+                raise ValueError(f'team {team} has {len(rows)} vehicles')
+            for slot, r in enumerate(rows):
+                key = tuple(r['key']) if 'key' in r else vehicle_key(Path(game), r['compact'])
+                lineup[(team, slot)], loads[(team, slot)] = key, any_loadout(game, *key)
+                self.arena_id[r['entity']] = (team, slot)
+        self.match = build_arena(game, line.map_key, seed, lineup=lineup, policy_seats=sorted(lineup),
+                                 resources=resources, loadouts=loads)
+        self.arena = self.match.arena
+        self.arena_id = {e: self.match.seats[seat] for e, seat in self.arena_id.items()}
+        self.shader = RasterShader(self.arena)
+        self.line = line
+        self.step = 0
+        self.memo = {}
+        self.seconds = 0.
+
+    def close(self):
+        self.match.close()
+
+    def _place(self, view, now):
+        from dataclasses import replace
+        from .replay_scene import _unpack_gun
+        world = self.arena.world
+        for entity, aid in self.arena_id.items():
+            v = self.arena.vehicles[aid]
+            known = view.known[entity]
+            if entity == view.entity or known.visible:
+                times, rows = self.line.poses[entity]
+                i = max(0, bisect.bisect_right(times, now) - 1)
+                x, y, z, yaw, pitch, roll = rows[i]
+                pose = replace(v.pose, position=(x, y, z), yaw=yaw, pitch=pitch, roll=roll)
+                if entity == view.entity:
+                    v.gun.yaw, v.gun.pitch = view.own.gun.yaw, view.own.gun.pitch
+                    shells = {s.compact_id for s in v.definition.weapon.shells}
+                    if view.own.shell_id in shells:
+                        v.selected_shell = view.own.shell_id
+                elif known.gun_packed is not None:
+                    v.gun.yaw, v.gun.pitch = _unpack_gun(v.gun, int.from_bytes(known.gun_packed, 'little'))
+            else:
+                k = list(self.arena_id).index(entity)
+                pose = replace(v.pose, position=(PARK[0] - 30 * k, PARK[1], PARK[2]))
+            world.relocate_training_body(aid, pose)
+            v.pose = pose
+
+    def shade(self, view, target=None):
+        """-> (fine (48, 48) uint8 classes or INVALID, enemy (7, 12, 12) uint8 classes or INVALID)."""
+        import time as _time
+        from .env import ENEMY_SHADING_PERIOD
+        from .shading_raster import FINE
+        from .shading import GRID
+        started = _time.perf_counter()
+        now = view.arena.simulation_time
+        self._place(view, now)
+        own = self.arena.vehicles[self.arena_id[view.entity]]
+        visible = set(view.visible_enemies())
+        fine = np.full((FINE, FINE), INVALID, np.uint8)
+        if target is not None and target in visible:
+            classes, _ = self.shader.shade(own, self.arena.vehicles[self.arena_id[target]], FINE)
+            fine[:] = classes
+        enemy = np.full((len(view.enemies), GRID, GRID), INVALID, np.uint8)
+        for k, entity in enumerate(view.enemies):
+            if entity not in visible:
+                self.memo.pop(entity, None)
+                continue
+            entry = self.memo.get(entity)
+            if entry is None or self.step - entry[0] >= ENEMY_SHADING_PERIOD:
+                classes, _ = self.shader.shade(own, self.arena.vehicles[self.arena_id[entity]], GRID)
+                entry = self.memo[entity] = (self.step, np.asarray(classes, np.uint8))
+            enemy[k] = entry[1]
+        self.step += 1
+        self.seconds += _time.perf_counter() - started
+        return fine, enemy
+
+
 # -- building a view for one replay -----------------------------------------------------
 def crew_specs_for(game, definition):
     """The simulator's crew specs (roles per Health extra) for one vehicle, from the same
@@ -651,11 +746,12 @@ OWN_NAMES = ('alive hp x z sin_yaw cos_yaw speed sin_gun cos_gun gun_pitch reloa
              'track0 track1 crew_commander crew_gunner crew_driver crew_loader').split()
 
 
-def validate(game, map_key, seed, seats=None, seconds=180.):
+def validate(game, map_key, seed, seats=None, seconds=180., shading=False):
     """Record a stock game from several seats with ``SimRecorder``, rebuild each seat's
-    observations with ``ReplayView`` and return per-feature errors against the env's own."""
+    observations with ``ReplayView`` (and ``ReplayShading`` with ``shading``) and return them
+    next to the env's own, for ``error_table``."""
     from .teacher import TeacherRecorder
-    env = TeacherRecorder(game, shading=False, enemy_shading=False)
+    env = TeacherRecorder(game, shading=shading, enemy_shading=shading)
     try:
         obs = env.reset(seed, map_key)
         seats = seats or env.seats
@@ -668,7 +764,7 @@ def validate(game, map_key, seed, seats=None, seconds=180.):
             for seat in seats:
                 recorders[seat].record()
                 if env.match.arena.vehicles[env.match.seats[seat]].alive:
-                    truth[seat].append((now, obs[seat]))
+                    truth[seat].append((now, obs[seat], env.targets.get(seat)))
         resources = env.match.resources
         out = {}
         for seat in seats:
@@ -676,14 +772,30 @@ def validate(game, map_key, seed, seats=None, seconds=180.):
             definitions = definitions_for(game, line.roster)
             view = ReplayView(line, definitions, resources.terrain, resources.raster, resources.spec,
                               crew_specs_for(game, definitions[line.vehicle][0]))
+            scene = ReplayShading(game, line, resources) if shading else None
             rows = []
-            for t, ref in truth[seat]:
-                view.advance(t + 1e-6)
-                if not view.ready() or not view.own.alive:
-                    continue
-                got = view.observation()
-                rows.append({k: (np.asarray(got[k], np.float32), np.asarray(ref[k], np.float32))
-                             for k in ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map')})
+            try:
+                for t, ref, target in truth[seat]:
+                    view.advance(t + 1e-6)
+                    if not view.ready() or not view.own.alive:
+                        if scene is not None:
+                            scene.step += 1
+                        continue
+                    got = view.observation()
+                    row = {k: (np.asarray(got[k], np.float32), np.asarray(ref[k], np.float32))
+                           for k in ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map')}
+                    if scene is not None:
+                        fine, enemy = scene.shade(view, target)
+                        ref_fine = (ref['shading'].argmax(0).astype(np.uint8) if ref['shading_valid']
+                                    else np.full(fine.shape, INVALID, np.uint8))
+                        ref_enemy = ref['enemy_shading'].argmax(1).astype(np.uint8)
+                        ref_enemy[~ref['enemy_shading_valid']] = INVALID
+                        row['shading'] = (fine, ref_fine)
+                        row['enemy_shading'] = (enemy, ref_enemy)
+                    rows.append(row)
+            finally:
+                if scene is not None:
+                    scene.close()
             out[seat] = rows
         return out
     finally:
@@ -707,6 +819,13 @@ def error_table(results):
                 elif key == 'enemy_mask':
                     names = ['enemy_mask']
                     diffs = np.array([float((got != ref).any())])
+                elif key in ('shading', 'enemy_shading'):
+                    valid = (got != INVALID) | (ref != INVALID)
+                    if not valid.any():
+                        continue
+                    # Fraction of pixels whose class differs (validity counted as a class).
+                    names = [key]
+                    diffs = np.array([float((got != ref)[valid].mean())])
                 else:
                     names = [f'{key}[{c}]' for c in range(ref.shape[0])]
                     diffs = np.abs(got - ref).reshape(ref.shape[0], -1).max(axis=1)
@@ -812,6 +931,7 @@ def main(argv=None):
     v.add_argument('--seed', type=int, default=1)
     v.add_argument('--seconds', type=float, default=180.)
     v.add_argument('--out')
+    v.add_argument('--shading', action='store_true')
     args = parser.parse_args(argv)
     if args.command == 'qa':
         import subprocess
@@ -833,7 +953,7 @@ def main(argv=None):
         print(json.dumps(dict(replays=len(names), exit_codes=[p.wait() for p in procs])), flush=True)
         return
     if args.command == 'validate':
-        table = error_table(validate(args.game, args.map, args.seed, seconds=args.seconds))
+        table = error_table(validate(args.game, args.map, args.seed, seconds=args.seconds, shading=args.shading))
         text = json.dumps(table, indent=1)
         if args.out:
             Path(args.out).write_text(text)

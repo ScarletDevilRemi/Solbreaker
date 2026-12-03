@@ -104,6 +104,25 @@ def tier_x_loadout(game, nation, name):
     return Loadout(definition, shells, specs, vehicle_class(Path(game), definition))
 
 
+@lru_cache(maxsize=256)
+def any_loadout(game, nation, name):
+    """A stock loadout for any tier (replay scenes): top configuration, the XML shell rack, the
+    same equipment and consumables as ``tier_x_loadout`` where the vehicle accepts them."""
+    definition = _bot_vehicle(Path(game), nation, name, TOP)
+    if definition is None:
+        raise ValueError(f'Unsupported vehicle: {nation}/{name}')
+    shells = tuple(definition.inventory['shells'])
+    try:
+        loadout = equipment_loadout(Path(game), definition)
+        definition = apply_definition(Path(game), definition, loadout)
+        specs = tuple(resolve_loadout(Path(game), definition, loadout))
+    except (ValueError, KeyError, IndexError):
+        specs = (None,)
+    if any(spec is None for spec in specs):
+        specs = tier_x_loadout(game, *MEDIUMS[0]).consumables
+    return Loadout(definition, shells, specs, vehicle_class(Path(game), definition))
+
+
 def equipment_loadout(game, definition):
     """Equipment, provisions and consumables for one stock Tier X seat."""
     from ..catalog import load_catalog
@@ -321,7 +340,7 @@ def _validate_seats(lineup, policy_seats):
 
 
 def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7, resources=None, modules='authored',
-                strategies=None, swap_spawns=False, seeded_noise=False):
+                strategies=None, swap_spawns=False, seeded_noise=False, loadouts=None):
     """Construct and start one deterministic game.
 
     ``lineup`` maps every (team, slot) to (nation, vehicle); ``policy_seats`` are the
@@ -348,7 +367,8 @@ def build_arena(game, map_key, seed, lineup=None, policy_seats=(), *, minutes=7,
         raise ValueError('Expected a nonnegative integer seed')
     lineup = dict(default_lineup(seed) if lineup is None else lineup)
     policy = _validate_seats(lineup, policy_seats)
-    loadouts = {seat: tier_x_loadout(game, *tank) for seat, tank in lineup.items()}
+    # ``loadouts`` (seat -> Loadout) replaces the Tier X stock loadouts (replay scenes only).
+    loadouts = loadouts or {seat: tier_x_loadout(game, *tank) for seat, tank in lineup.items()}
     owns = resources is None
     if owns:
         resources = MapResources(game, map_key, modules)
