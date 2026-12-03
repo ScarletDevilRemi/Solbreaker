@@ -154,3 +154,34 @@ third person by eye. Those labels were then compared with kind 23 at the same mo
   0.1-0.3 s after kind 23 becomes 1.
 
 Still unchecked: consumable slot order (which slot each method 17 kind 11 activation is).
+
+### Playback check result: consumable slot order (2 December 2026)
+
+Client check (by the coordinator's session, replay `cac5d363`): the HUD shows three consumable
+buttons, top to bottom R, F, V. The cooldown counter appeared on **F** after the activation at
+54.8 s, on **V** after 67.8 s, and on **F** again after 148.5 s (recording times).
+
+Decoder side (Avatar method 17 `<BIHBhh>`, kind 11 = consumable slot). There is no explicit slot
+index; each row carries a compact id. In this replay:
+
+| recording time | rows (compact id, count, state, remaining, total) |
+|---|---|
+| 7.6 (first listing) | 5371, 4859, 1531, all state 1 (ready) |
+| 7.6 (second listing) | 4859, 5371, 1531, all state 1 |
+| 54.77 | 4859 state 2 (active), 20/20 s |
+| 67.77 | 1531 state 2, then state 3 (cooldown) 64/64 s |
+| 74.67 | 4859 state 3, 68/68 s |
+| 148.45 | 4859 state 2, 20/20 s |
+
+So F = 4859 and V = 1531, which leaves R = 5371.
+
+**Result:** the order of the *first* kind 11 listing at battle start (5371, 4859, 1531) equals the
+HUD order R, F, V (top to bottom). The second listing in the same packet (4859, 5371, 1531) does
+not, so it must not be used for slot order.
+
+**Mapping for labels:** slot index = position of the compact id in the first kind 11 listing
+(0 = R/top, 1 = F, 2 = V).
+
+Confidence: one replay, with two of the three slots observed directly; R follows by elimination.
+Before the mapping is relied on, it should be spot-checked on more replays: whenever the first
+listing is present, it should name every slot later activated.

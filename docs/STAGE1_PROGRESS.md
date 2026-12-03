@@ -240,3 +240,6 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   kept. Left/right follow the engine's measured steering: LEFT lowers yaw (-0.068 rad per step),
   RIGHT raises it, and reversing inverts. On the check replay, 22 of 22 shots are within 6 m of an
   enemy hull; median offset (forward, right, up) = (0.54, -0.47, 1.22) m.
+- 17:30 Replay consumable slot order checked against the client (one replay): the first Avatar 17
+  kind 11 listing at battle start is in HUD order R, F, V (top to bottom); the second listing is
+  not. Recorded in `REPLAY_LABEL_QA.md`.
