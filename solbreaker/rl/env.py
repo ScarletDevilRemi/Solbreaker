@@ -108,11 +108,14 @@ class BlitzEnv:
     def _variation(self):
         return dict(swap_spawns='seeded', seeded_noise=True) if self.randomize else {}
 
-    def reset(self, seed, map_key, lineup=None, policy_seats=()):
+    def reset(self, seed, map_key, lineup=None, policy_seats=(), strategies=None):
+        """``strategies`` (e.g. ``{2: 'win-seeking-pilot'}``) gives the stock bots of a team a scripted
+        match strategy (RL opponents)."""
         if self.match is not None:
             self.match.close()
         self.match = build_arena(self.game, map_key, seed, lineup, policy_seats, minutes=self.minutes,
-                                 resources=self._map_resources(map_key), **self._variation())
+                                 resources=self._map_resources(map_key), strategies=strategies,
+                                 **self._variation())
         match, arena = self.match, self.match.arena
         cards = {eid: vehicle_card(*self._loadout(seat)) for seat, eid in match.seats.items()}
         self.views = {seat: ClientView(match, seat, cards, arena.terrain, match.resources.raster) for seat in match.accounts}

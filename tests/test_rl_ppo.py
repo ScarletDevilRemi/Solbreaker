@@ -1,0 +1,196 @@
+"""PPO fine-tuning (``solbreaker.rl.ppo``): returns, distributions, critic input, and a smoke test."""
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+import torch
+
+from solbreaker.rl import ppo
+from solbreaker.rl.env import ACTION_SIZES, REWARD_COMPONENTS
+from tests.rl_support import GAME, requires_game
+
+
+def _logits(B=2, T=3, seed=0, mask_last=True):
+    g = torch.Generator().manual_seed(seed)
+    leaves = {k: torch.randn(B, T, n, generator=g, requires_grad=True) for k, n in ACTION_SIZES.items()}
+    out = dict(leaves)
+    if mask_last:   # an unseen enemy slot: -inf as in Policy.heads
+        out['target'] = out['target'].masked_fill(torch.arange(8) == 7, float('-inf'))
+    out['_leaves'] = leaves
+    return out
+
+
+def _actions(B=2, T=3, target=1):
+    a = {k: torch.zeros(B, T, dtype=torch.long) for k in ACTION_SIZES}
+    a['target'][:] = target
+    return a
+
+
+class ReturnsTests(unittest.TestCase):
+    def test_gae_matches_a_hand_computation(self):
+        r, v, g, lam = np.array([1., 0., 2.]), np.array([.5, .2, .1]), .9, .8
+        d2 = 2. - .1
+        d1 = 0. + g * .1 - .2
+        d0 = 1. + g * .2 - .5
+        a2, a1 = d2, d1 + g * lam * d2
+        a0 = d0 + g * lam * a1
+        adv, ret = ppo.gae(r, v, g, lam)
+        np.testing.assert_allclose(adv, [a0, a1, a2], rtol=1e-6)
+        np.testing.assert_allclose(ret, adv + v, rtol=1e-6)
+
+    def test_gae_with_lambda_one_and_zero_values_is_the_discounted_return(self):
+        adv, _ = ppo.gae(np.array([1., 1., 1.]), np.zeros(3), .5, 1.)
+        np.testing.assert_allclose(adv, [1.75, 1.5, 1.])
+
+    def test_outcome_is_credited_to_the_last_step_discounted_by_the_delay(self):
+        c = np.zeros((4, len(REWARD_COMPONENTS)), np.float32)
+        c[1, REWARD_COMPONENTS.index('damage_dealt')] = 1000.
+        c[2, REWARD_COMPONENTS.index('win')] = 1.          # ignored: the outcome is added explicitly
+        r = ppo.scalar_rewards(c, -1., 10, .9)
+        self.assertAlmostEqual(r[1], ppo.REWARD_WEIGHTS['damage_dealt'] * 1000)
+        self.assertEqual(r[2], 0.)
+        self.assertAlmostEqual(r[3], -ppo.OUTCOME_WEIGHT * .9 ** 10, places=5)
+
+    def test_every_reward_component_has_a_weight(self):
+        self.assertEqual(set(ppo.REWARD_WEIGHTS), set(REWARD_COMPONENTS))
+        self.assertEqual(ppo.REWARD_WEIGHTS['win'], 0.)
+
+
+class DistributionTests(unittest.TestCase):
+    def test_inactive_heads_do_not_count(self):
+        logits = _logits()
+        with_target = _actions(target=1)
+        lp, _ = ppo.log_probs(logits, with_target)
+        # Changing look (inactive with a target) leaves the log-probability unchanged...
+        other = dict(with_target, look=torch.full((2, 3), 5, dtype=torch.long))
+        torch.testing.assert_close(ppo.log_probs(logits, other)[0], lp)
+        # ...changing cell does not.
+        other = dict(with_target, cell=torch.full((2, 3), 5, dtype=torch.long))
+        self.assertFalse(torch.allclose(ppo.log_probs(logits, other)[0], lp))
+        no_target = _actions(target=0)
+        other = dict(no_target, cell=torch.full((2, 3), 5, dtype=torch.long))
+        torch.testing.assert_close(ppo.log_probs(logits, other)[0], ppo.log_probs(logits, no_target)[0])
+
+    def test_log_prob_is_the_sum_of_the_active_heads(self):
+        logits = _logits()
+        a = _actions(target=0)
+        lp, _ = ppo.log_probs(logits, a)
+        expected = sum(torch.log_softmax(logits[k], -1)[..., 0] for k in ACTION_SIZES if k not in ('cell', 'sub', 'lead'))
+        torch.testing.assert_close(lp, expected)
+
+    def test_kl_is_zero_against_itself_and_positive_otherwise_with_finite_gradients(self):
+        logits = _logits()
+        a = _actions(target=2)
+        kl = ppo.kl_divergence(logits, {k: v.detach() for k, v in logits.items() if k != '_leaves'}, a)
+        torch.testing.assert_close(kl, torch.zeros_like(kl), atol=1e-6, rtol=0)
+        ref = _logits(seed=1)
+        kl = ppo.kl_divergence(logits, {k: v.detach() for k, v in ref.items() if k != '_leaves'}, a)
+        self.assertTrue(bool((kl > 0).all()))
+        _, entropy = ppo.log_probs(logits, a)
+        (kl.sum() - entropy.sum()).backward()
+        for v in logits['_leaves'].values():
+            self.assertTrue(bool(torch.isfinite(v.grad).all()))
+
+    def test_ppo_loss_clips_the_ratio(self):
+        old = torch.zeros(1, 4)
+        valid = torch.ones(1, 4)
+        adv = torch.tensor([[1., 1., -1., -1.]])
+        logp = torch.log(torch.tensor([[2., .5, 2., .5]]))
+        loss, clipped = ppo.ppo_loss(logp, old, adv, valid, .2)
+        # min(r A, clip(r) A): 1.2, 0.5, -2.0, -0.8
+        self.assertAlmostEqual(float(loss), -(1.2 + .5 - 2. - .8) / 4, places=5)
+        self.assertAlmostEqual(float(clipped), 1.)
+
+
+class CriticInputTests(unittest.TestCase):
+    @staticmethod
+    def _state():
+        rows = {}
+        for team in (1, 2):
+            for slot in range(7):
+                rows[(team, slot)] = dict(position=(team * 100. + slot, 5., slot * 10.), yaw=.1 * slot, speed=3.,
+                                          health=1000. - slot, max_health=2000., alive=True, turret_yaw=0.,
+                                          gun_pitch=0., reload_left=2., clip=None, ammo={}, shell=1,
+                                          spotted_by_enemy=False, damage=100. * slot, kills=0)
+        return dict(vehicles=rows, time=60., capture=(10., 30.))
+
+    def test_own_seat_first_then_allies_then_enemies_and_own_capture_first(self):
+        state = self._state()
+        v = ppo.privileged_vector(state, (2, 3))
+        self.assertEqual(v.shape, (ppo.PRIVILEGED_SIZE,))
+        F = ppo.VEHICLE_FEATURES
+        self.assertEqual(v[0], 0.)                                         # own relative x
+        self.assertAlmostEqual(v[6], (1000. - 3) / 2000.)                   # own health fraction
+        self.assertAlmostEqual(v[F + 6], 1000. / 2000.)                     # first ally: slot 0
+        self.assertAlmostEqual(v[7 * F], (100. - 203.) / 500., places=5)    # first enemy: team 1 slot 0
+        np.testing.assert_allclose(v[-3:], [60 / 420, .3, .1], rtol=1e-6)
+        self.assertEqual(ppo.seat_order(state['vehicles'], (1, 0))[:2], [(1, 0), (1, 1)])
+
+
+class TaskTests(unittest.TestCase):
+    def test_each_map_seed_is_played_from_both_sides_and_opponents_alternate(self):
+        cfg = ppo.Config(games=8)
+        tasks = ppo.iteration_tasks('/g', 0, cfg, 'c.pt', '/tmp/x')
+        pairs = {}
+        for t in tasks:
+            pairs.setdefault((t['map_key'], t['seed']), []).append((t['policy_team'], t['opponent']))
+        self.assertEqual(len(pairs), 4)
+        for sides in pairs.values():
+            self.assertEqual(sorted(s for s, _ in sides), [1, 2])
+            self.assertEqual(len({o for _, o in sides}), 1)
+        self.assertEqual(sorted({o for v in pairs.values() for _, o in v}), sorted(ppo.OPPONENTS))
+        later = ppo.iteration_tasks('/g', 1, cfg, 'c.pt', '/tmp/x')
+        self.assertFalse({(t['map_key'], t['seed']) for t in later} & set(pairs))
+
+
+@requires_game
+class SmokeTests(unittest.TestCase):
+    def test_rollouts_and_a_few_updates_on_a_tiny_game(self):
+        from solbreaker.rl.actor import PolicyActor
+        from solbreaker.rl.policy import Policy
+        torch.manual_seed(0)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            init = d / 'init.pt'
+            torch.save(dict(model=Policy().state_dict(), fire_threshold=None), init)
+            cfg = ppo.Config(chunk=16, batch_chunks=4, epochs=1, critic_epochs=1, critic_batch=256,
+                             chunk_fraction=1., duty=1.)
+            paths = []
+            for team, opponent in ((1, 'win-seeking-pilot'), (2, 'stock')):
+                path = d / f'r{team}.npz'
+                summary = ppo.rollout_task(str(GAME), 'fort', 3, str(init), str(path), team, opponent,
+                                           chunk=cfg.chunk, max_steps=40)
+                self.assertEqual(summary['agent_steps'], 7 * 40)
+                paths.append(path)
+            with np.load(paths[0]) as z:
+                self.assertEqual(z['privileged'].shape, (280, ppo.PRIVILEGED_SIZE))
+                self.assertEqual(len(z['h0']), 7 * 3)                       # chunks start at t = 0, 16, 32
+                self.assertTrue(np.isfinite(z['logp']).all() and (z['logp'] < 0).all())
+            model = ppo.load_policy(init)
+            reference = ppo.load_policy(init).eval()
+            critic = ppo.make_critic()
+            opt = torch.optim.Adam(model.parameters(), lr=1e-4)
+            copt = torch.optim.Adam(critic.parameters(), lr=1e-3)
+            before = [p.detach().clone() for p in model.parameters()]
+            rng = np.random.default_rng(0)
+            device = torch.device('cpu')
+            stats = ppo.update(model, reference, critic, opt, copt, paths, cfg, device, rng, train_policy=False)
+            self.assertNotIn('kl', stats)
+            self.assertTrue(all(torch.equal(a, b) for a, b in zip(before, model.parameters())))
+            for _ in range(2):
+                stats = ppo.update(model, reference, critic, opt, copt, paths, cfg, device, rng)
+            self.assertEqual(stats['agent_steps'], 2 * 280)
+            self.assertEqual(stats['chunks'], 2 * 7 * 3)
+            for k in ('policy_loss', 'kl', 'entropy', 'approx_kl', 'critic_loss'):
+                self.assertTrue(np.isfinite(stats[k]), k)
+            self.assertGreater(stats['kl'], 0.)
+            self.assertFalse(all(torch.equal(a, b) for a, b in zip(before, model.parameters())))
+            out = d / 'ppo.pt'
+            ppo.save(out, model, critic, opt, copt, 1, cfg, init, [stats])
+            actor = PolicyActor.load(out, greedy=False)
+            self.assertIsNone(actor.fire_threshold)
+
+
+if __name__ == '__main__':
+    unittest.main()
