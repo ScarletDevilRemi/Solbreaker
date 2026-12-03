@@ -269,3 +269,13 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   - Kind 23 records: 33 of about 20,800 (12 replays) set bit 31 as well as the 0/1 mode bit, in
     short mid-battle runs. The view uses the low bit; `step_view_flag` keeps the flag. Its meaning
     is not yet checked in playback.
+- BC v6: v5 fine-tuned for 45 min (fresh optimiser, focal fire loss) on ws-v1 + dagger-1 +
+  dagger-2 (151 training games, 26 held out). Held-out (now including DAgger windows): drive 34.7 %,
+  target 78.6 %, cell top-3 37.3 % (median 4.95 px), fire AP 0.40, balanced accuracy 0.71. The
+  fire threshold is 0.4.
+- Closed loop for v6, greedy with drive sampled (same 24 pairs): Elo **-4.4 [-63.0, 49.0]**; 0 W /
+  34 D / 14 L. By side: team 1 11.3 [-54.1, 71.0], team 2 -20.4 [-110.7, 41.5]. Per game it deals
+  8,667 damage and receives 10,823. Tanks stand still 81.9 % of steps and drive 1,332 m. There are
+  234 fire commands per game: 65.1 shots and 40.0 hits (hit rate 62 %). Compared with v5 (-45.5),
+  it trades better (receives 16 % less damage, deals 13 % more) and loses less often (14 against 21).
+  It still never wins, so it is not above stock: it mostly holds for a timeout draw.
