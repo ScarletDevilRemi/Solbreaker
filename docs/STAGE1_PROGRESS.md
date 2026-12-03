@@ -304,3 +304,42 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
 - 03:02Z: 3-hour bug-finding run started (`runtime/ppo/run1`). Quick 24-game Elo (every head
   sampled) every 30 minutes; the first one is v6 itself under full sampling, as the baseline.
   It ends with a 48-game side-swapped Elo.
+- 3 Dec, 06:04Z. PPO run 1 (3 h, bug-finding) finished cleanly: 28 iterations, 3.8 M agent-steps,
+  224 rollout games and 120 evaluation games. There were no crashes, NaNs or rollout errors.
+  Iterations took 3.6 min of rollouts plus 0.5 min of update. Peak memory was 5.6 GB for all
+  processes, and free disk never fell below 99 GB.
+  - Elo vs stock, every head sampled: iteration 0 (v6) -37 [-111, 27]; iteration 7 -37; iteration
+    14 -54; iteration 22 +26.5 [-91, 115]. The final 48-game Elo at iteration 28 was
+    **-20.4 [-81.3, 34.1]**, 0 W / 32 D / 16 L. No change beyond noise.
+  - The policy barely moved. KL to v6 reached only 0.013, and per-head KL on held-out states was
+    at most 0.004 (drive). Per-update approx-KL was about 0.0015 with 1 % of ratios clipped
+    (lr 1e-5). Per-head entropy did not change: drive 0.91, cell 2.8, sub 2.3, look 0.28 and fire
+    0.015 nats.
+  - The critic learned quickly: explained variance rose from 0.03 to 0.96-0.98 by iteration 10.
+  - Reward shares (mean absolute weighted return per tank): outcome 58 %, damage dealt 21 %,
+    damage received 12 %, spotting assist 7 %, kills 2 %, tracking assist 0.2 %, capture 0 %.
+    The outcome was -3 in 222 of 224 games (2 wins), so its share is a constant that carries
+    no signal towards winning. At gamma 0.995 it was also invisible more than about 20 s before
+    the end. The policy never captured.
+  - Standing still did not fall: 0.808 in the first half, 0.818 in the second.
+  - Against the Win-seeking opponent: 0 wins in 112 games, mostly losses. Against stock: 3 W,
+    mostly draws.
+  - The coordinator's concern about the dead-seat outcome discount is valid: dying early shrinks
+    the discounted -3. The fix is to keep the discount consistent but make the outcome reachable
+    (gamma 0.999) and add a dense signal (capture shaping); there is no per-step time penalty,
+    because dead tanks receive none and dying would then pay.
+- Fixes (commit aa91630, 15 tests):
+  - The policy learning rate starts at 3e-5 and adapts towards a per-update KL of 0.01 (k3
+    estimator).
+  - Gamma is 0.999.
+  - Every seat gets team capture shaping: 2 x the change in (own - enemy) capture progress.
+  - Damage received is -0.25 per 1,000 HP.
+  - Per-head entropy is logged.
+  - The run can end at a fixed UTC time, start from another run's policy, and append evaluations
+    here. SIGTERM/SIGHUP clean up the rollouts.
+  - A dry run killed mid-iteration resumed from the latest checkpoint with its evaluation cadence
+    kept.
+- 07:00Z: PPO run 2 started (`runtime/ppo/run2.sh`, resumable; re-running the script continues
+  it). It starts from run 1's best policy (iteration 22), with KL to v6. It ends by 20:00Z
+  (12:00 Vancouver), leaving 25 minutes for the final 48-game Elo. A 24-game Elo every hour is
+  appended below.
