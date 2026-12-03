@@ -601,3 +601,73 @@ on 189 steps and shaded on 174 (the rest: target left view); 3 ms per shaded ste
 1. Confirm replay training is allowed (the coordinator's reading of the 21:24Z message).
 2. Encounter only (0.59 M steps, matches the sim), or Supremacy too with a mode input?
 3. Split by recorder as agreed: the roster gives nicknames, so recorders can be held out whole.
+
+### Event-key BC (k1): 48-game check vs stock (3 Dec, finished 22:48Z)
+
+k1 = v6 + 40 min BC with the W/A/S/D press/release heads (teacher `ws-v1` + DAgger 1-2; fire
+threshold 0.2). 24 side-swapped pairs on holland/lagoon/erlenberg/himmelsdorf, key heads
+sampled, everything else greedy (`runtime/eval/keys-k1.jsonl`). v6's earlier 48 games
+(`bc-v6-sampledrive.jsonl`, same seeds, drive head sampled) for comparison:
+
+| | k1 (keys) | v6 (drive classes) |
+|---|---|---|
+| Wins / draws / losses | 0 / 35 / 13 | 0 / 34 / 14 |
+| Score counting draws as losses | 0 | 0 |
+| Damage dealt / received | 0.80 | 0.80 |
+| Standing-still fraction | 0.76 | 0.82 |
+| Metres driven per tank-minute | 56.7 | 42.8 |
+| First contact, median | 47 s | not recorded |
+| Shots / hit rate | 3,914 / 0.57 | 3,124 / 0.62 |
+| Presses per minute | 31.1 | — |
+| Hold median W / A / S / D (s) | 0.6 / 0.2 / 0.9 / 0.2 | — |
+| Hold mean W / A / S / D (s) | 1.18 / 0.67 / 1.15 / 0.78 | — |
+| A/D wiggles per minute | 3.9 | — |
+
+Keys drive about a third more than the drive head and shoot more, but the result is the
+same: no wins, mostly timeouts. Taps are short (A/D 0.2 s median), as in the teacher labels.
+The v6 key check and the queued PPO run 3 from k1 were cancelled for the replay plan below.
+
+### Replay actions and k2 (3 Dec, from 22:35Z)
+
+Tyler's decision (22:34Z, relayed): train on all rebuilt replays, Encounter and Supremacy,
+with a mode input, weighted toward Encounter, split by recorder with a per-recorder cap,
+mixed with teacher data by per-head weights; lead stays masked; crew injuries 0.
+
+**Labels** (`replay_view.ReplayActions`, for the decision step (t, t+0.1] after the
+observation at t, like the teacher's):
+- drive: hull-motion class, smoothed; key press/release events follow from it.
+- fire: an own shot in the step. shell: a switch to another shell (slot in sorted ammo
+  rows, as the env numbers them). consumable: activation, slot in first-listing (HUD) order.
+- aim, from the last 0x27 record in the step: target = visible enemy whose interpolated
+  hull origin is nearest the aim point within 6 m; cell = aim pixel on its grid (target
+  motion between pose and aim time removed; no label when off the grid); look when no
+  target; new auxiliary `aim` head = 16 yaw x 16 log-range bins in the own-hull frame,
+  every step. sub and lead are not labelled.
+- A bug in the first build: drive labels were matched to the floor label step, which missed
+  every step on replays whose 10 Hz grids differ in phase by > 0.06 s. Fixed (nearest step);
+  files already written are repaired before training (`repair_drive`).
+
+**Check against the simulator** (`validate_actions`: a stock game recorded as a replay, 4
+seats, 150 s; labels vs the teacher's own for the same steps): fire 20/20 shots, no false
+ones; target agrees on 99.8 % of 3,150 steps; cell exact on 95.6 %, within one cell on 100 %;
+look 85 % (yaw bin 88 %). The stock bots used no shell or consumable in that game; the
+consumable slot order comes from the playback check (`REPLAY_LABEL_QA.md`). A one-replay
+spot check reproduces the playback: activations at 54.8 s (slot F), 67.8 s (V), 148.4 s (F).
+
+**Training changes** (`bc`):
+- `mode` input (1 = Supremacy) through a zero-initialised projection without bias: the sim
+  and older checkpoints are Encounter (0) unchanged.
+- No "replay" source flag in the observation. Each head is masked where a file has no
+  label, observations match the sim within the stated tolerances, and a flag would have to
+  be set to one value when acting anyway. A `source` row label scales the losses instead.
+- Batches are half teacher, half replay. Replay loss scales: drive and keys 1, fire 1,
+  target/cell/look 0.5, aim 0.5, shell 0.5, consumable 0.25; aim heads x5 at a shot.
+- Split by recorder (95 recorders): test about 10 % of steps, validation 10 %, the rest
+  train; a recorder with > 5 % of all steps always trains. Training weights: Encounter x2,
+  each recorder capped at 8 % of the weighted training rows. The split is written to
+  `runtime/bc/k2/replay_split.json`.
+- Unsupported opponent vehicles in the shading scene: replays with a vehicle we can't
+  build in either team fail the demo build (listed in `runtime/replay-demos/*.jsonl`).
+
+k2 = k1 + 60 min of this mix; then fire threshold, 48 games vs stock, and 48 head-to-head
+games vs k1 (`evaluate --opponent`).
