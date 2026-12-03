@@ -696,6 +696,100 @@ class ReplayShading:
         return fine, enemy
 
 
+# -- demonstrations in the teacher's file format ----------------------------------------
+LABELS = Path('runtime/replay-labels')
+DATA_OUT = Path('runtime/replay-demos')
+
+
+def drive_flags(name, times):
+    """Per-step held W/A/S/D flags at ``times`` from the replay's motion-derived drive classes
+    (``replay_labels``: hull motion, not recorded input), smoothed (``keys.smooth_bits``); -1 where
+    the pose is stale."""
+    from .keys import flags_of, smooth_bits
+    with np.load(LABELS / (Path(name).stem + '.npz')) as z:
+        lt, drive = z['step_t'], z['step_drive']
+    j = np.clip(np.searchsorted(lt, times + 1e-6) - 1, 0, len(lt) - 1)
+    near = np.abs(lt[j] - times) <= .06
+    flags = np.where(near, flags_of(drive[j]), -1).astype(np.int16)
+    return smooth_bits(flags)
+
+
+def replay_target(name, roster, times):
+    """Per-step target entity (enemy nearest the aim point, ``replay_labels`` step_enemy) or None."""
+    with np.load(LABELS / (Path(name).stem + '.npz')) as z:
+        lt, enemy = z['step_t'], z['step_enemy']
+    j = np.clip(np.searchsorted(lt, times + 1e-6) - 1, 0, len(lt) - 1)
+    return [roster[int(enemy[i])]['entity'] if abs(lt[i] - t) <= .06 and enemy[i] >= 0 else None
+            for i, t in zip(j, times)]
+
+
+def write_demos(game, name, row, resources, out_dir=DATA_OUT):
+    """One replay -> ``out_dir/<stem>.npz`` in the teacher's per-game format (``teacher._compact``
+    arrays, ``meta_*``, ``static_map``, ``summary``), every 10 Hz step while the recorder is alive.
+
+    Labels: only driving. ``label_drive`` is the smoothed motion-derived class (the key-event labels
+    and the held-keys input follow from it in ``bc``); every other head is -1 (no label): replay
+    aim and fire labels are not approved for training, and lead is left to RL. The fine shading
+    follows the previous step's replay target, as teacher data follows the teacher's."""
+    from .keys import DRIVE_FLAGS
+    from .replay_decode import load as load_table
+    from .teacher import DYNAMIC_MAP, STATIC_MAP, _compact
+    line = timeline(REPLAYS / name, row['map'])
+    definitions = definitions_for(game, line.roster)
+    if definitions.get(line.vehicle) is None:
+        return dict(file=name, skipped='recorder vehicle unsupported')
+    view = ReplayView(line, definitions, resources.terrain, resources.raster, resources.spec,
+                      crew_specs_for(game, definitions[line.vehicle][0]))
+    scene = ReplayShading(game, line, resources)
+    # The label tables index the roster as decoded by replay_decode (same Avatar 48 parse).
+    roster = load_table(Path('runtime/replay-tables') / (Path(name).stem + '.npz'))['meta']['roster']
+    rows = {k: [] for k in ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynamic',
+                            'shading', 'enemy_shading')}
+    times, static_map, previous = [], None, None
+    try:
+        for t, obs in steps(line, view):
+            fine, enemy = scene.shade(view, previous)
+            obs = dict(obs, shading=np.eye(5, dtype=np.float32)[np.minimum(fine, 4)].transpose(2, 0, 1),
+                       shading_valid=np.array(fine[0, 0] != INVALID),
+                       enemy_shading=np.eye(5, dtype=np.float32)[np.minimum(enemy, 4)].transpose(0, 3, 1, 2),
+                       enemy_shading_valid=enemy[:, 0, 0] != INVALID)
+            if static_map is None:
+                static_map = obs['map'][list(STATIC_MAP)].astype(np.float16)
+            for k, v in _compact(obs).items():
+                rows[k].append(v)
+            times.append(t)
+            previous = replay_target(name, roster, np.array([t]))[0]
+    finally:
+        scene.close()
+    if not times:
+        return dict(file=name, skipped='no steps')
+    times = np.array(times)
+    flags = drive_flags(name, times)
+    index = {f: i for i, f in enumerate(DRIVE_FLAGS)}
+    drive = np.array([index.get(int(f), -1) if f >= 0 else -1 for f in flags], np.int16)
+    n = len(times)
+    arrays = {k: np.stack(v) for k, v in rows.items()}
+    arrays.update(meta_seat=np.zeros(n, np.int32), meta_step=np.arange(n, dtype=np.int32),
+                  meta_window=np.zeros(n, np.int32), meta_team=np.full(n, line.team, np.int32),
+                  meta_time=times.astype(np.float32), static_map=static_map, label_drive=drive)
+    from .bc import HEADS
+    for head in HEADS:
+        if head != 'drive':
+            arrays[f'label_{head}'] = np.full(n, -1, np.int16)
+    arrays['label_aim_inside'] = np.full(n, -1, np.int16)
+    recorder = next((r.get('nickname') for r in roster if r['entity'] == line.vehicle), None)
+    summary = dict(source='replay', file=name, map=row['map'],
+                   gameplay={ENCOUNTER: 'encounter', SUPREMACY: 'supremacy'}.get(line.gameplay, 'unknown'),
+                   recorder=recorder or line.meta.get('playerName'), vehicle=line.meta.get('playerVehicleName'),
+                   steps=n, drive_known=int((drive >= 0).sum()), shading_seconds=round(scene.seconds, 1))
+    arrays['summary'] = np.frombuffer(json.dumps(summary).encode(), np.uint8)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp = out_dir / (Path(name).stem + '.tmp.npz')
+    np.savez_compressed(tmp, **arrays)
+    tmp.replace(out_dir / (Path(name).stem + '.npz'))
+    return summary
+
+
 # -- building a view for one replay -----------------------------------------------------
 def crew_specs_for(game, definition):
     """The simulator's crew specs (roles per Health extra) for one vehicle, from the same
