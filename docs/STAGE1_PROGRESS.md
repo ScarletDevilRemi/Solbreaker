@@ -351,3 +351,4 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
 - 13:08Z PPO `run2` iteration 79: 24-game Elo vs stock 56.3 [11.3, 100.0] (1 W / 19 D / 4 L), still 0.82 over the last 4 iterations.
 - 14:20Z PPO `run2` iteration 95: 24-game Elo vs stock 11.3 [-72.0, 85.5] (1 W / 16 D / 7 L), still 0.804 over the last 4 iterations.
 - 15:31Z PPO `run2` iteration 111: 24-game Elo vs stock 26.5 [-37.0, 100.0] (1 W / 17 D / 6 L), still 0.812 over the last 4 iterations.
+- 16:45Z PPO `run2` iteration 127: 24-game Elo vs stock 11.3 [-110.7, 114.5] (3 W / 12 D / 9 L), still 0.81 over the last 4 iterations.
