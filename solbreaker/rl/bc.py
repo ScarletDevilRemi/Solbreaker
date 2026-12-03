@@ -306,7 +306,9 @@ def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, foc
     masks = dict(cell=mask & has_target, sub=mask & has_target, lead=mask & has_target, look=mask & ~has_target)
     total, parts, correct = 0., {}, {}
     for k in HEADS:
-        m = masks.get(k, mask)
+        # -1 = no label for this head on this row (replay demonstrations label driving only;
+        # teacher labels are never negative, so teacher training is unchanged).
+        m = masks.get(k, mask) & (y[k] >= 0)
         n = m.sum()
         if n == 0:
             continue
@@ -423,7 +425,7 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
     with torch.no_grad():
         for obs, labels, valid in data.sequential(max_chunks):
             t, y, v = to_torch(obs, labels, valid, device)
-            out, _ = model(t, target=y['target'], cell=y['cell'], goal='goal' in y)
+            out, _ = model(t, target=y['target'].clamp(min=0), cell=y['cell'].clamp(min=0), goal='goal' in y)
             _, _, correct = losses(out, y, v)
             for k, (c, n) in correct.items():
                 tally.setdefault(k, [0, 0])
@@ -561,7 +563,7 @@ def train(args):
         started = time.monotonic()
         obs, labels, valid = data.batch(args.batch)
         t, y, v = to_torch(obs, labels, valid, device)
-        out_, _ = model(t, target=y['target'], cell=y['cell'], goal='goal' in y)
+        out_, _ = model(t, target=y['target'].clamp(min=0), cell=y['cell'].clamp(min=0), goal='goal' in y)
         loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in, fire_loss=args.fire_loss,
                                     fire_weight=args.fire_weight, key_weight=args.key_weight,
                                     drive_weight=args.drive_weight)
