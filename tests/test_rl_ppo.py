@@ -52,6 +52,26 @@ class ReturnsTests(unittest.TestCase):
         self.assertEqual(r[2], 0.)
         self.assertAlmostEqual(r[3], -ppo.OUTCOME_WEIGHT * .9 ** 10, places=5)
 
+    def test_capture_shaping_rewards_own_capture_and_penalises_the_enemys(self):
+        priv = np.zeros((4, ppo.PRIVILEGED_SIZE), np.float32)
+        priv[:, ppo.CAPTURE_OWN] = [0., .1, .1, .3]
+        priv[:, ppo.CAPTURE_ENEMY] = [0., 0., .2, .2]
+        shaping = ppo.capture_shaping(priv)
+        np.testing.assert_allclose(shaping, ppo.CAPTURE_WEIGHT * np.array([.1, -.2, .2, 0.]), atol=1e-6)
+        c = np.zeros((4, len(REWARD_COMPONENTS)), np.float32)
+        np.testing.assert_allclose(ppo.scalar_rewards(c, 1., 0, .9, privileged=priv)[:3], shaping[:3], atol=1e-6)
+
+    def test_the_policy_learning_rate_follows_the_target_kl(self):
+        cfg = ppo.Config(target_kl=.01, lr_min=1e-6, lr_max=1e-4)
+        self.assertAlmostEqual(ppo.adapt_lr(3e-5, .001, cfg), 4.5e-5)
+        self.assertAlmostEqual(ppo.adapt_lr(3e-5, .05, cfg), 2e-5)
+        self.assertEqual(ppo.adapt_lr(3e-5, .01, cfg), 3e-5)
+        self.assertEqual(ppo.adapt_lr(9e-5, 0., cfg), 1e-4)
+        self.assertEqual(ppo.adapt_lr(3e-5, None, cfg), 3e-5)
+
+    def test_end_time_is_utc(self):
+        self.assertEqual(ppo._parse_end('2026-12-03T20:00Z'), 1796328000)
+
     def test_every_reward_component_has_a_weight(self):
         self.assertEqual(set(ppo.REWARD_WEIGHTS), set(REWARD_COMPONENTS))
         self.assertEqual(ppo.REWARD_WEIGHTS['win'], 0.)
@@ -91,6 +111,13 @@ class DistributionTests(unittest.TestCase):
         (kl.sum() - entropy.sum()).backward()
         for v in logits['_leaves'].values():
             self.assertTrue(bool(torch.isfinite(v.grad).all()))
+
+    def test_head_entropies_cover_only_active_heads(self):
+        logits = {k: torch.zeros(1, 2, n) for k, n in ACTION_SIZES.items()}
+        a = _actions(B=1, T=2, target=0)
+        h = ppo.head_entropies(logits, a, torch.ones(1, 2))
+        self.assertNotIn('cell', h)
+        self.assertAlmostEqual(h['drive'], float(np.log(9)), places=5)
 
     def test_ppo_loss_clips_the_ratio(self):
         old = torch.zeros(1, 4)
@@ -182,8 +209,10 @@ class SmokeTests(unittest.TestCase):
                 stats = ppo.update(model, reference, critic, opt, copt, paths, cfg, device, rng)
             self.assertEqual(stats['agent_steps'], 2 * 280)
             self.assertEqual(stats['chunks'], 2 * 7 * 3)
-            for k in ('policy_loss', 'kl', 'entropy', 'approx_kl', 'critic_loss'):
+            for k in ('policy_loss', 'kl', 'entropy', 'approx_kl', 'critic_loss', 'lr'):
                 self.assertTrue(np.isfinite(stats[k]), k)
+            self.assertGreaterEqual(stats['approx_kl'], 0.)
+            self.assertIn('drive', stats['head_entropy'])
             self.assertGreater(stats['kl'], 0.)
             self.assertFalse(all(torch.equal(a, b) for a, b in zip(before, model.parameters())))
             out = d / 'ppo.pt'

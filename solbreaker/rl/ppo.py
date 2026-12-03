@@ -47,10 +47,18 @@ HEADS = ('drive', 'target', 'cell', 'sub', 'lead', 'look', 'fire', 'shell', 'con
 OBS_FIELDS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynamic', 'shading', 'enemy_shading')
 OPPONENTS = ('stock', 'win-seeking-pilot')
 # Per unit of each ``BlitzEnv`` reward component (damage in HP; a tier X tank has ~1,500-2,500).
-REWARD_WEIGHTS = dict(damage_dealt=1e-3, damage_received=-5e-4, kills=.2, tracking_assist=5e-4,
+# Run 1 (3 Dec) used damage_received -5e-4; halved so taking fire costs less than dealing it earns.
+REWARD_WEIGHTS = dict(damage_dealt=1e-3, damage_received=-2.5e-4, kills=.2, tracking_assist=5e-4,
                       spotting_assist=5e-4, damage_blocked=0., capture_points=1e-2, defense_points=1e-2,
                       win=0.)
 OUTCOME_WEIGHT = 3.                   # x (+1 win, -1 loss or timeout), credited as described above
+# Team capture shaping, per full circle (0 -> 100 points): every seat of the team, at every step,
+# earns CAPTURE_WEIGHT x (own team's capture gain - enemy team's capture gain). Run 1 never captured
+# (capture_points was 0 in all 224 games), and a timeout is scored as a loss, so the outcome was a
+# constant -3 that carried no signal towards winning. There is deliberately no per-step time
+# penalty: dead tanks receive no further rewards, so one would make dying early pay.
+CAPTURE_WEIGHT = 2.
+CAPTURE_OWN, CAPTURE_ENEMY = -2, -1       # privileged_vector indices of the capture fractions
 VEHICLE_FEATURES = 19
 PRIVILEGED_SIZE = 14 * VEHICLE_FEATURES + 3
 HIDDEN = 512
@@ -63,12 +71,15 @@ class Config:
     game_minutes: int = 7             # whole minutes, 1 to 60 (the room requires an int)
     chunk: int = 64                   # recurrent PPO sequence length (steps of 0.1 s)
     chunk_fraction: float = .5        # share of chunks used for the policy update (memory bound)
-    gamma: float = .995
+    gamma: float = .999               # run 1 used .995 (a ~20 s horizon hid the outcome until the end)
     lam: float = .95
     clip: float = .2
     epochs: int = 2
     batch_chunks: int = 32
-    lr: float = 1e-5
+    lr: float = 3e-5                  # initial; adapted towards target_kl after every update
+    target_kl: float = .01            # per-update KL(old || new); run 1 stayed near .0015 at lr 1e-5
+    lr_min: float = 1e-6
+    lr_max: float = 3e-4
     critic_lr: float = 3e-4
     critic_epochs: int = 4
     critic_batch: int = 4096
@@ -116,14 +127,40 @@ def privileged_vector(state, seat):
 
 # -- returns ---------------------------------------------------------------------------------
 
-def scalar_rewards(components, outcome, delay, gamma, weights=REWARD_WEIGHTS, outcome_weight=OUTCOME_WEIGHT):
+def capture_shaping(privileged, weight=CAPTURE_WEIGHT):
+    """(n, PRIVILEGED_SIZE) one seat's critic inputs -> (n,) team capture shaping: the change in
+    (own - enemy) capture fraction from step t to t+1 (0 on the last step, whose next state is not
+    recorded)."""
+    out = np.zeros(len(privileged), np.float32)
+    if len(privileged) > 1:
+        lead = privileged[:, CAPTURE_OWN] - privileged[:, CAPTURE_ENEMY]
+        out[:-1] = weight * np.diff(lead)
+    return out
+
+
+def scalar_rewards(components, outcome, delay, gamma, weights=REWARD_WEIGHTS, outcome_weight=OUTCOME_WEIGHT,
+                   privileged=None):
     """(n, len(REWARD_COMPONENTS)) components -> (n,) rewards, with the game outcome credited to
-    the last step, discounted by ``delay`` (steps from this seat's last step to the game's end)."""
+    the last step, discounted by ``delay`` (steps from this seat's last step to the game's end), plus
+    the team capture shaping when ``privileged`` is given."""
     w = np.array([weights[k] for k in REWARD_COMPONENTS], np.float32)
     r = components.astype(np.float32) @ w
+    if privileged is not None:
+        r = r + capture_shaping(privileged)
     if len(r):
         r[-1] += outcome_weight * outcome * gamma ** delay
     return r
+
+
+def adapt_lr(lr, approx_kl, cfg):
+    """Scale the policy learning rate towards ``cfg.target_kl`` (per update)."""
+    if approx_kl is None:
+        return lr
+    if approx_kl > 2 * cfg.target_kl:
+        lr /= 1.5
+    elif approx_kl < cfg.target_kl / 2:
+        lr *= 1.5
+    return float(min(max(lr, cfg.lr_min), cfg.lr_max))
 
 
 def gae(rewards, values, gamma, lam):
@@ -171,6 +208,21 @@ def log_probs(logits, actions, temperature=1.):
         logp = logp + lp.gather(-1, actions[k].long()[..., None])[..., 0].nan_to_num(neginf=-1e9) * m
         entropy = entropy - _plogp(lp.exp(), lp, torch.zeros_like(lp)) * m
     return logp, entropy
+
+
+def head_entropies(logits, actions, valid, temperature=1.):
+    """Mean entropy of each head over the valid steps where it is active (for logging)."""
+    import torch
+    import torch.nn.functional as F
+    masks = head_masks(actions)
+    out = {}
+    with torch.no_grad():
+        for k in HEADS:
+            m = masks[k] & valid.bool()
+            if m.any():
+                lp = F.log_softmax(logits[k].float() / temperature, -1)[m]
+                out[k] = float(-_plogp(lp.exp(), lp, torch.zeros_like(lp)).mean())
+    return out
 
 
 def kl_divergence(logits, reference, actions, temperature=1.):
@@ -330,6 +382,8 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
         totals = arrays['rewards'].sum(0) / 7 if len(arrays['rewards']) else np.zeros(len(REWARD_COMPONENTS))
         summary['components'] = {k: round(float(v) * REWARD_WEIGHTS[k], 4)
                                  for k, v in zip(REWARD_COMPONENTS, totals) if k != 'win'}
+        summary['components']['capture_shaping'] = round(float(sum(
+            capture_shaping(arrays['privileged'][arrays['seat'] == s]).sum() for s in range(7)) / 7), 4)
         summary['components']['outcome'] = OUTCOME_WEIGHT * outcome
         summary['return'] = round(sum(summary['components'].values()), 4)
         arrays['summary'] = np.frombuffer(json.dumps(summary).encode(), np.uint8)
@@ -370,7 +424,8 @@ class Batch:
                 if not len(idx):
                     continue
                 idx = idx[np.argsort(arrays['t'][idx])]
-                r = scalar_rewards(arrays['rewards'][idx], outcome, int(arrays['delay'][s]), cfg.gamma)
+                r = scalar_rewards(arrays['rewards'][idx], outcome, int(arrays['delay'][s]), cfg.gamma,
+                                   privileged=arrays['privileged'][idx])
                 adv[idx], ret[idx] = gae(r, values[idx], cfg.gamma, cfg.lam)
                 for start in range(0, len(idx), cfg.chunk):
                     self.chunks.append((g, idx[start:start + cfg.chunk], h0[(s, start)]))
@@ -452,6 +507,7 @@ def update(model, reference, critic, optimizer, critic_optimizer, paths, cfg, de
         return stats
     model.train()
     sums = dict(policy_loss=0., kl=0., entropy=0., clipped=0., approx_kl=0.)
+    head_sums, head_counts = {}, {}
     count = 0
     for _ in range(cfg.epochs):
         for obs, actions, old_logp, adv, valid, h0 in batch.policy_batches(rng):
@@ -477,7 +533,12 @@ def update(model, reference, critic, optimizer, critic_optimizer, paths, cfg, de
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
             optimizer.step()
             with torch.no_grad():
-                approx = (((old - logp) * valid_t).sum() / n)
+                # k3 estimator of KL(old || new): non-negative, low variance.
+                log_ratio = logp - old
+                approx = (((log_ratio.exp() - 1) - log_ratio) * valid_t).sum() / n
+                for k, v in head_entropies(out, a, valid_t).items():
+                    head_sums[k] = head_sums.get(k, 0.) + v
+                    head_counts[k] = head_counts.get(k, 0) + 1
             for k, v in (('policy_loss', surrogate), ('kl', kl), ('entropy', ent), ('clipped', clipped),
                          ('approx_kl', approx)):
                 sums[k] += float(v.detach())
@@ -485,7 +546,12 @@ def update(model, reference, critic, optimizer, critic_optimizer, paths, cfg, de
             pace(started)
     model.eval()
     stats.update({k: round(v / max(count, 1), 5) for k, v in sums.items()})
+    stats['head_entropy'] = {k: round(head_sums[k] / head_counts[k], 4) for k in head_sums}
     stats['policy_batches'] = count
+    lr = adapt_lr(optimizer.param_groups[0]['lr'], stats['approx_kl'] if count else None, cfg)
+    for group in optimizer.param_groups:
+        group['lr'] = lr
+    stats['lr'] = lr
     return stats
 
 
@@ -534,6 +600,12 @@ def _component_means(games):
     return {k: round(float(np.mean([g['components'][k] for g in games])), 4) for k in keys}
 
 
+def _parse_end(text):
+    """'2026-12-03T20:00Z' (UTC) -> unix time."""
+    import calendar
+    return calendar.timegm(time.strptime(text.rstrip('Z'), '%Y-%m-%dT%H:%M'))
+
+
 def train(args):
     """Bounded PPO run: iterations until ``--minutes`` (minus the final evaluation) or the disk guard.
 
@@ -544,8 +616,14 @@ def train(args):
     ``--final-pairs`` Elo of the last checkpoint.
     """
     import shutil
+    import signal
     import torch
     from .pool import run_tasks
+
+    def terminate(signum, frame):     # SIGTERM/SIGHUP: unwind so the rollout cleanup below runs
+        raise SystemExit(f'signal {signum}')
+    signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGHUP, terminate)
     device = torch.device('mps' if torch.backends.mps.is_available() and not args.cpu else 'cpu')
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
@@ -557,8 +635,12 @@ def train(args):
             f.write(json.dumps(row) + '\n')
         print(json.dumps(row), flush=True)
 
+    # Resume from the latest iteration checkpoint; a new run starts from --start (policy weights,
+    # e.g. a previous run's best.pt) or else from --init, which is always the KL reference.
     saved = sorted(out.glob('iter*.pt'))
-    state = torch.load(saved[-1] if saved else args.init, map_location='cpu', weights_only=False)
+    state = torch.load(saved[-1] if saved else (args.start or args.init), map_location='cpu', weights_only=False)
+    if not saved and 'critic' in state:          # a previous run's checkpoint: keep only the policy
+        state = dict(model=state['model'])
     overrides = {k: v for k, v in vars(args).items() if v is not None and k in Config.__dataclass_fields__}
     cfg = Config.from_dict({**state.get('config', {}), **overrides})
     model = load_policy(args.init).to(device)
@@ -579,7 +661,8 @@ def train(args):
                default=None)
     rng = np.random.default_rng(args.seed + iteration)
     started_at = time.time()
-    deadline = started_at + args.minutes * 60 - args.final_reserve * 60
+    end = _parse_end(args.end_at) if args.end_at else started_at + args.minutes * 60
+    deadline = end - args.final_reserve * 60
     emit(dict(kind='start', device=str(device), config=asdict(cfg), start_iteration=iteration,
               free_gb=round(free_gb(out), 1)))
 
@@ -596,9 +679,18 @@ def train(args):
         path = checkpoint_now()
         result = quick_elo(args.game, path, out / f'eval-{tag}-iter{iteration:04d}.jsonl', pairs, cfg.workers,
                            minutes=args.eval_game_minutes)
-        row = dict(kind='eval', iteration=iteration, pairs=pairs, checkpoint=path.name, **result)
+        row = dict(kind='eval', iteration=iteration, pairs=pairs, checkpoint=path.name, unix=time.time(), **result)
         log.append(row)
         emit(row)
+        if args.progress_log:
+            recent = [r for r in log if r.get('kind') == 'iteration'][-4:]
+            still = round(float(np.mean([r['still_fraction'] for r in recent if r.get('still_fraction') is not None])), 3) \
+                if recent else None
+            with open(args.progress_log, 'a') as f:
+                f.write(f"- {time.strftime('%H:%M', time.gmtime())}Z PPO `{out.name}` iteration {iteration}: "
+                        f"{2 * pairs}-game Elo vs stock {result.get('elo')} {result.get('ci95')} "
+                        f"({result.get('wins')} W / {result.get('draws')} D / {result.get('losses')} L), "
+                        f"still {still} over the last {len(recent)} iterations.\n")
         if (pairs == args.eval_pairs and result.get('elo') is not None
                 and (best is None or result['elo'] > best['elo'])):
             best = row
@@ -606,7 +698,8 @@ def train(args):
         return row
 
     stop = None
-    last_eval = None
+    # After a restart, keep the evaluation cadence instead of evaluating again at once.
+    last_eval = max((r['unix'] for r in log if r.get('kind') == 'eval' and 'unix' in r), default=None)
     failures = 0
     try:
         while iteration < args.iterations:
@@ -683,6 +776,9 @@ def main(argv=None):
     p.add_argument('--output', required=True)
     p.add_argument('--iterations', type=int, default=10_000)
     p.add_argument('--minutes', type=float, default=180, help='wall-clock budget, final evaluation included')
+    p.add_argument('--end-at', help="UTC end time, final evaluation included, e.g. 2026-12-03T20:00Z (overrides --minutes; survives restarts)")
+    p.add_argument('--start', help='initial policy weights for a new run (default: --init)')
+    p.add_argument('--progress-log', help='markdown file to append evaluation results to')
     p.add_argument('--final-reserve', type=float, default=20, help='minutes kept for the final evaluation')
     p.add_argument('--seed', type=int, default=1_000_000)
     p.add_argument('--keep', type=int, default=3, help='latest iteration checkpoints kept (plus best.pt)')
