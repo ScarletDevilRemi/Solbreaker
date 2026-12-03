@@ -112,6 +112,11 @@ class FireState:
         """Original source entity for the current or most recently ended fire."""
         return self._source
 
+    @property
+    def clock(self):
+        """Latest time this fire was started, advanced or stopped (None before the first)."""
+        return self._clock
+
     def _time(self, now):
         result = _finite(now, 'time')
         if self._clock is not None and result < self._clock:

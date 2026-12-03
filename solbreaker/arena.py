@@ -1388,6 +1388,11 @@ class Arena:
         self.pending_ignitions.pop(vehicle.entity_id, None)
         if fire is None:
             return
+        # A repair kit used at its input time (after the interval start) may
+        # already have stopped this fire later than an earlier shell impact in
+        # the same fixed step; a death from that impact stops it at the kit time.
+        if fire.clock is not None:
+            at = max(at, fire.clock)
         if not fire_advanced and vehicle.entity_id not in self.advancing_fires:
             self._advance_fire(vehicle, at)
         # The caller has processed all due ticks through this exact clock.
