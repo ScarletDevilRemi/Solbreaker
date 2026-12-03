@@ -444,3 +444,76 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
     example potential-based shaping on distance to the enemy base or on useful firing
     positions.
   - Fresh evaluation seeds for checkpoint selection, so "best" is not chosen on the test games.
+
+### Goal-head driving (engineering only, no training) and outcome-mix study: paused 21:10Z
+
+Tyler chose to pause for review. Everything was stopped at about 21:10Z, and nothing of ours
+is running.
+
+**Goal driving** (commit 42137a3, 19 new tests; the 46 existing RL tests still pass):
+- **New module `solbreaker/rl/goal.py`.**
+  - Goals are the 1,024 cells of the 32x32 map raster the policy already observes, plus
+    "hold" and "free drive". Free drive uses the old per-step `drive` head.
+  - `GoalPlanner` plans on `MapRaster.blocked` only (client-local map data), on a 4 m grid,
+    with no corner cutting.
+  - `GoalDriver` keeps a decision for 10 steps (1 s) unless the tank arrives, gets stuck,
+    can't reach the goal, or takes damage. It turns the goal into forward/left/right keys and
+    reverses with a local detour when stuck.
+- **Environment.** The optional `goal` action key goes through the same control RPC
+  (`dispatch_input`). Observations carry `goal_due` and `goal_current`. Without `goal`,
+  behaviour is unchanged.
+- **Controller check.** Fixed goals 60–250 m away on himmelsdorf, canyon, lagoon and
+  erlenberg, with stock bots around: 156 of 165 goals reached by tanks that survived (95 %),
+  in about 15 s for about 165 m. Himmelsdorf (urban) is the weakest map, with 6 of 35 goals
+  timing out.
+- **Policy.** New `goal` head: convolutional scores over the map raster plus coordinate
+  channels, modulated by the GRU state.
+  - Checkpoints saved before it load with the head untrained (`goal_trained` False).
+  - The actor emits goals only from a trained head.
+  - BC can train the head with `--goal-labels` (per-game input).
+- **Teacher labels** in `runtime/goal-labels`: the cell of the teacher's position 1.5 s
+  later, pushed out to at least 24 m along its motion, or "hold" if it moved under 2 m.
+
+  | Dataset | Games | Rows | Hold | Cell | No label |
+  |---|---|---|---|---|---|
+  | stock-v1 | 131 | 1.44M | 54 % | 30 % | 16 % |
+  | ws-v1 | 78 | 0.70M | 50 % | 34 % | 16 % |
+  | dagger-2 | 60 | 0.30M | — | — | all |
+
+  DAgger files record only learner seats, so their motion is the learner's and they get no
+  goal labels. Cell labels are always 1–2 cells from the current cell.
+- **Not done:** PPO support for the goal head (log-prob of `goal` only on due steps, `drive`
+  only under free drive), a BC run, and an evaluation.
+
+**Stock vs stock outcome mix** (WIP tool `tools/capture_study_wip.py`; data in
+`runtime/capture-study/stock-vs-stock.jsonl`):
+- **Setup:** current engine, the same as the RL evaluation (`BlitzEnv`, 7-minute Encounter,
+  seeded spawn swap and aim noise). 12 maps (4 eval + 8 train) x seeds 920001-920003.
+- **36 of the planned 48 games finished.** The 4th seed was stopped mid-batch and the 48
+  Win-seeking vs Win-seeking games never started.
+- **Outcomes:** 21 timeouts (58 %), 13 eliminations (36 %), 2 captures (6 %). Team 1 won 5,
+  team 2 won 10.
+  - Timeouts per map, out of 3: himmelsdorf 3, rudniki 3, the rest 1–2.
+  - At a timeout both teams usually still have tanks: median 3 v 2 alive.
+- **Timeouts are still the majority.** That is fewer than the stage 0 fairness run (74 %),
+  but on more maps, so not directly comparable. The coordinator's claim stands roughly:
+  stock vs stock mostly times out.
+- **Capture dynamics:**
+  - In 42 of 72 team-games the team never entered the circle.
+  - Only 5 team-games reached 50 points.
+  - Uncontested presence in the circle averaged 88 s per game (both teams together), yet
+    captures were rare. Progress is lost to damage resets (263 resets, 1,549 points in total)
+    and to tanks leaving the circle (166 departures, 1,578 points). Contested time was only
+    about 3 s per game.
+- **Rules in the simulator:**
+  - Any HP or module damage, from any source including team damage, ramming and fall damage
+    to tracks, sets that tank's own capture points to 0.
+  - A tank leaving the circle loses its points.
+  - Contested time freezes progress.
+  - The rate is 1 point/s × n^(1/3), capped at 3.2, plus a 3 s confirmation.
+- **The client's own tips say:**
+  - "When a tank or its modules get damaged, the number of base capture points is reduced"
+  - "If tanks of both teams are in the base circle, no capture points are earned"
+  - They do not say whether the reduction is a full reset, or what happens when a tank leaves.
+  - So the "too eager reset" question is not settled. The leave rule matters as much as
+    damage here and is the main suspect.
