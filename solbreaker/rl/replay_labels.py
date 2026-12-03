@@ -9,7 +9,10 @@ Per replay, ``runtime/replay-labels/<stem>.npz`` holds two tables.
 ``step_*`` (10 Hz over the recorder's own pose span, from its first to its last pose):
 
 * ``t``           recording time (s)
-* ``view``        kind 23 view mode: 0 sniper, 1 arcade (confirmed by playback), -1 unknown
+* ``view``        kind 23 view mode: 0 sniper, 1 arcade (confirmed by playback), -1 unknown. The
+                  mode is the low bit; 33 of about 20,800 records (12 of 535 replays) also set
+                  bit 31, in short mid-battle runs, meaning not yet checked in playback
+* ``view_flag``   that bit 31 is set on the current kind 23 record
 * ``drive``       ``DRIVE_FLAGS`` index from hull motion over the step, ``stop`` (0) kept; -1 if
                   the pose is stale (> 0.25 s). Forward/backward from the along-hull speed
                   (> 0.5 m/s); left/right from the yaw rate (> 0.05 rad/s, yaw decreasing =
@@ -49,6 +52,8 @@ ON_TARGET_M = 6.
 POSE_FRESH = .25
 ENEMY_FRESH = .5
 RANGE_BINS = np.geomspace(5., 1000., 17)
+VIEW_FLAG = 1 << 31
+VIEW_MODE_MASK = VIEW_FLAG - 1
 MOVE_SPEED = .5          # m/s along the hull
 TURN_RATE = .05          # rad/s
 
@@ -116,9 +121,13 @@ def replay_labels(a):
                 best, dist, offset = slot[e], dd, hull_frame(ev[q, :3], float(ev[q, 6]), point)
         return (ay, ap, rng, float(cam[k, 5]), float(cam[k, 6]), best, offset)
 
-    def view_at(t):
+    def view_raw(t):
         v = _at(vt, vv, t, None)
-        return -1 if v is None else int(v)
+        return None if v is None else int(v)
+
+    def view_at(t):
+        v = view_raw(t)
+        return -1 if v is None or v & VIEW_MODE_MASK > 1 else v & 1
 
     steps = np.arange(float(pt[0]), float(pt[-1]), STEP)
     n = len(steps)
@@ -127,11 +136,13 @@ def replay_labels(a):
                                                              'gun_pitch')})
     out['enemy_offset'] = np.full((n, 3), np.nan, np.float32)
     out['aim_ok'] = np.zeros(n, bool)
+    out['view_flag'] = np.zeros(n, bool)
     out['trigger'] = np.zeros(n, bool)
     hits = np.searchsorted(steps, shots, side='right') - 1
     out['trigger'][hits[(hits >= 0) & (hits < n)]] = True
     for s, t in enumerate(steps):
         out['view'][s] = view_at(t)
+        out['view_flag'][s] = (view_raw(t) or 0) >= VIEW_FLAG
         i = np.searchsorted(pt, t, side='right') - 1
         j = np.searchsorted(pt, t + STEP, side='right') - 1
         if i >= 0 and t - pt[i] < POSE_FRESH and j > i and pt[j] - pt[i] > 0:
@@ -186,6 +197,7 @@ def summarize(all_arrays):
                 aim_ok=round(float(aim_ok.mean()), 4), aim_on_enemy=round(float((enemy >= 0)[aim_ok].mean()), 4),
                 shots=int(len(shots_enemy)), shots_on_enemy=round(float((shots_enemy >= 0).mean()), 4),
                 shots_in_sniper_0_3s_before=round(float((shot_view == 0).mean()), 4),
+                view_flag_steps=int(sum(a['step_view_flag'].sum() for a in all_arrays)),
                 shot_offset_median_m=[round(float(x), 2) for x in np.median(on, 0)] if len(on) else None)
 
 

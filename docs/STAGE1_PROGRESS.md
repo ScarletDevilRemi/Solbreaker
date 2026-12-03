@@ -258,3 +258,14 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
   the fix.
 - Disk: 23 GB free, below the 50 GB floor. Of my own files, runtime/ uses about 6 GB; the rest of
   the drop is outside this worktree.
+- Replay labels over all 535 replays (analysis only, nothing trained; `runtime/replay-labels/`,
+  27 MB, 44 s on one niced core). 1.34 M steps at 10 Hz:
+  - Drive is known on 92.5 % of steps. Class shares: stop 30.9 %, F 33.6 %, B 10.1 %, L 1.1 %,
+    R 1.1 %, FL 8.8 %, FR 8.8 %, BL 2.9 %, BR 2.7 %. Players turn while moving and almost never
+    pivot in place, unlike the Win-seeking teacher, which pivots on most of the learner's states.
+  - The aim point is known on 97.9 % of steps and lies within 6 m of an enemy hull on 16.1 %.
+  - 6,696 own shots: 90.1 % within 6 m of an enemy hull, and 92.2 % in sniper view 0.3 s before the
+    tracer. Median aim offset in the target's hull frame (forward, right, up) = (1.08, -0.02, 1.26) m.
+  - Kind 23 records: 33 of about 20,800 (12 replays) set bit 31 as well as the 0/1 mode bit, in
+    short mid-battle runs. The view uses the low bit; `step_view_flag` keeps the flag. Its meaning
+    is not yet checked in playback.
