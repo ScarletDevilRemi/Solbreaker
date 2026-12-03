@@ -204,3 +204,5 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
     Two closed-loop runs in progress: greedy, and greedy with sampled drive.
   - BC v5 (DAgger round 1: v4 retrained on Win-seeking + DAgger-1 games, 101 train / 17 held-out
     files, 45 min) in progress.
+- 17:20 Replay view mode **confirmed** by the playback check: kind 23, 0 = sniper, 1 = arcade (24 of
+  25 frames agree, recording time = playback + 7.4 s). Consumable slot order still unchecked.

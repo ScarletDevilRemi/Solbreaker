@@ -24,7 +24,8 @@ def batch_observations(observations, device):
 class PolicyActor:
     """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
 
-    def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None, sample_heads=()):
+    def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None, sample_heads=(),
+                 temperature=1.):
         self.model = model.to(device).eval()
         # Fire when p(fire) >= threshold (greedy argmax almost never fires: shots are ~0.3 % of
         # teacher steps and their exact step is close to random).
@@ -34,6 +35,7 @@ class PolicyActor:
         # Heads sampled even when greedy: argmax over ``drive`` picks "stop" (the teacher's
         # single most common class, ~45 %) nearly always, so greedy tanks stand still.
         self.sample_heads = frozenset(sample_heads)
+        self.temperature = temperature
         self.generator = torch.Generator(device='cpu').manual_seed(seed)
         self.state = {}
 
@@ -51,7 +53,7 @@ class PolicyActor:
     def _pick(self, logits, head=None):
         if self.greedy and head not in self.sample_heads:
             return logits.argmax(-1)
-        probs = logits.float().softmax(-1).cpu()
+        probs = (logits.float() / self.temperature).softmax(-1).cpu()
         return torch.multinomial(probs.reshape(-1, probs.shape[-1]), 1, generator=self.generator).view(probs.shape[:-1]).to(logits.device)
 
     @torch.no_grad()

@@ -137,3 +137,20 @@ All times are seconds of recording time, from the replay's own clock; camera rec
 switches to **1**, and kind 23 drops back to 0 about 2.5 s later. That is the opposite of the
 aggregate (state 0 held 77 % of all shots). So kind 23 may not be the view mode, or its meaning
 may depend on the vehicle (this one is a tank destroyer). The playback check should settle it.
+
+### Playback check result: view mode confirmed (2 December 2026)
+
+**Kind 23 is the view mode: 0 = sniper, 1 = arcade (third person). Confirmed.**
+
+Method: the coordinator's session sampled 25 frames from the stock Blitz client playing
+`cac5d363d1843241e1e64cb1033bee86.wotbreplay`, about 1 Hz, and labelled each frame sniper or
+third person by eye. Those labels were then compared with kind 23 at the same moment.
+
+- Offset: recording time = playback time + 7.4 s. Camera records start at 6.9 s recording time.
+- Result: with 0 = sniper, **24 of 25 frames agree**. The reverse mapping reaches at best 18 of 25
+  at any offset.
+- Why the shots look the other way round: the player leaves sniper view right after each shot,
+  and the shot's tracer is recorded just after the switch to 1. So in this replay the shots fall
+  0.1-0.3 s after kind 23 becomes 1.
+
+Still unchecked: consumable slot order (which slot each method 17 kind 11 activation is).

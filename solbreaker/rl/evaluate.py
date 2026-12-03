@@ -29,18 +29,32 @@ TRAIN_MAPS = ('rudniki', 'fort', 'desert_train', 'canyon', 'pliego', 'lumber', '
 EVAL_MAPS = ('holland', 'lagoon', 'erlenberg', 'himmelsdorf')
 
 
-def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, sample_heads=()):
+def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, sample_heads=(), temperature=1.):
     """One game; returns its outcome row."""
     from .actor import PolicyActor
     from .env import BlitzEnv
     started = time.perf_counter()
-    actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed, sample_heads=sample_heads)
+    actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed, sample_heads=sample_heads,
+                             temperature=temperature)
     seats = [(policy_team, s) for s in range(7)]
     env = BlitzEnv(game, minutes=minutes, cache_resources=False)
     try:
         obs = env.reset(seed, map_key, None, seats)
         done, info, step = False, {}, 0
         tank = lambda seat: env.match.arena.vehicles[env.match.seats[seat]]
+        arena = env.match.arena
+        mine = {eid for seat, eid in env.match.seats.items() if seat[0] == policy_team}
+        counts = dict(shots=0, hits=0)
+        emit = arena.emit
+
+        def counting_emit(kind, actor=0, target=0, **data):
+            if actor in mine:
+                if kind == 'shot':
+                    counts['shots'] += 1
+                elif kind == 'impact' and target in arena.vehicles and arena.vehicles[target].team != policy_team:
+                    counts['hits'] += 1
+            return emit(kind, actor, target, **data)
+        arena.emit = counting_emit
         # Behaviour checks: fire commands, distance driven, steps standing still, alive steps.
         fires, moved, still, lived, last = 0, 0., 0, 0, {}
         while not done:
@@ -65,7 +79,8 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
         return dict(map=map_key, seed=seed, policy_team=policy_team, winner=winner, score=score,
                     spawns_swapped=env.match.spawns_swapped, finish_reason=info.get('finish_reason'), steps=step, damage_dealt=dealt,
                     damage_received=received, seconds=round(time.perf_counter() - started, 1),
-                    behaviour=dict(fire_commands=fires, metres_driven=round(moved, 1),
+                    behaviour=dict(fire_commands=fires, shots=counts['shots'], hits=counts['hits'],
+                                   metres_driven=round(moved, 1),
                                    still_fraction=round(still / max(lived, 1), 3), tank_steps=lived))
     finally:
         env.close()
@@ -154,7 +169,8 @@ def run(args):
     else:
         function = 'solbreaker.rl.evaluate:play'
         tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
-                      minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads))
+                      minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads),
+                      temperature=args.temperature)
                  for m, s, t in jobs]
     with out.open('a') as f:
         for task, row, error in run_tasks(function, tasks, workers):
@@ -186,6 +202,7 @@ def main(argv=None):
     p.add_argument('--workers', type=int)
     p.add_argument('--cpu-fraction', type=float, default=CPU_FRACTION)
     p.add_argument('--sample', action='store_true', help='sample actions instead of greedy')
+    p.add_argument('--temperature', type=float, default=1., help='softmax temperature of sampled heads')
     p.add_argument('--sample-heads', nargs='*', default=[], help='heads sampled even when greedy, e.g. drive')
     p.add_argument('--output', required=True, help='games .jsonl (resumable)')
     args = p.parse_args(argv)
