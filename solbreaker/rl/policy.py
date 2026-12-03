@@ -13,7 +13,14 @@ actor. Shapes (batch B, time T):
 ``map``            (B, T, 10, 32, 32)  whole-map raster
 ``shading``        (B, T, 48, 48) int  fine shading classes of the current target (255 = none)
 ``enemy_shading``  (B, T, 7, 12, 12)   coarse shading per enemy slot (255 = none)
+``keys_held``      (B, T, 4)           optional: own held W, A, S, D (``rl.keys``)
 =================  ==================  ==========================================
+
+Key heads ``key_w``, ``key_a``, ``key_s``, ``key_d`` (3 logits each: keep, press, release; ``rl.keys``)
+replace ``drive`` for event-based driving. With ``keys_held`` the impossible event of each key is
+masked (press for a held key, release for a free one). ``keys_held`` enters through a
+zero-initialised projection, so older checkpoints (which lack these parameters) load and act
+exactly as before; ``keys_trained`` (saved with the weights) is set once a key loss was applied.
 
 Heads: ``drive``, ``fire``, ``shell``, ``consumable``, ``look`` from the recurrent state;
 ``target`` scores "no target" plus each enemy token (masked by ``enemy_mask``); ``cell``
@@ -36,8 +43,10 @@ import torch.nn.functional as F
 
 from .env import ACTION_SIZES
 from .goal import GOAL_CELLS, GOAL_SIZE
+from .keys import KEY_EVENTS, KEY_HEADS, PRESS, RELEASE
 
-ACTOR_KEYS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map', 'shading', 'enemy_shading')
+ACTOR_KEYS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map', 'shading', 'enemy_shading',
+              'keys_held')
 SHADING_CLASSES = 5
 NONE = 255
 D = 128
@@ -101,6 +110,18 @@ class Policy(nn.Module):
         self.goal_special = nn.Linear(HIDDEN, GOAL_SIZE - GOAL_CELLS * GOAL_CELLS)
         # Set by training once the goal head has had a loss; saved with the weights.
         self.register_buffer('goal_head_trained', torch.zeros((), dtype=torch.bool))
+        # Event-based driving (rl.keys): held-key input and per-key keep/press/release heads.
+        self.keys_in = nn.Linear(4, HIDDEN)
+        nn.init.zeros_(self.keys_in.weight)
+        nn.init.zeros_(self.keys_in.bias)
+        self.keys_head = nn.Linear(HIDDEN, len(KEY_HEADS) * KEY_EVENTS)
+        with torch.no_grad():                     # "keep" is the default: ~12 % events per key at first
+            self.keys_head.bias.view(len(KEY_HEADS), KEY_EVENTS)[:, 0] = 2.
+        self.register_buffer('keys_head_trained', torch.zeros((), dtype=torch.bool))
+
+    @property
+    def keys_trained(self):
+        return bool(self.keys_head_trained)
 
     @property
     def goal_trained(self):
@@ -124,7 +145,10 @@ class Policy(nn.Module):
         shade_map = self.shade(one_hot_classes(flat(obs['shading'])))               # (BT, 32, 12, 12)
         features = torch.cat([tokens[:, 0], tokens.mean(1), self.local(flat(obs['local_terrain'])),
                               self.map(flat(obs['map'])), self.shade_pool(shade_map.mean((2, 3)))], -1)
-        return self.fuse(features).view(B, T, HIDDEN), tokens[:, 7:].reshape(B, T, 7, D), shade_map.view(B, T, 32, 12, 12)
+        fused = self.fuse(features)
+        if 'keys_held' in obs:
+            fused = fused + self.keys_in(flat(obs['keys_held']).float())
+        return fused.view(B, T, HIDDEN), tokens[:, 7:].reshape(B, T, 7, D), shade_map.view(B, T, 32, 12, 12)
 
     def core(self, obs, state=None):
         """Recurrent features: (h, enemy tokens, shading feature map, next state)."""
@@ -174,14 +198,32 @@ class Policy(nn.Module):
         cells = self.goal_cell(torch.cat([features, ctx], 1)).view(B, T, n * n)
         return torch.cat([cells, self.goal_special(h)], -1)
 
+    def key_logits(self, h, keys_held=None):
+        """(B, T, HIDDEN) core features -> {key head: (B, T, 3)}; with ``keys_held`` (B, T, 4) the
+        impossible event per key is masked (-inf)."""
+        logits = self.keys_head(h).unflatten(-1, (len(KEY_HEADS), KEY_EVENTS))
+        if keys_held is not None:
+            held = keys_held.bool()
+            mask = torch.zeros_like(logits, dtype=torch.bool)
+            mask[..., PRESS] = held
+            mask[..., RELEASE] = ~held
+            logits = logits.masked_fill(mask, float('-inf'))
+        return {k: logits[..., i, :] for i, k in enumerate(KEY_HEADS)}
+
+    OPTIONAL_PREFIXES = ('goal_', 'keys_')
+
     def load_state_dict(self, state_dict, strict=True, assign=False):
-        """Older checkpoints have no goal head: load them with it freshly initialised."""
+        """Older checkpoints have no goal or key heads: load them with those freshly initialised
+        (the held-key input is zero-initialised, so behaviour is unchanged)."""
         missing = [k for k in self.state_dict() if k not in state_dict]
-        if missing and all(k.startswith('goal_') for k in missing):
-            result = super().load_state_dict(state_dict, strict=False, assign=assign)
-            if strict and result.unexpected_keys:
-                raise RuntimeError(f'unexpected keys in state_dict: {result.unexpected_keys}')
-            self.goal_head_trained.fill_(False)
+        if missing and all(k.startswith(self.OPTIONAL_PREFIXES) for k in missing):
+            fresh = {k: v.clone() for k, v in self.state_dict().items() if k in missing}
+            for k in missing:
+                if k.startswith('keys_in.'):
+                    fresh[k].zero_()
+                if k.endswith('_trained'):
+                    fresh[k].fill_(False)
+            result = super().load_state_dict({**state_dict, **fresh}, strict=strict, assign=assign)
             return result
         return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
@@ -193,6 +235,7 @@ class Policy(nn.Module):
         out = self.heads(h, enemy_tokens, shade_map, obs['enemy_mask'], target=target, cell=cell)
         if self.goal_trained if goal is None else goal:
             out['goal'] = self.goal_logits(obs['map'], h)
+        out.update(self.key_logits(h, obs.get('keys_held')))
         return out, state
 
 

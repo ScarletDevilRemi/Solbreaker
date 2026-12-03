@@ -19,7 +19,10 @@ Action (per policy seat, a dict of ints):
 ``fire``       2          send Fire
 ``shell``      4          0 = keep, k = select shell slot k-1
 ``consumable`` 4          0 = none, k = use consumable slot k-1
-``goal``       1026       optional (``rl.goal``): a 32x32 map cell to drive to, hold, or
+``key_w/a/s/d`` 3 each   optional (``rl.keys``): keep / press / release that key; held keys
+                          persist and are sent every step. A seat that sends any key event
+                          drives by held keys; ``obs['keys_held']`` gives its held W, A, S, D.
+``goal``       1026       optional (``rl.goal``, parked): a 32x32 map cell to drive to, hold, or
                           free drive (use ``drive``). A decision is kept for 1 s unless
                           interrupted; ``obs['goal_due']`` says when a new one is taken.
                           Without ``goal`` the seat free-drives as before.
@@ -54,9 +57,8 @@ ENEMY_SHADING_PERIOD = 5               # steps between refreshes of the per-enem
 FINE_SHADING_PERIOD = 1                # steps a target's fine shading may be reused (1 = always fresh)
 
 TICKS_PER_STEP = 6
-FORWARD, BACKWARD, LEFT, RIGHT = 1, 2, 4, 8
-DRIVE_FLAGS = (0, FORWARD, BACKWARD, LEFT, RIGHT, FORWARD | LEFT, FORWARD | RIGHT,
-               BACKWARD | LEFT, BACKWARD | RIGHT)
+from .keys import (BACKWARD, DRIVE_FLAGS, FORWARD, KEY_HEADS, LEFT, RIGHT,  # noqa: F401 (re-exported)
+                   apply_events, held_vector)
 LEAD_FORWARD = tuple(v * 3. for v in range(-4, 5))      # m/s along the target hull: -12..12
 LEAD_SIDE = tuple(v * 3. for v in range(-2, 3))          # m/s across the target hull: -6..6
 LOOK_YAWS = 16
@@ -129,6 +131,7 @@ class BlitzEnv:
         planner = GoalPlanner.from_raster(match.resources.raster)
         self.goal_drivers = {seat: GoalDriver(planner, arena.map_spec.bounds) for seat in match.accounts}
         self.step_index = 0
+        self.held = {seat: 0 for seat in match.accounts}       # rl.keys held flags
         self._enemy_memo = {}
         self._fine_memo = {}
         self._health = {eid: v.health for eid, v in arena.vehicles.items()}
@@ -152,9 +155,13 @@ class BlitzEnv:
         goal = action.get('goal')
         if goal is not None and driver.due(self.step_index):
             driver.decide(goal, self.step_index, own.health)
+        if any(k in action for k in KEY_HEADS):
+            self.held[seat] = apply_events(self.held[seat], action)
+            free = self.held[seat]
+        else:
+            free = DRIVE_FLAGS[int(action.get('drive', 0))]
         x, _, z = own.pose.position
-        match.send_control(seat, driver.flags(self.step_index, x, z, own.pose.yaw, own.health,
-                                              DRIVE_FLAGS[int(action.get('drive', 0))]))
+        match.send_control(seat, driver.flags(self.step_index, x, z, own.pose.yaw, own.health, free))
         slot = int(action.get('shell', 0))
         if slot:
             shells = sorted(own.ammo_by_shell)
@@ -322,7 +329,10 @@ class BlitzEnv:
         obs['shading_valid'] = np.array(valid)
         obs['enemy_shading'], obs['enemy_shading_valid'] = self._enemy_shading(seat, own, view, visible)
         obs['action_mask_target'] = np.concatenate(([True], obs['enemy_mask']))
-        driver = getattr(self, 'goal_drivers', {}).get(seat)       # (TeacherRecorder has none)
+        held = getattr(self, 'held', {}).get(seat)                 # (TeacherRecorder has none)
+        if held is not None:
+            obs['keys_held'] = held_vector(held)
+        driver = getattr(self, 'goal_drivers', {}).get(seat)
         if driver is not None:
             obs['goal_due'] = np.array(driver.due(self.step_index))
             obs['goal_current'] = np.array(driver.goal, np.int16)

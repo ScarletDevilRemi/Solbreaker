@@ -44,6 +44,17 @@ import numpy as np
 from .env import REWARD_COMPONENTS
 
 HEADS = ('drive', 'target', 'cell', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')
+KEY_HEADS = ('key_w', 'key_a', 'key_s', 'key_d')     # rl.keys: event-based driving
+ALL_HEADS = HEADS + KEY_HEADS
+
+
+def policy_heads(keys=False):
+    """Sampled heads: event-based key heads replace ``drive`` when ``keys``."""
+    return KEY_HEADS + tuple(h for h in HEADS if h != 'drive') if keys else HEADS
+
+
+def _present(actions):
+    return [k for k in ALL_HEADS if k in actions]
 OBS_FIELDS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynamic', 'shading', 'enemy_shading')
 OPPONENTS = ('stock', 'win-seeking-pilot')
 # Per unit of each ``BlitzEnv`` reward component (damage in HP; a tier X tank has ~1,500-2,500).
@@ -89,6 +100,7 @@ class Config:
     critic_warmup: int = 2
     max_grad_norm: float = 1.
     duty: float = .8
+    keys: bool = False                # event-based driving (rl.keys) instead of the per-step drive head
 
     @classmethod
     def from_dict(cls, d):
@@ -183,8 +195,9 @@ def head_masks(actions):
     import torch
     has = actions['target'] > 0
     ones = torch.ones_like(has)
+    # Key events are decided every step ("keep" is a choice too).
     return dict(drive=ones, target=ones, cell=has, sub=has, lead=has, look=~has, fire=ones, shell=ones,
-                consumable=ones)
+                consumable=ones, **{k: ones for k in KEY_HEADS})
 
 
 def _plogp(p, a, b):
@@ -202,7 +215,7 @@ def log_probs(logits, actions, temperature=1.):
     import torch.nn.functional as F
     masks = head_masks(actions)
     logp = entropy = 0.
-    for k in HEADS:
+    for k in _present(actions):
         lp = F.log_softmax(logits[k].float() / temperature, -1)
         m = masks[k].float()
         logp = logp + lp.gather(-1, actions[k].long()[..., None])[..., 0].nan_to_num(neginf=-1e9) * m
@@ -217,7 +230,7 @@ def head_entropies(logits, actions, valid, temperature=1.):
     masks = head_masks(actions)
     out = {}
     with torch.no_grad():
-        for k in HEADS:
+        for k in _present(actions):
             m = masks[k] & valid.bool()
             if m.any():
                 lp = F.log_softmax(logits[k].float() / temperature, -1)[m]
@@ -230,7 +243,7 @@ def kl_divergence(logits, reference, actions, temperature=1.):
     import torch.nn.functional as F
     masks = head_masks(actions)
     total = 0.
-    for k in HEADS:
+    for k in _present(actions):
         lp = F.log_softmax(logits[k].float() / temperature, -1)
         lq = F.log_softmax(reference[k].float() / temperature, -1)
         total = total + _plogp(lp.exp(), lp, lq) * masks[k].float()
@@ -259,9 +272,10 @@ def make_critic():
 class SamplingActor:
     """All heads sampled at ``temperature``; returns actions, joint log-probs and GRU states."""
 
-    def __init__(self, model, temperature=1., seed=0):
+    def __init__(self, model, temperature=1., seed=0, keys=False):
         import torch
         self.model = model.eval()
+        self.heads = policy_heads(keys)
         self.temperature = temperature
         self.generator = torch.Generator().manual_seed(seed)
         self.state = {}
@@ -286,7 +300,8 @@ class SamplingActor:
             out = self.model.heads(feats, tokens, shade, mask, target=target)
             cell = self._sample(out['cell'])
             out = self.model.heads(feats, tokens, shade, mask, target=target, cell=cell)
-            picks = {k: self._sample(out[k]) for k in HEADS if k not in ('target', 'cell')}
+            out.update(self.model.key_logits(feats, x.get('keys_held')))
+            picks = {k: self._sample(out[k]) for k in self.heads if k not in ('target', 'cell')}
             picks.update(target=target, cell=cell)
             logp, _ = log_probs(out, picks, self.temperature)
         result = {}
@@ -305,12 +320,13 @@ def load_policy(path):
 
 
 def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponent='stock', minutes=7, chunk=64,
-                 temperature=1., max_steps=None):
+                 temperature=1., max_steps=None, keys=False):
     """One rollout game (worker entry point); writes ``out_path`` (.npz) and returns its summary."""
     from .env import BlitzEnv
     from .teacher import STATIC_MAP, _compact
     started = time.perf_counter()
-    actor = SamplingActor(load_policy(checkpoint), temperature, seed)
+    actor = SamplingActor(load_policy(checkpoint), temperature, seed, keys=keys)
+    heads = policy_heads(keys)
     seats = [(policy_team, s) for s in range(7)]
     strategies = None if opponent == 'stock' else {3 - policy_team: opponent}
     env = BlitzEnv(game, minutes=minutes, cache_resources=False)
@@ -318,7 +334,8 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
         obs = env.reset(seed, map_key, None, seats, strategies=strategies)
         static_map = obs[seats[0]]['map'][list(STATIC_MAP)].astype(np.float16)
         rows = {k: [] for k in OBS_FIELDS}
-        rec = {k: [] for k in ('seat', 't', 'logp', 'privileged', 'rewards', *('action_' + h for h in HEADS))}
+        rec = {k: [] for k in ('seat', 't', 'logp', 'privileged', 'rewards', 'keys_held', *('action_' + h for h in heads))}
+        presses = 0
         h0, h0_seat, h0_t = [], [], []
         t_of = dict.fromkeys(seats, 0)
         last_step = {}
@@ -338,8 +355,10 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
                     h0.append(h.astype(np.float16)); h0_seat.append(seat[1]); h0_t.append(t)
                 rec['seat'].append(seat[1]); rec['t'].append(t); rec['logp'].append(logp)
                 rec['privileged'].append(privileged_vector(state, seat))
-                for k in HEADS:
+                rec['keys_held'].append(np.asarray(live[seat].get('keys_held', np.zeros(4)), np.uint8))
+                for k in heads:
                     rec['action_' + k].append(action[k])
+                presses += sum(action.get(k) == 1 for k in KEY_HEADS)
                 t_of[seat] = t + 1
                 last_step[seat] = step
                 p = tank(seat).pose.position
@@ -362,6 +381,7 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
                        damage_dealt=sum(r['damage_dealt'] for s, r in tally.items() if s[0] == policy_team),
                        damage_received=sum(r['damage_dealt'] for s, r in tally.items() if s[0] != policy_team),
                        still_fraction=round(still / max(len(rec['seat']), 1), 3), metres_driven=round(moved, 1),
+                       presses_per_minute=round(presses / max(len(rec['seat']) * .1 / 60, 1e-9), 1) if keys else None,
                        seconds=round(time.perf_counter() - started, 1))
         arrays = {k: np.stack(v) for k, v in rows.items() if v}
         arrays['static_map'] = static_map
@@ -370,8 +390,10 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
         arrays['logp'] = np.asarray(rec['logp'], np.float32)
         arrays['privileged'] = np.asarray(rec['privileged'], np.float32).reshape(-1, PRIVILEGED_SIZE)
         arrays['rewards'] = np.asarray(rec['rewards'], np.float32).reshape(-1, len(REWARD_COMPONENTS))
-        for k in HEADS:
+        for k in heads:
             arrays['action_' + k] = np.asarray(rec['action_' + k], np.int16)
+        if keys:
+            arrays['keys_held'] = np.asarray(rec['keys_held'], np.uint8).reshape(-1, 4)
         arrays['h0'] = np.asarray(h0, np.float16).reshape(-1, HIDDEN)
         arrays['h0_seat'] = np.asarray(h0_seat, np.int8)
         arrays['h0_t'] = np.asarray(h0_t, np.int32)
@@ -465,7 +487,10 @@ class Batch:
         obs['map'] = full
         for k in ('own', 'allies', 'enemies', 'local_terrain'):
             obs[k] = obs[k].astype(np.float32)
-        actions = {k: take('action_' + k).astype(np.int64) for k in HEADS}
+        if 'keys_held' in self.games[chunks[0][0]]:
+            obs['keys_held'] = take('keys_held').astype(np.float32)
+        actions = {k: take('action_' + k).astype(np.int64) for k in ALL_HEADS
+                   if 'action_' + k in self.games[chunks[0][0]]}
         adv = (take('advantage') - self.adv_mean) / self.adv_std
         h0 = np.stack([self.games[g]['h0'][i] for g, _, i in chunks]).astype(np.float32)
         return obs, actions, take('logp'), adv.astype(np.float32), valid, h0
@@ -566,7 +591,7 @@ def iteration_tasks(game, iteration, cfg, checkpoint, out_dir, seed0=1_000_000, 
         tasks.append(dict(game=str(game), map_key=map_key, seed=seed, checkpoint=str(checkpoint),
                           out_path=str(Path(out_dir) / f'{map_key}-{seed}-{1 + i % 2}.npz'), policy_team=1 + i % 2,
                           opponent=OPPONENTS[(g // 2) % len(OPPONENTS)], minutes=cfg.game_minutes, chunk=cfg.chunk,
-                          temperature=cfg.temperature))
+                          temperature=cfg.temperature, keys=cfg.keys))
     return tasks
 
 
@@ -746,6 +771,9 @@ def train(args):
                        update_seconds=round(time.perf_counter() - began - rollout_seconds, 1),
                        components=_component_means(games),
                        still_fraction=round(float(np.mean([g['still_fraction'] for g in games])), 3) if games else None,
+                       metres_driven=round(float(np.mean([g.get('metres_driven', 0) for g in games])), 1) if games else None,
+                       presses_per_minute=round(float(np.mean([g['presses_per_minute'] for g in games])), 1)
+                       if games and games[0].get('presses_per_minute') is not None else None,
                        **stats)
             for opponent in OPPONENTS:
                 mine = [g for g in games if g['opponent'] == opponent]

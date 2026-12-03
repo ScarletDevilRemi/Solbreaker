@@ -106,8 +106,9 @@ class Windows:
         self.labels = {k: np.load(d / f'label_{k}.npy', mmap_mode='r') for k in (*HEADS, *EXTRA)}
         self.static = np.load(d / 'static_map.npy')
         self.game = np.load(d / 'meta_game.npy')
-        self._index(np.load(d / 'meta_window.npy'), np.load(d / 'meta_step.npy'), np.isin(self.game, list(games)),
-                    length, rng)
+        window, step = np.load(d / 'meta_window.npy'), np.load(d / 'meta_step.npy')
+        self._attach_keys(np.asarray(self.labels['drive']), window, step, None)
+        self._index(window, step, np.isin(self.game, list(games)), length, rng)
 
     @classmethod
     def from_game_file(cls, path, length, rng, goal_labels=None):
@@ -124,9 +125,22 @@ class Windows:
                 self.labels['goal'] = np.load(side) if side.exists() else np.full(len(z['meta_seat']), -1, np.int16)
             self.static = z['static_map'][None]
             window, step = z['meta_window'], z['meta_step']
+            learner = 'summary' in z.files and bool(json.loads(bytes(z['summary']).decode()).get('learner_seats'))
+        # DAgger files hold only learner seats: the keys they held were the learner's, so the
+        # teacher's drive labels give no press/release transitions there.
+        self._attach_keys(self.labels['drive'], window, step, np.ones(len(window), bool) if learner else None)
         self.game = np.zeros(len(window), np.int64)
         self._index(window, step, np.ones(len(window), bool), length, rng)
         return self
+
+    def _attach_keys(self, drive, window, step, skip):
+        """Event-based driving (rl.keys): per-key press/release labels and the held-keys input,
+        from the teacher's per-step control flags within each (window, step) sequence."""
+        from .keys import KEY_HEADS, window_labels
+        events, held = window_labels(drive, window, step, skip=skip)
+        for i, k in enumerate(KEY_HEADS):
+            self.labels[k] = events[:, i]
+        self.keys_held = held
 
     def _index(self, window, step, keep, length, rng):
         rows = np.flatnonzero(keep)
@@ -179,6 +193,7 @@ class Windows:
         full[:, :, list(STATIC_MAP)] = self.static[games].astype(np.float32)
         full[:, :, list(DYNAMIC_MAP)] = obs.pop('map_dynamic').astype(np.float32) / 255.
         obs['map'] = full
+        obs['keys_held'] = self.keys_held[flat].reshape(B, T, 4)
         labels = {k: np.asarray(self.labels[k][sorted_rows])[inverse].reshape(B, T) for k in self.labels}
         return obs, labels, valid
 
@@ -279,7 +294,8 @@ def to_torch(obs, labels, valid, device):
     return t, y, torch.from_numpy(valid).to(device)
 
 
-def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, focal_gamma=2.):
+def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, focal_gamma=2., key_weight=1.,
+           drive_weight=1.):
     """Summed cross-entropy over heads. ``fire_loss``: 'weighted' (class-weighted CE) or 'focal'
     (class-weighted focal loss, which also down-weights the many easy no-fire steps)."""
     import torch.nn.functional as F
@@ -308,9 +324,22 @@ def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, foc
                 loss = F.cross_entropy(logits, target, weight=weight)
         else:
             loss = F.cross_entropy(logits, target)
-        total = total + loss
+        total = total + (drive_weight if k == 'drive' else 1.) * loss
         parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(n))
+    from .keys import KEY_HEADS
+    for k in KEY_HEADS:
+        # Event-based driving: rows with a known press/release transition only (-1 = none).
+        if k not in y or k not in out:
+            continue
+        m = mask & (y[k] >= 0)
+        if not m.any():
+            continue
+        logits, target = out[k][m], y[k][m]
+        loss = F.cross_entropy(logits, target)
+        total = total + key_weight * loss
+        parts[k] = float(loss.detach())
+        correct[k] = (int((logits.argmax(-1) == target).sum()), int(m.sum()))
     if 'goal' in y and 'goal' in out:
         # Goal head (rl.goal): only rows with a teacher goal label (-1 = none, e.g. DAgger rows).
         m = mask & (y['goal'] >= 0)
@@ -387,7 +416,9 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
     accuracy and pixel distance."""
     import torch
     model.eval()
+    from .keys import KEY_HEADS, KEEP
     tally = {k: [0, 0] for k in HEADS}
+    events = {k: [0, 0, 0, 0., 0] for k in KEY_HEADS}    # label events, recalled, predicted, p(event) sum, rows
     probs, fire_labels, top3, distances = [], [], 0, []
     with torch.no_grad():
         for obs, labels, valid in data.sequential(max_chunks):
@@ -395,8 +426,21 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
             out, _ = model(t, target=y['target'], cell=y['cell'], goal='goal' in y)
             _, _, correct = losses(out, y, v)
             for k, (c, n) in correct.items():
+                tally.setdefault(k, [0, 0])
                 tally[k][0] += c
                 tally[k][1] += n
+            for k in KEY_HEADS:
+                if k in y and k in out:
+                    m = v & (y[k] >= 0)
+                    if m.any():
+                        label, logits = y[k][m], out[k][m]
+                        pred = logits.argmax(-1)
+                        e = events[k]
+                        e[0] += int((label != KEEP).sum())
+                        e[1] += int(((pred == label) & (label != KEEP)).sum())
+                        e[2] += int((pred != KEEP).sum())
+                        e[3] += float((1 - logits.softmax(-1)[:, KEEP]).sum())
+                        e[4] += int(m.sum())
             probs.append(out['fire'][v].softmax(-1)[:, 1].cpu().numpy())
             fire_labels.append(y['fire'][v].cpu().numpy())
             m = v & (y['target'] > 0)
@@ -406,6 +450,11 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
                 distances.append(dist)
     model.train()
     result = {k: dict(accuracy=round(c / n, 4) if n else None, n=n) for k, (c, n) in tally.items()}
+    for k, (n_events, hit, predicted, p_sum, rows) in events.items():
+        if rows:
+            # Event rate: labelled vs expected under sampling; recall of argmax on labelled events.
+            result[k].update(event_rate=round(n_events / rows, 4), sampled_event_rate=round(p_sum / rows, 4),
+                             event_recall=round(hit / n_events, 4) if n_events else None)
     fire = fire_metrics(probs, fire_labels, threshold)
     result['fire_recall'] = fire['recall']
     result['fire_precision'] = fire['precision']
@@ -514,13 +563,16 @@ def train(args):
         t, y, v = to_torch(obs, labels, valid, device)
         out_, _ = model(t, target=y['target'], cell=y['cell'], goal='goal' in y)
         loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in, fire_loss=args.fire_loss,
-                                    fire_weight=args.fire_weight)
+                                    fire_weight=args.fire_weight, key_weight=args.key_weight,
+                                    drive_weight=args.drive_weight)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
         optimizer.step()
         if 'goal' in parts:
             model.goal_head_trained.fill_(True)
+        if any(k.startswith('key_') for k in parts):
+            model.keys_head_trained.fill_(True)
         if device.type == 'mps':
             torch.mps.synchronize()
         step += 1
@@ -578,6 +630,8 @@ def main(argv=None):
     t.add_argument('--fire-loss', choices=('weighted', 'focal'), default='weighted')
     t.add_argument('--fire-weight', type=float, default=FIRE_WEIGHT)
     t.add_argument('--resume')
+    t.add_argument('--key-weight', type=float, default=1., help='weight of each press/release key head loss')
+    t.add_argument('--drive-weight', type=float, default=1., help='weight of the old per-step drive head loss')
     t.add_argument('--goal-labels', help='rl.goal label root: also train the goal head (per-game input only)')
     t.add_argument('--fresh-optimizer', action='store_true')
     t.add_argument('--cpu', action='store_true')

@@ -57,6 +57,8 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
         arena.emit = counting_emit
         # Behaviour checks: fire commands, distance driven, steps standing still, alive steps.
         fires, moved, still, lived, last = 0, 0., 0, 0, {}
+        flags = {seat: [] for seat in seats}       # control flags each step, while alive (key statistics)
+        contact = None                             # first step with damage dealt or received by the team
         while not done:
             actions = actor(step, {s: o for s, o in obs.items() if tank(s).alive})
             fires += sum(int(a.get('fire', 0)) for a in actions.values())
@@ -69,6 +71,11 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
                 last[seat] = p
                 lived += 1
             obs, _, terms, _, info = env.step(actions)
+            for seat in actions:
+                flags[seat].append(int(tank(seat).flags) & 15)
+            if contact is None and any(row['damage_dealt'] + row['damage_received'] > 0
+                                       for seat, row in info.get('tally', {}).items() if seat[0] == policy_team):
+                contact = step + 1
             done = terms['__all__']
             step += 1
         winner = info.get('winner') or 0
@@ -81,9 +88,27 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
                     damage_received=received, seconds=round(time.perf_counter() - started, 1),
                     behaviour=dict(fire_commands=fires, shots=counts['shots'], hits=counts['hits'],
                                    metres_driven=round(moved, 1),
-                                   still_fraction=round(still / max(lived, 1), 3), tank_steps=lived))
+                                   still_fraction=round(still / max(lived, 1), 3), tank_steps=lived,
+                                   first_contact_s=round(contact * .1, 1) if contact is not None else None,
+                                   keys=_key_summary(flags)))
     finally:
         env.close()
+
+
+def _key_summary(flags):
+    """Press/release statistics of the policy tanks' control flags (``rl.keys.event_stats``)."""
+    from .keys import KEYS, event_stats
+    stats = [event_stats(f) for f in flags.values() if len(f) > 1]
+    minutes = sum(s['minutes'] for s in stats)
+    if not minutes:
+        return None
+    holds = {k: sum((s['holds'][k] for s in stats), []) for k in KEYS}
+    return dict(minutes=round(minutes, 2),
+                presses_per_minute=round(sum(sum(s['presses'].values()) for s in stats) / minutes, 1),
+                presses={k: sum(s['presses'][k] for s in stats) for k in KEYS},
+                hold_s_median={k: round(float(np.median(v)), 2) if v else None for k, v in holds.items()},
+                hold_s_mean={k: round(float(np.mean(v)), 2) if v else None for k, v in holds.items()},
+                wiggles_per_minute=round(sum(s['wiggles'] for s in stats) / minutes, 2))
 
 
 def play_strategy(game, map_key, seed, strategy, policy_team, minutes=7):

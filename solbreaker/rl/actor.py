@@ -18,6 +18,8 @@ def batch_observations(observations, device):
     out['map'] = torch.from_numpy(np.stack([o['map'] for o in observations]).astype(np.float32))
     out['shading'] = torch.from_numpy(np.stack([r['shading'] for r in rows]))
     out['enemy_shading'] = torch.from_numpy(np.stack([r['enemy_shading'] for r in rows]))
+    if all('keys_held' in o for o in observations):
+        out['keys_held'] = torch.from_numpy(np.stack([np.asarray(o['keys_held'], np.float32) for o in observations]))
     return {k: v.unsqueeze(1).to(device) for k, v in out.items() if k in ACTOR_KEYS}
 
 
@@ -25,10 +27,13 @@ class PolicyActor:
     """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
 
     def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None, sample_heads=(),
-                 temperature=1., use_goal=None):
+                 temperature=1., use_goal=None, use_keys=None):
         self.model = model.to(device).eval()
         # Emit a ``goal`` action (rl.goal) only for a model with a trained goal head.
         self.use_goal = getattr(model, 'goal_trained', False) if use_goal is None else use_goal
+        # Event-based driving (rl.keys) for a model with trained key heads; the key heads are
+        # sampled whenever ``drive`` would be (argmax would always "keep").
+        self.use_keys = getattr(model, 'keys_trained', False) if use_keys is None else use_keys
         # Fire when p(fire) >= threshold (greedy argmax almost never fires: shots are ~0.3 % of
         # teacher steps and their exact step is close to random).
         self.fire_threshold = fire_threshold
@@ -37,6 +42,8 @@ class PolicyActor:
         # Heads sampled even when greedy: argmax over ``drive`` picks "stop" (the teacher's
         # single most common class, ~45 %) nearly always, so greedy tanks stand still.
         self.sample_heads = frozenset(sample_heads)
+        if 'drive' in self.sample_heads:
+            self.sample_heads |= {'key_w', 'key_a', 'key_s', 'key_d'}
         self.temperature = temperature
         self.generator = torch.Generator(device='cpu').manual_seed(seed)
         self.state = {}
@@ -74,6 +81,10 @@ class PolicyActor:
         out = self.model.heads(feats, tokens, shade_map, mask, target=target, cell=cell)
         actions = {}
         picks = {k: self._pick(out[k], k) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
+        if self.use_keys:
+            for k, logits in self.model.key_logits(feats, x.get('keys_held')).items():
+                picks[k] = self._pick(logits, k)
+            picks.pop('drive')
         if self.use_goal:
             picks['goal'] = self._pick(self.model.goal_logits(x['map'], feats), 'goal')
         if self.fire_threshold is not None:
