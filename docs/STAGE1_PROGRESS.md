@@ -243,3 +243,18 @@ Analysis only; nothing is trained on replays. Full write-up for review: `docs/RE
 - 17:30 Replay consumable slot order checked against the client (one replay): the first Avatar 17
   kind 11 listing at battle start is in HUD order R, F, V (top to bottom); the second listing is
   not. Recorded in `REPLAY_LABEL_QA.md`.
+- 2 Dec, evening. Closed loop for BC v5, greedy with drive sampled (`evaluate --sample-heads drive`,
+  same 24 side-swapped pairs). Elo -45.5 [-121.1, 18.9]; 2 W / 25 D / 21 L. By side: team 1 -20.4
+  [-90.8, 41.5], team 2 -72.0 [-207.1, 26.5]. Per game the policy team deals 7,665 damage and
+  receives 12,916. Tanks stand still 80.3 % of steps and drive 1,560 m in total. There are 131 fire
+  commands per game: about 41.8 shots and 30.2 hits on enemies (hit rate 72 %; counted in 43 of 48
+  games). This is the best so far (v4 with drive sampled: -81 [-180, -4]), but it is still below
+  stock. Aiming and firing work; driving is the gap (see the diagnosis above).
+- DAgger round 2 (v5 learner, greedy with drive sampled, Win-seeking teacher, seeds 810000-810059):
+  60 games. One game (desert_train 810034) crashed with `Fire clock cannot go backwards`. Like
+  the track clock bug, a repair kit at its input time had already put the fire out later than an
+  earlier impact in the same step that killed the tank. `_stop_fire` now stops at the fire's latest
+  time (`tests/test_fire_clock.py`, which fails without the fix). I re-collected the game after
+  the fix.
+- Disk: 23 GB free, below the 50 GB floor. Of my own files, runtime/ uses about 6 GB; the rest of
+  the drop is outside this worktree.
