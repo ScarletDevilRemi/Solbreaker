@@ -564,7 +564,8 @@ class SimRecorder:
             self.prev[('crew', extra)] = hurt
         own = arena.vehicles[self.entity]
         self.cam_t.append(now)
-        self.cams.append((0., 0., 0., 0., 0., own.gun.yaw, own.gun.pitch))
+        point = own.gun.point if own.gun.point is not None else (0., 0., 0.)
+        self.cams.append((0., 0., *map(float, point), own.gun.yaw, own.gun.pitch))     # 0x27: aim point
         reload_at = own.reload_at or 0.
         shells = dict(own.ammo_by_shell)
         slots = tuple(s.state_at(now) if s is not None else None for s in own.consumables)
@@ -708,29 +709,159 @@ def drive_flags(name, times):
     from .keys import flags_of, smooth_bits
     with np.load(LABELS / (Path(name).stem + '.npz')) as z:
         lt, drive = z['step_t'], z['step_drive']
-    j = np.clip(np.searchsorted(lt, times + 1e-6) - 1, 0, len(lt) - 1)
+    # The nearest label step (the two 10 Hz grids have different phases).
+    j = np.clip(np.searchsorted(lt, times), 1, len(lt) - 1)
+    j = np.where(np.abs(lt[j - 1] - times) <= np.abs(lt[j] - times), j - 1, j)
     near = np.abs(lt[j] - times) <= .06
     flags = np.where(near, flags_of(drive[j]), -1).astype(np.int16)
     return smooth_bits(flags)
 
 
-def replay_target(name, roster, times):
-    """Per-step target entity (enemy nearest the aim point, ``replay_labels`` step_enemy) or None."""
-    with np.load(LABELS / (Path(name).stem + '.npz')) as z:
-        lt, enemy = z['step_t'], z['step_enemy']
-    j = np.clip(np.searchsorted(lt, times + 1e-6) - 1, 0, len(lt) - 1)
-    return [roster[int(enemy[i])]['entity'] if abs(lt[i] - t) <= .06 and enemy[i] >= 0 else None
-            for i, t in zip(j, times)]
+def repair_drive(path):
+    """Recompute ``label_drive`` of a written demonstration file (``drive_flags`` fix)."""
+    from .keys import DRIVE_FLAGS
+    path = Path(path)
+    with np.load(path) as z:
+        arrays = {k: z[k] for k in z.files}
+    summary = json.loads(bytes(arrays['summary']).decode())
+    flags = drive_flags(summary['file'], arrays['meta_time'].astype(np.float64))
+    index = {f: i for i, f in enumerate(DRIVE_FLAGS)}
+    drive = np.array([index.get(int(f), -1) if f >= 0 else -1 for f in flags], np.int16)
+    if np.array_equal(drive, arrays['label_drive']):
+        return summary['drive_known'], False
+    arrays['label_drive'] = drive
+    summary['drive_known'] = int((drive >= 0).sum())
+    arrays['summary'] = np.frombuffer(json.dumps(summary).encode(), np.uint8)
+    tmp = path.with_suffix('.tmp.npz')
+    np.savez_compressed(tmp, **arrays)
+    tmp.replace(path)
+    return summary['drive_known'], True
+
+
+ON_TARGET_M = 6.                 # aim point within this of an enemy's hull origin = on that enemy
+TARGET_FRESH = .5                # enemy poses used for the on-target test (s)
+AIM_YAWS = 16
+AIM_RANGES = np.geomspace(5., 1000., 17)       # 16 log-uniform horizontal range bins (as replay_labels)
+AIM_CLASSES = AIM_YAWS * (len(AIM_RANGES) - 1)
+
+
+def aim_class(own_position, own_yaw, point):
+    """Aim point in the own-hull frame -> ``aim`` head class: 16 yaw bins x 16 range bins."""
+    d = np.asarray(point, float) - np.asarray(own_position, float)
+    yaw = (math.atan2(d[0], d[2]) - own_yaw) % math.tau
+    yaw_index = int(round(yaw / (math.tau / AIM_YAWS))) % AIM_YAWS
+    rng = math.hypot(d[0], d[2])
+    range_index = int(np.clip(np.searchsorted(AIM_RANGES, rng) - 1, 0, len(AIM_RANGES) - 2))
+    return yaw_index * (len(AIM_RANGES) - 1) + range_index
+
+
+def _interpolated(line, entity, t):
+    """Hull position of ``entity`` at ``t`` from its 10 Hz poses (linear), or None if stale."""
+    times, rows = line.poses.get(entity, (None, None))
+    if times is None or not len(times):
+        return None
+    i = bisect.bisect_right(times, t) - 1
+    if i < 0 or t - times[i] > TARGET_FRESH:
+        return None
+    if i + 1 < len(times) and times[i + 1] - times[i] <= TARGET_FRESH:
+        w = (t - times[i]) / max(times[i + 1] - times[i], 1e-6)
+        return (1 - w) * rows[i, :3] + w * rows[i + 1, :3]
+    return rows[i, :3].copy()
+
+
+class ReplayActions:
+    """The recorder's actions in the decision step (t, t + 0.1] after the observation at t, in the
+    policy's heads, as the teacher labels the stock bot's (``teacher.TeacherRecorder._label``).
+
+    * ``fire``: an own shot (Vehicle method 0 of the recorder) in the step.
+    * ``shell``: a shell selection (Avatar 7, setting 0) of another shell -> slot + 1 in the sorted
+      ammo rows, as the env and teacher number shells; else 0.
+    * ``consumable``: an activation (Avatar 17 kind 11, state 2) -> slot + 1 in the first-listing
+      order (HUD order R, F, V; ``REPLAY_LABEL_QA.md``), which is also the observation's slot order.
+    * aim, from the last 0x27 camera record in the step (the aim point the client sent): ``target``
+      = the visible enemy whose interpolated hull origin is nearest the aim point within
+      ``ON_TARGET_M`` (slot + 1), else 0; ``cell`` = the aim pixel on that target's grid (the
+      target's interpolated motion between its pose and the aim time is taken out); ``look`` (no
+      target) = direction relative to the hull (no cell label when the aim pixel is off the target's
+      grid); ``aim`` = 16 yaw x 16 range bins of the aim point
+      in the own-hull frame, every step. ``sub`` and ``lead`` are not labelled (-1): the sub-pixel
+      is below the replay's accuracy, and lead is left to RL. Aim heads are -1 without a camera
+      record in the step, or when the nearest enemy within range is not visible to the client.
+    """
+
+    def __init__(self, line):
+        self.line = line
+        cams_t, cams = line.camera
+        self.cams_t, self.cams = cams_t, cams
+        own_events = [(t, kind, value) for t, _, kind, entity, value in line.events
+                      if kind in ('shot', 'shell', 'ammo') and (kind != 'shot' or entity == line.vehicle)]
+        self.times = np.array([e[0] for e in own_events])
+        self.own_events = own_events
+
+    def _events(self, t0, t1):
+        a, b = np.searchsorted(self.times, t0, side='right'), np.searchsorted(self.times, t1, side='right')
+        return self.own_events[a:b]
+
+    def label(self, t, view, scene):
+        from .env import GRID, SUB
+        from .shading import grid_for
+        from .teacher import aim_pixel, look_index
+        out = dict(fire=0, shell=0, consumable=0, target=-1, cell=-1, sub=-1, lead=-1, look=-1, aim=-1,
+                   aim_inside=-1)
+        t1 = t + STEP
+        shells = sorted(view.own.ammo_by_shell)
+        for _, kind, value in self._events(t, t1):
+            if kind == 'shot':
+                out['fire'] = 1
+            elif kind == 'shell' and value[0] == 0 and value[1] != view.own.shell_id and value[1] in shells:
+                out['shell'] = shells.index(value[1]) + 1
+            elif kind == 'ammo' and value[0] == EQUIPMENT_ROW and value[3] == 2 and value[1] in view.slots:
+                out['consumable'] = view.slots.index(value[1]) + 1
+        k = bisect.bisect_right(self.cams_t, t1) - 1
+        if k < 0 or self.cams_t[k] <= t:
+            return out, None
+        tc, point = float(self.cams_t[k]), np.asarray(self.cams[k][2:5], float)
+        own = scene.arena.vehicles[scene.arena_id[view.entity]]
+        out['aim'] = aim_class(own.pose.position, own.pose.yaw, point)
+        best, best_d = None, ON_TARGET_M
+        for entity in view.enemies:
+            if entity is None or not view.known[entity].alive:
+                continue
+            q = _interpolated(self.line, entity, tc)
+            if q is None:
+                continue
+            d = float(np.linalg.norm(q - point))
+            if d < best_d:
+                best, best_d, best_q = entity, d, q
+        origin, _ = scene.arena.shot_ray(own)
+        if best is None:
+            out['target'] = 0
+            out['look'] = look_index(own.pose.yaw, origin, point)
+            return out, None
+        if best not in set(view.visible_enemies()):
+            return out, None
+        target = scene.arena.vehicles[scene.arena_id[best]]
+        # The target is placed at its latest pose at t; move the aim point with it.
+        shifted = point + (np.asarray(target.pose.position, float) - best_q)
+        row, col, inside = aim_pixel(grid_for(scene.arena, own, target), origin, shifted)
+        out['target'] = view.enemies.index(best) + 1
+        # Off the grid (the aim point is near the target but its ray misses the target plane's
+        # square, e.g. a led shot): no cell label rather than a clipped edge cell.
+        out['cell'] = (row // SUB) * GRID + col // SUB if inside else -1
+        out['aim_inside'] = int(inside)
+        return out, best
 
 
 def write_demos(game, name, row, resources, out_dir=DATA_OUT):
     """One replay -> ``out_dir/<stem>.npz`` in the teacher's per-game format (``teacher._compact``
     arrays, ``meta_*``, ``static_map``, ``summary``), every 10 Hz step while the recorder is alive.
 
-    Labels: only driving. ``label_drive`` is the smoothed motion-derived class (the key-event labels
-    and the held-keys input follow from it in ``bc``); every other head is -1 (no label): replay
-    aim and fire labels are not approved for training, and lead is left to RL. The fine shading
-    follows the previous step's replay target, as teacher data follows the teacher's."""
+    Labels: ``label_drive`` is the smoothed motion-derived class (the key-event labels and the
+    held-keys input follow from it in ``bc``); the other heads come from ``ReplayActions``
+    (``sub`` and ``lead`` are -1). ``label_aim`` is the extra aim-point head and ``label_trigger``
+    marks steps with a shot (for weighting the aim heads). The fine shading follows the previous
+    step's target label, as teacher data follows the teacher's previous target. ``summary`` has the
+    recorder's nickname and the battle's gameplay (the ``mode`` input)."""
     from .keys import DRIVE_FLAGS
     from .replay_decode import load as load_table
     from .teacher import DYNAMIC_MAP, STATIC_MAP, _compact
@@ -741,10 +872,12 @@ def write_demos(game, name, row, resources, out_dir=DATA_OUT):
     view = ReplayView(line, definitions, resources.terrain, resources.raster, resources.spec,
                       crew_specs_for(game, definitions[line.vehicle][0]))
     scene = ReplayShading(game, line, resources)
-    # The label tables index the roster as decoded by replay_decode (same Avatar 48 parse).
+    actions = ReplayActions(line)
     roster = load_table(Path('runtime/replay-tables') / (Path(name).stem + '.npz'))['meta']['roster']
     rows = {k: [] for k in ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynamic',
                             'shading', 'enemy_shading')}
+    labels = {k: [] for k in ('target', 'cell', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable', 'aim',
+                              'aim_inside')}
     times, static_map, previous = [], None, None
     try:
         for t, obs in steps(line, view):
@@ -757,8 +890,10 @@ def write_demos(game, name, row, resources, out_dir=DATA_OUT):
                 static_map = obs['map'][list(STATIC_MAP)].astype(np.float16)
             for k, v in _compact(obs).items():
                 rows[k].append(v)
+            label, previous = actions.label(t, view, scene)
+            for k in labels:
+                labels[k].append(label[k])
             times.append(t)
-            previous = replay_target(name, roster, np.array([t]))[0]
     finally:
         scene.close()
     if not times:
@@ -772,16 +907,20 @@ def write_demos(game, name, row, resources, out_dir=DATA_OUT):
     arrays.update(meta_seat=np.zeros(n, np.int32), meta_step=np.arange(n, dtype=np.int32),
                   meta_window=np.zeros(n, np.int32), meta_team=np.full(n, line.team, np.int32),
                   meta_time=times.astype(np.float32), static_map=static_map, label_drive=drive)
-    from .bc import HEADS
-    for head in HEADS:
-        if head != 'drive':
-            arrays[f'label_{head}'] = np.full(n, -1, np.int16)
-    arrays['label_aim_inside'] = np.full(n, -1, np.int16)
+    arrays.update({f'label_{k}': np.asarray(v, np.int16) for k, v in labels.items()})
+    arrays['label_trigger'] = arrays['label_fire'].copy()
     recorder = next((r.get('nickname') for r in roster if r['entity'] == line.vehicle), None)
+    fire = arrays['label_fire']
     summary = dict(source='replay', file=name, map=row['map'],
                    gameplay={ENCOUNTER: 'encounter', SUPREMACY: 'supremacy'}.get(line.gameplay, 'unknown'),
                    recorder=recorder or line.meta.get('playerName'), vehicle=line.meta.get('playerVehicleName'),
-                   steps=n, drive_known=int((drive >= 0).sum()), shading_seconds=round(scene.seconds, 1))
+                   steps=n, drive_known=int((drive >= 0).sum()), shots=int(fire.sum()),
+                   shell_switches=int((arrays['label_shell'] > 0).sum()),
+                   consumables=int((arrays['label_consumable'] > 0).sum()),
+                   aim_known=int((arrays['label_aim'] >= 0).sum()),
+                   on_target=int((arrays['label_target'] > 0).sum()),
+                   cell_inside=int((arrays['label_aim_inside'] == 1).sum()),
+                   shading_seconds=round(scene.seconds, 1))
     arrays['summary'] = np.frombuffer(json.dumps(summary).encode(), np.uint8)
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = out_dir / (Path(name).stem + '.tmp.npz')
@@ -897,6 +1036,72 @@ def validate(game, map_key, seed, seats=None, seconds=180., shading=False):
         env.close()
 
 
+def validate_actions(game, map_key, seed, seats=None, seconds=120.):
+    """Label a stock game's seats from their ``SimRecorder`` records with ``ReplayActions`` and
+    compare with the teacher's own labels for the same steps (``TeacherRecorder``). The teacher's
+    ``target`` is the stock bot's chosen enemy, the replay's the enemy nearest the aim point, so
+    they can differ when the bot aims between tanks or the aim point lands off the hull."""
+    from .teacher import TeacherRecorder
+    env = TeacherRecorder(game, shading=False, enemy_shading=False)
+    try:
+        env.reset(seed, map_key)
+        seats = seats or env.seats
+        recorders = {seat: SimRecorder(env, seat) for seat in seats}
+        steps_, done = [], False
+        while not done and env.match.arena.simulation_time - env.match.arena.started < seconds:
+            before = env.match.arena.simulation_time
+            _, labels, done, _ = env.step()
+            for seat in seats:
+                recorders[seat].record()
+            steps_.append((before, labels))
+        resources = env.match.resources
+        out = {}
+        for seat in seats:
+            line = recorders[seat].timeline(map_key)
+            definitions = definitions_for(game, line.roster)
+            view = ReplayView(line, definitions, resources.terrain, resources.raster, resources.spec)
+            scene = ReplayShading(game, line, resources)
+            actions = ReplayActions(line)
+            rows, previous = [], None
+            try:
+                for t, labels in steps_[1:]:
+                    view.advance(t + 1e-6)
+                    if seat not in labels or not view.ready() or not view.own.alive:
+                        continue
+                    scene.shade(view, previous)
+                    got, previous = actions.label(t + 1e-6, view, scene)
+                    rows.append((got, labels[seat]))
+            finally:
+                scene.close()
+            out[seat] = rows
+        return out
+    finally:
+        env.close()
+
+
+def action_agreement(results):
+    """Per head: share of steps where the replay-derived label equals the teacher's (where both
+    exist), and counts of positive events (fire, shell, consumable)."""
+    table = {}
+    rows = [r for seat_rows in results.values() for r in seat_rows]
+    for head in ('fire', 'shell', 'consumable', 'target', 'cell', 'look'):
+        pairs = [(g[head], t[head]) for g, t in rows if g[head] >= 0
+                 and (head not in ('cell',) or (g['target'] > 0 and g['target'] == t['target']))
+                 and (head != 'look' or (g['target'] == 0 and t['target'] == 0))]
+        entry = dict(n=len(pairs), agree=round(float(np.mean([a == b for a, b in pairs])), 4) if pairs else None)
+        if head in ('fire', 'shell', 'consumable'):
+            entry.update(replay_events=sum(a > 0 for a, _ in pairs), teacher_events=sum(b > 0 for _, b in pairs),
+                         both=sum(a > 0 and a == b for a, b in pairs))
+        if head == 'cell' and pairs:
+            from .env import GRID
+            d = [max(abs(a // GRID - b // GRID), abs(a % GRID - b % GRID)) for a, b in pairs]
+            entry['within_1'] = round(float(np.mean([x <= 1 for x in d])), 4)
+        if head == 'look' and pairs:
+            entry['yaw_agree'] = round(float(np.mean([a // 3 == b // 3 for a, b in pairs])), 4)
+        table[head] = entry
+    return table
+
+
 def error_table(results):
     """Per-feature agreement over all seats and steps: fraction of steps within 0.01 and the
     mean and max absolute error."""
@@ -1008,6 +1213,41 @@ def _qa_shard(game, names, part, workers):
         np.savez_compressed(QA_OUT / f'samples.part{part}.npz', **{k: np.concatenate(v) for k, v in samples.items()})
 
 
+def _demo_shard(game, names, part, workers, per_process):
+    """Write demos for this shard's replays that have none yet; stop after ``per_process`` replays
+    (the parent starts a fresh process: workers are recycled)."""
+    index = json.loads(Path('runtime/replay-tables/index.json').read_text())
+    from .arena_factory import MapResources
+    todo = [n for n in sorted(names[part::workers], key=lambda n: (index[n]['map'], n))
+            if not (DATA_OUT / (Path(n).stem + '.npz')).exists()
+            and n not in _demo_done(part)]
+    resources = None
+    log = DATA_OUT / f'demos.part{part}.jsonl'
+    for name in todo[:per_process]:
+        with log.open('a') as f:            # a replay that kills the process is not retried
+            f.write(json.dumps(dict(file=name, started=True)) + '\n')
+        try:
+            if resources is None or resources.spec.key != index[name]['map']:
+                if resources is not None:
+                    resources.close()
+                resources = MapResources(game, index[name]['map'], None)
+            row = write_demos(game, name, index[name], resources)
+        except Exception as error:                      # recorded, the run continues
+            row = dict(file=name, error=repr(error))
+        with log.open('a') as f:
+            f.write(json.dumps(row) + '\n')
+    if resources is not None:
+        resources.close()
+
+
+def _demo_done(part):
+    """Replays this shard already tried (skipped or failed ones are not retried)."""
+    log = DATA_OUT / f'demos.part{part}.jsonl'
+    if not log.exists():
+        return set()
+    return {json.loads(line)['file'] for line in log.read_text().splitlines() if line.strip()}
+
+
 def qa_summary(teacher_dirs=('runtime/teacher/ws-v1',), every=8):
     """Aggregate the ``qa`` parts: coverage counts, consistency checks, and per-feature means of
     the rebuilt observations next to the simulator's teacher data (distribution shift)."""
@@ -1070,6 +1310,12 @@ def main(argv=None):
     q.add_argument('--limit', type=int)
     q.add_argument('--shard', type=int, help=argparse.SUPPRESS)
     sub.add_parser('qa-summary')
+    d = sub.add_parser('demos', help='write teacher-format demonstrations for every rebuilt replay')
+    d.add_argument('--game', required=True)
+    d.add_argument('--workers', type=int, default=3)
+    d.add_argument('--limit', type=int)
+    d.add_argument('--per-process', type=int, default=25, help='replays per worker process before it is recycled')
+    d.add_argument('--shard', type=int, help=argparse.SUPPRESS)
     v = sub.add_parser('validate')
     v.add_argument('--game', required=True)
     v.add_argument('--map', default='canyon')
@@ -1096,6 +1342,40 @@ def main(argv=None):
                                   env=env, preexec_fn=lambda: os.nice(10))
                  for k in range(args.workers)]
         print(json.dumps(dict(replays=len(names), exit_codes=[p.wait() for p in procs])), flush=True)
+        return
+    if args.command == 'demos':
+        import subprocess
+        import sys
+        index = json.loads(Path('runtime/replay-tables/index.json').read_text())
+        names = [n for n in sorted(index) if 'error' not in index[n]][:args.limit]
+        DATA_OUT.mkdir(parents=True, exist_ok=True)
+        if args.shard is not None:
+            _demo_shard(args.game, names, args.shard, args.workers, args.per_process)
+            return
+        if not 1 <= args.workers <= 6:
+            raise SystemExit('--workers must be 1-6 (CPU share left for the other jobs)')
+        env = dict(os.environ, OMP_NUM_THREADS='1', MKL_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1')
+
+        def left(k):
+            done = _demo_done(k)
+            return [n for n in names[k::args.workers] if n not in done
+                    and not (DATA_OUT / (Path(n).stem + '.npz')).exists()]
+
+        procs = {}
+        while True:
+            for k in range(args.workers):
+                if (k not in procs or procs[k].poll() is not None) and left(k):
+                    procs[k] = subprocess.Popen(
+                        [sys.executable, '-m', 'solbreaker.rl.replay_view', 'demos', '--game', args.game,
+                         '--workers', str(args.workers), '--shard', str(k), '--per-process', str(args.per_process)]
+                        + (['--limit', str(args.limit)] if args.limit else []),
+                        env=env, preexec_fn=lambda: os.nice(10))
+            if all(procs.get(k) is None or procs[k].poll() is not None for k in range(args.workers)) \
+                    and not any(left(k) for k in range(args.workers)):
+                break
+            import time
+            time.sleep(5)
+        print(json.dumps(dict(replays=len(names), written=len(list(DATA_OUT.glob('*.npz'))))), flush=True)
         return
     if args.command == 'qa-summary':
         summary = qa_summary()

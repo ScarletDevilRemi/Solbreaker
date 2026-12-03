@@ -10,6 +10,14 @@ Losses (cross entropy, per head): ``drive``, ``fire``, ``shell``, ``consumable``
 ``target`` on every decision; ``cell``/``sub``/``lead`` only when the teacher had a
 visible target; ``look`` only when it had none. Dependent heads are conditioned on the
 teacher's target and cell (teacher forcing).
+
+Replay demonstrations (``replay_view.write_demos``, ``--replay-data``) are mixed into every batch
+(``--replay-share``). Their rows carry ``source`` 1 and the battle's ``mode`` input (1 =
+Supremacy); each head's loss on them is scaled by ``--replay-head-weights``, and the aim heads
+(``target``, ``cell``, ``look``, ``aim``) by ``--trigger-aim-weight`` more at a shot. A head a
+file does not label (-1) gets no loss there. Replays are split into train / validation / test
+by recorder (``replay_split``); each recorder's share of the sampled replay rows is capped and
+Encounter battles are up-weighted.
 """
 from __future__ import annotations
 
@@ -27,6 +35,11 @@ HEADS = ('drive', 'target', 'cell', 'sub', 'lead', 'look', 'fire', 'shell', 'con
 EXTRA = ('aim_inside',)
 META = ('seat', 'step', 'window', 'team')
 FIRE_WEIGHT = 30.
+# Defaults for replay rows (scale on each head's loss; "key" = the four key-event heads).
+REPLAY_HEAD_WEIGHTS = dict(drive=1., key=1., target=.5, cell=.5, look=.5, fire=1., shell=.5, consumable=.25,
+                           aim=.5)
+AIM_HEADS = ('target', 'cell', 'look', 'aim')
+OPTIONAL_LABELS = dict(aim=-1, trigger=0)          # absent from teacher files
 
 
 def consolidate(sources, out_dir):
@@ -106,6 +119,10 @@ class Windows:
         self.labels = {k: np.load(d / f'label_{k}.npy', mmap_mode='r') for k in (*HEADS, *EXTRA)}
         self.static = np.load(d / 'static_map.npy')
         self.game = np.load(d / 'meta_game.npy')
+        n = len(self.game)
+        self.labels.update({k: np.full(n, v, np.int16) for k, v in OPTIONAL_LABELS.items()})
+        self.labels['source'] = np.zeros(n, np.int16)
+        self.mode = 0.
         window, step = np.load(d / 'meta_window.npy'), np.load(d / 'meta_step.npy')
         self._attach_keys(np.asarray(self.labels['drive']), window, step, None)
         self._index(window, step, np.isin(self.game, list(games)), length, rng)
@@ -123,9 +140,16 @@ class Windows:
             if goal_labels is not None:
                 side = Path(goal_labels) / self.d.parent.name / f'{self.d.stem}.npy'
                 self.labels['goal'] = np.load(side) if side.exists() else np.full(len(z['meta_seat']), -1, np.int16)
+            n = len(z['meta_seat'])
+            for k, v in OPTIONAL_LABELS.items():
+                self.labels[k] = z['label_' + k] if 'label_' + k in z.files else np.full(n, v, np.int16)
             self.static = z['static_map'][None]
             window, step = z['meta_window'], z['meta_step']
-            learner = 'summary' in z.files and bool(json.loads(bytes(z['summary']).decode()).get('learner_seats'))
+            summary = json.loads(bytes(z['summary']).decode()) if 'summary' in z.files else {}
+            learner = bool(summary.get('learner_seats'))
+        self.replay = summary.get('source') == 'replay'
+        self.labels['source'] = np.full(n, int(self.replay), np.int16)
+        self.mode = float(summary.get('gameplay') == 'supremacy')
         # DAgger files hold only learner seats: the keys they held were the learner's, so the
         # teacher's drive labels give no press/release transitions there.
         self._attach_keys(self.labels['drive'], window, step, np.ones(len(window), bool) if learner else None)
@@ -194,6 +218,7 @@ class Windows:
         full[:, :, list(DYNAMIC_MAP)] = obs.pop('map_dynamic').astype(np.float32) / 255.
         obs['map'] = full
         obs['keys_held'] = self.keys_held[flat].reshape(B, T, 4)
+        obs['mode'] = np.full((B, T, 1), self.mode, np.float32)
         labels = {k: np.asarray(self.labels[k][sorted_rows])[inverse].reshape(B, T) for k in self.labels}
         return obs, labels, valid
 
@@ -206,9 +231,11 @@ class GameStream:
     in a background thread. ``sequential`` walks the games in order (for evaluation).
     """
 
-    def __init__(self, paths, length, rng, buffer=12, refresh=8, goal_labels=None):
+    def __init__(self, paths, length, rng, buffer=12, refresh=8, goal_labels=None, weights=None):
         import threading
         self.paths = [Path(p) for p in paths]
+        # Optional per-file sampling weight (rows of a file are drawn in proportion to it).
+        self.weights = {Path(k): float(v) for k, v in (weights or {}).items()}
         self.length, self.rng, self.refresh = length, rng, refresh
         self.goal_labels = goal_labels
         self.buffer = [Windows.from_game_file(p, length, rng, goal_labels)
@@ -246,7 +273,7 @@ class GameStream:
         self.batches += 1
         if self.batches % self.refresh == 0 and len(self.paths) > len(self.buffer):
             self._rotate()
-        weights = np.array([len(g.chunks) for g in self.buffer], float)
+        weights = np.array([len(g.chunks) * self.weights.get(g.d, 1.) for g in self.buffer], float)
         picks = self.rng.choice(len(self.buffer), size=size, p=weights / weights.sum())
         parts = [self.buffer[g].batch(int((picks == g).sum())) for g in np.unique(picks)]
         obs = {k: np.concatenate([p[0][k] for p in parts]) for k in parts[0][0]}
@@ -295,17 +322,37 @@ def to_torch(obs, labels, valid, device):
 
 
 def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, focal_gamma=2., key_weight=1.,
-           drive_weight=1.):
+           drive_weight=1., source_weights=None, trigger_aim_weight=1.):
     """Summed cross-entropy over heads. ``fire_loss``: 'weighted' (class-weighted CE) or 'focal'
-    (class-weighted focal loss, which also down-weights the many easy no-fire steps)."""
+    (class-weighted focal loss, which also down-weights the many easy no-fire steps).
+    ``source_weights`` (head -> scale, "key" for the key heads) scales the loss of replay rows
+    (``y['source'] == 1``); ``trigger_aim_weight`` further scales their aim heads at a shot."""
+    import torch
     import torch.nn.functional as F
+
+    def row_weight(k, m):
+        if source_weights is None or 'source' not in y:
+            return None
+        replay = y['source'][m] == 1
+        w = torch.where(replay, float(source_weights.get('key' if k.startswith('key_') else k, 1.)), 1.)
+        if k in AIM_HEADS and 'trigger' in y:
+            w = torch.where(replay & (y['trigger'][m] == 1), w * trigger_aim_weight, w)
+        return w
+
+    def ce(logits, target, w):
+        if w is None:
+            return F.cross_entropy(logits, target)
+        return (w * F.cross_entropy(logits, target, reduction='none')).sum() / len(target)
+
     mask = valid.clone()
     if burn_in:
         mask[:, :burn_in] = False
     has_target = y['target'] > 0
     masks = dict(cell=mask & has_target, sub=mask & has_target, lead=mask & has_target, look=mask & ~has_target)
     total, parts, correct = 0., {}, {}
-    for k in HEADS:
+    for k in (*HEADS, 'aim'):
+        if k not in y or k not in out:
+            continue
         # -1 = no label for this head on this row (replay demonstrations label driving only;
         # teacher labels are never negative, so teacher training is unchanged).
         m = masks.get(k, mask) & (y[k] >= 0)
@@ -314,18 +361,22 @@ def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, foc
             continue
         logits = out[k][m]
         target = y[k][m]
+        w = row_weight(k, m)
         if k == 'fire':
             # The teacher fires on ~0.3 % of decisions; up-weight shots (weight 10 gave zero
             # recall in run 1).
             weight = logits.new_tensor([1., FIRE_WEIGHT if fire_weight is None else fire_weight])
             if fire_loss == 'focal':
                 logp = F.log_softmax(logits, -1).gather(-1, target[:, None])[:, 0]
-                w = weight[target]
-                loss = (w * (1 - logp.exp()) ** focal_gamma * -logp).sum() / w.sum()
+                cw = weight[target]
+                r = cw if w is None else cw * w
+                loss = (r * (1 - logp.exp()) ** focal_gamma * -logp).sum() / cw.sum()
             else:
-                loss = F.cross_entropy(logits, target, weight=weight)
+                cw = weight[target]
+                per = F.cross_entropy(logits, target, weight=weight, reduction='none')
+                loss = (per if w is None else per * w).sum() / cw.sum()
         else:
-            loss = F.cross_entropy(logits, target)
+            loss = ce(logits, target, w)
         total = total + (drive_weight if k == 'drive' else 1.) * loss
         parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(n))
@@ -338,7 +389,7 @@ def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, foc
         if not m.any():
             continue
         logits, target = out[k][m], y[k][m]
-        loss = F.cross_entropy(logits, target)
+        loss = ce(logits, target, row_weight(k, m))
         total = total + key_weight * loss
         parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(m.sum()))
@@ -443,9 +494,10 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
                         e[2] += int((pred != KEEP).sum())
                         e[3] += float((1 - logits.softmax(-1)[:, KEEP]).sum())
                         e[4] += int(m.sum())
-            probs.append(out['fire'][v].softmax(-1)[:, 1].cpu().numpy())
-            fire_labels.append(y['fire'][v].cpu().numpy())
-            m = v & (y['target'] > 0)
+            f = v & (y['fire'] >= 0)
+            probs.append(out['fire'][f].softmax(-1)[:, 1].cpu().numpy())
+            fire_labels.append(y['fire'][f].cpu().numpy())
+            m = v & (y['target'] > 0) & (y['cell'] >= 0) & (y['sub'] >= 0)
             if m.any():
                 hit, dist = cell_metrics(out['cell'][m], y['cell'][m], y['sub'][m])
                 top3 += hit
@@ -461,7 +513,7 @@ def evaluate(model, data, device, max_chunks=400, threshold=.5):
     result['fire_recall'] = fire['recall']
     result['fire_precision'] = fire['precision']
     result['fire_detail'] = fire
-    if distances:
+    if distances and 'cell' in result:
         d = np.concatenate(distances)
         result['cell'].update(top3=round(top3 / len(d), 4), pixel_mean=round(float(d.mean()), 2),
                               pixel_median=round(float(np.median(d)), 2))
@@ -516,6 +568,68 @@ def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
     return dict(rows=rows, best=best)
 
 
+def replay_summaries(paths):
+    """path -> the ``summary`` of each replay demonstration file."""
+    out = {}
+    for p in paths:
+        with np.load(p) as z:
+            out[Path(p)] = json.loads(bytes(z['summary']).decode())
+    return out
+
+
+def replay_split(paths, validation=.1, test=.1, large=.05, cap=.08, encounter_weight=2., seed=0):
+    """Split replay demonstrations by recorder, so no player is in two splits.
+
+    Recorders are shuffled (``seed``) and assigned to test until it holds ``test`` of the steps,
+    then to validation, the rest to training; a recorder with more than ``large`` of all steps
+    always trains (one player would otherwise dominate a held-out split). Training weights per
+    file: Encounter ``encounter_weight`` x Supremacy, and each recorder's share of the weighted
+    training rows capped at ``cap`` (its files scaled down)."""
+    summaries = replay_summaries(paths)
+    steps, files = {}, {}
+    for p, s in summaries.items():
+        r = s.get('recorder') or 'unknown'
+        steps[r] = steps.get(r, 0) + s['steps']
+        files.setdefault(r, []).append(p)
+    total = sum(steps.values())
+    rng = np.random.default_rng(seed)
+    order = sorted(steps)
+    order = [order[i] for i in rng.permutation(len(order))]
+    split, held = {}, dict(test=0, validation=0)
+    for r in order:
+        if steps[r] > large * total:
+            split[r] = 'train'
+        elif held['test'] < test * total:
+            split[r], held['test'] = 'test', held['test'] + steps[r]
+        elif held['validation'] < validation * total:
+            split[r], held['validation'] = 'validation', held['validation'] + steps[r]
+        else:
+            split[r] = 'train'
+    mode_w = lambda s: encounter_weight if s.get('gameplay') == 'encounter' else 1.
+    weights = {p: mode_w(s) for p, s in summaries.items() if split[s.get('recorder') or 'unknown'] == 'train'}
+    for _ in range(20):                    # cap each recorder's weighted share (iterate: shares shift)
+        per = {}
+        for p, w in weights.items():
+            r = summaries[p].get('recorder') or 'unknown'
+            per[r] = per.get(r, 0.) + w * summaries[p]['steps']
+        whole = sum(per.values())
+        over = {r: cap * whole / v for r, v in per.items() if v > cap * whole * 1.001}
+        if not over:
+            break
+        for p in weights:
+            r = summaries[p].get('recorder') or 'unknown'
+            if r in over:
+                weights[p] *= over[r]
+    out = {k: sorted(p for p, s in summaries.items() if split[s.get('recorder') or 'unknown'] == k)
+           for k in ('train', 'validation', 'test')}
+    info = dict(recorders={k: sorted(r for r in split if split[r] == k) for k in out},
+                steps={k: int(sum(summaries[p]['steps'] for p in v)) for k, v in out.items()},
+                files={k: len(v) for k, v in out.items()},
+                encounter_steps={k: int(sum(summaries[p]['steps'] for p in v
+                                            if summaries[p].get('gameplay') == 'encounter')) for k, v in out.items()})
+    return out, {str(p): w for p, w in weights.items()}, info
+
+
 def train(args):
     import torch
     from .policy import Policy, parameter_count
@@ -535,6 +649,21 @@ def train(args):
         val = GameStream(held, args.length, np.random.default_rng(1), buffer=1, goal_labels=args.goal_labels)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
+    replay = replay_val = None
+    source_weights = None
+    if args.replay_data:
+        parts, weights, info = replay_split(game_files(args.replay_data), cap=args.recorder_cap,
+                                            encounter_weight=args.encounter_weight, seed=args.seed)
+        (out / 'replay_split.json').write_text(json.dumps(dict(info=info, weights=weights,
+                                                               **{k: [str(p) for p in v] for k, v in parts.items()}),
+                                                          indent=1))
+        print(json.dumps(dict(replay_split=info['files'], replay_steps=info['steps'],
+                              encounter_steps=info['encounter_steps'])), flush=True)
+        replay = GameStream(parts['train'], args.length, np.random.default_rng(args.seed + 1),
+                            buffer=args.buffer_games, weights=weights)
+        replay_val = GameStream(parts['validation'], args.length, np.random.default_rng(2), buffer=1)
+        source_weights = dict(REPLAY_HEAD_WEIGHTS, **json.loads(args.replay_head_weights or '{}'))
+    replay_rows = int(round(args.batch * args.replay_share)) if replay is not None else 0
     torch.manual_seed(args.seed)
     model = Policy().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
@@ -561,12 +690,18 @@ def train(args):
 
     while time.monotonic() < deadline:
         started = time.monotonic()
-        obs, labels, valid = data.batch(args.batch)
+        obs, labels, valid = data.batch(args.batch - replay_rows)
+        if replay_rows:
+            r_obs, r_labels, r_valid = replay.batch(replay_rows)
+            obs = {k: np.concatenate([obs[k], r_obs[k]]) for k in obs}
+            labels = {k: np.concatenate([labels[k], r_labels[k]]) for k in labels}
+            valid = np.concatenate([valid, r_valid])
         t, y, v = to_torch(obs, labels, valid, device)
         out_, _ = model(t, target=y['target'].clamp(min=0), cell=y['cell'].clamp(min=0), goal='goal' in y)
         loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in, fire_loss=args.fire_loss,
                                     fire_weight=args.fire_weight, key_weight=args.key_weight,
-                                    drive_weight=args.drive_weight)
+                                    drive_weight=args.drive_weight, source_weights=source_weights,
+                                    trigger_aim_weight=args.trigger_aim_weight)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
@@ -587,11 +722,15 @@ def train(args):
                                   seconds_per_step=round(elapsed, 3))), flush=True)
         if time.monotonic() >= next_save:
             entry = dict(step=step, loss=dict(running), val=evaluate(model, val, device, args.eval_chunks))
+            if replay_val is not None:
+                entry['val_replay'] = evaluate(model, replay_val, device, args.eval_chunks)
             log.append(entry)
             print(json.dumps(entry), flush=True)
             save('last.pt')
             next_save = time.monotonic() + args.checkpoint_minutes * 60
     entry = dict(step=step, loss=dict(running), val=evaluate(model, val, device, args.eval_chunks), final=True)
+    if replay_val is not None:
+        entry['val_replay'] = evaluate(model, replay_val, device, args.eval_chunks)
     log.append(entry)
     print(json.dumps(entry), flush=True)
     save('last.pt')
@@ -636,6 +775,13 @@ def main(argv=None):
     t.add_argument('--drive-weight', type=float, default=1., help='weight of the old per-step drive head loss')
     t.add_argument('--goal-labels', help='rl.goal label root: also train the goal head (per-game input only)')
     t.add_argument('--fresh-optimizer', action='store_true')
+    t.add_argument('--replay-data', nargs='*', help='replay demonstration directories (replay_view demos)')
+    t.add_argument('--replay-share', type=float, default=.5, help='fraction of each batch from replays')
+    t.add_argument('--replay-head-weights', help='JSON head -> loss scale on replay rows (defaults: '
+                   'REPLAY_HEAD_WEIGHTS)')
+    t.add_argument('--trigger-aim-weight', type=float, default=5., help='extra scale on replay aim heads at a shot')
+    t.add_argument('--recorder-cap', type=float, default=.08, help='max share of replay training rows per recorder')
+    t.add_argument('--encounter-weight', type=float, default=2., help='Encounter vs Supremacy replay weight')
     t.add_argument('--cpu', action='store_true')
     args = p.parse_args(argv)
     if args.command == 'consolidate':

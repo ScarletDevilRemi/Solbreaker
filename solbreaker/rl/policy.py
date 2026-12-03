@@ -14,7 +14,13 @@ actor. Shapes (batch B, time T):
 ``shading``        (B, T, 48, 48) int  fine shading classes of the current target (255 = none)
 ``enemy_shading``  (B, T, 7, 12, 12)   coarse shading per enemy slot (255 = none)
 ``keys_held``      (B, T, 4)           optional: own held W, A, S, D (``rl.keys``)
+``mode``           (B, T, 1)           optional: game mode, 0 Encounter (the simulator), 1 Supremacy
 =================  ==================  ==========================================
+
+``mode`` enters through a zero-initialised projection without bias, so a missing ``mode`` is the
+same as Encounter and older checkpoints act as before. ``aim`` (``AIM_CLASSES`` logits, 16 yaw x
+16 range bins of the aim point in the own-hull frame) is an auxiliary head trained on replay
+demonstrations (``replay_view.ReplayActions``); acting does not use it.
 
 Key heads ``key_w``, ``key_a``, ``key_s``, ``key_d`` (3 logits each: keep, press, release; ``rl.keys``)
 replace ``drive`` for event-based driving. With ``keys_held`` the impossible event of each key is
@@ -46,7 +52,8 @@ from .goal import GOAL_CELLS, GOAL_SIZE
 from .keys import KEY_EVENTS, KEY_HEADS, PRESS, RELEASE
 
 ACTOR_KEYS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map', 'shading', 'enemy_shading',
-              'keys_held')
+              'keys_held', 'mode')
+AIM_CLASSES = 16 * 16
 SHADING_CLASSES = 5
 NONE = 255
 D = 128
@@ -118,6 +125,10 @@ class Policy(nn.Module):
         with torch.no_grad():                     # "keep" is the default: ~12 % events per key at first
             self.keys_head.bias.view(len(KEY_HEADS), KEY_EVENTS)[:, 0] = 2.
         self.register_buffer('keys_head_trained', torch.zeros((), dtype=torch.bool))
+        # Game-mode input (0 Encounter, 1 Supremacy) and the auxiliary aim-point head.
+        self.mode_in = nn.Linear(1, HIDDEN, bias=False)
+        nn.init.zeros_(self.mode_in.weight)
+        self.aux_aim = nn.Linear(HIDDEN, AIM_CLASSES)
 
     @property
     def keys_trained(self):
@@ -148,6 +159,8 @@ class Policy(nn.Module):
         fused = self.fuse(features)
         if 'keys_held' in obs:
             fused = fused + self.keys_in(flat(obs['keys_held']).float())
+        if 'mode' in obs:
+            fused = fused + self.mode_in(flat(obs['mode']).float())
         return fused.view(B, T, HIDDEN), tokens[:, 7:].reshape(B, T, 7, D), shade_map.view(B, T, 32, 12, 12)
 
     def core(self, obs, state=None):
@@ -210,7 +223,7 @@ class Policy(nn.Module):
             logits = logits.masked_fill(mask, float('-inf'))
         return {k: logits[..., i, :] for i, k in enumerate(KEY_HEADS)}
 
-    OPTIONAL_PREFIXES = ('goal_', 'keys_')
+    OPTIONAL_PREFIXES = ('goal_', 'keys_', 'mode_', 'aux_')
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
         """Older checkpoints have no goal or key heads: load them with those freshly initialised
@@ -219,7 +232,7 @@ class Policy(nn.Module):
         if missing and all(k.startswith(self.OPTIONAL_PREFIXES) for k in missing):
             fresh = {k: v.clone() for k, v in self.state_dict().items() if k in missing}
             for k in missing:
-                if k.startswith('keys_in.'):
+                if k.startswith(('keys_in.', 'mode_in.')):
                     fresh[k].zero_()
                 if k.endswith('_trained'):
                     fresh[k].fill_(False)
@@ -236,6 +249,7 @@ class Policy(nn.Module):
         if self.goal_trained if goal is None else goal:
             out['goal'] = self.goal_logits(obs['map'], h)
         out.update(self.key_logits(h, obs.get('keys_held')))
+        out['aim'] = self.aux_aim(h)
         return out, state
 
 

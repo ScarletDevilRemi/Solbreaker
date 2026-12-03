@@ -72,6 +72,59 @@ class SimulatorAgreementTests(unittest.TestCase):
             else:
                 self.assertGreaterEqual(row['within_001'], .99, f'{name}: {row}')
 
+    def test_replay_action_labels_match_the_teacher(self):
+        table = RV.action_agreement(RV.validate_actions(GAME, 'canyon', 3, seats=[(1, 0), (2, 1)], seconds=60.))
+        self.assertEqual(table['fire']['agree'], 1.)
+        self.assertGreater(table['target']['n'], 500)
+        self.assertGreaterEqual(table['target']['agree'], .97)
+        self.assertGreaterEqual(table['cell']['within_1'], .97)
+
+
+class ReplayTrainingTests(unittest.TestCase):
+    def test_aim_classes_match_the_policy_head(self):
+        from solbreaker.rl.policy import AIM_CLASSES
+        self.assertEqual(RV.AIM_CLASSES, AIM_CLASSES)
+        self.assertEqual(RV.aim_class((0., 0., 0.), 0., (0., 0., 100.)) // 16, 0)          # straight ahead
+        self.assertEqual(RV.aim_class((0., 0., 0.), 0., (-100., 0., 0.)) // 16, 12)       # 90 deg left
+
+    def test_replay_rows_are_weighted_per_head(self):
+        import torch
+        from solbreaker.rl import bc
+        B, T = 2, 1
+        out = {k: torch.zeros(B, T, n) for k, n in dict(drive=9, target=8, cell=144, sub=16, lead=45, look=48,
+                                                         fire=2, shell=4, consumable=4, aim=256).items()}
+        out['drive'][0, 0, 0] = 5.                       # teacher row right, replay row wrong
+        y = {k: torch.zeros(B, T, dtype=torch.long) for k in bc.HEADS}
+        y.update(aim=torch.full((B, T), -1), trigger=torch.zeros(B, T, dtype=torch.long),
+                 source=torch.tensor([[0], [1]]))
+        valid = torch.ones(B, T, dtype=torch.bool)
+        _, plain, _ = bc.losses(out, y, valid)
+        _, scaled, _ = bc.losses(out, y, valid, source_weights=dict(drive=0.))
+        self.assertLess(scaled['drive'], plain['drive'] / 10)
+        self.assertNotIn('aim', plain)                   # no aim labels
+        _, same, _ = bc.losses(out, y, valid, source_weights={})
+        self.assertAlmostEqual(same['drive'], plain['drive'], places=5)
+
+    def test_replay_split_keeps_recorders_apart(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from solbreaker.rl import bc
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for i in range(40):
+                p = Path(d) / f'{i:02d}.npz'
+                summary = dict(source='replay', recorder=f'r{i % 13}', steps=1000 + 50 * i,
+                               gameplay='encounter' if i % 3 else 'supremacy')
+                np.savez(p, summary=np.frombuffer(json.dumps(summary).encode(), np.uint8))
+                paths.append(p)
+            parts, weights, info = bc.replay_split(paths, large=.2, cap=.1)
+        owners = {k: set(info['recorders'][k]) for k in parts}
+        self.assertFalse(owners['train'] & owners['validation'] or owners['train'] & owners['test']
+                         or owners['validation'] & owners['test'])
+        self.assertTrue(parts['validation'] and parts['test'])
+        self.assertEqual(set(weights), {str(p) for p in parts['train']})
+
 
 if __name__ == '__main__':
     unittest.main()
