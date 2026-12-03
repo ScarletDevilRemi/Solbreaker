@@ -66,7 +66,8 @@ REPLAYS = Path(os.path.expanduser('~/Downloads/training replays'))
 GAPS = dict(
     dispersion='not recorded: estimated from hull speed and turret traverse (dispersion_estimate)',
     capture='Supremacy replays: no Encounter circle (capture totals 0, no circle in the map raster)',
-    crew='own crew injuries are recorded (Avatar 16) but crew roles per vehicle are not built: 0',
+    crew=('own crew injuries: Avatar method 16 has another layout in 11.22 replays (10 bytes, no vehicle '
+          'id), so they are not recovered: 0 (the simulator sets one in about 0.2 % of steps)'),
     speed='own speed from 0x0A positions (the client shows it from the same poses)')
 _CREATE_STATE = re.compile(rb'\x01([\x00\x01])\x02(..)\x03(..)\x04..\x05', re.S)
 _CREATE_MAX = re.compile(rb'\x0d(..)(?=[\x0e\x0b\x08\x09\x07]|$)', re.S)
@@ -913,6 +914,55 @@ def _qa_shard(game, names, part, workers):
         np.savez_compressed(QA_OUT / f'samples.part{part}.npz', **{k: np.concatenate(v) for k, v in samples.items()})
 
 
+def qa_summary(teacher_dirs=('runtime/teacher/ws-v1',), every=8):
+    """Aggregate the ``qa`` parts: coverage counts, consistency checks, and per-feature means of
+    the rebuilt observations next to the simulator's teacher data (distribution shift)."""
+    import glob
+    rows = [json.loads(line) for f in sorted(QA_OUT.glob('qa.part*.jsonl')) for line in f.read_text().splitlines()
+            if line.strip()]
+    ok = [r for r in rows if 'steps' in r]
+    out = dict(replays=len(rows), errors=sum('error' in r for r in rows),
+               skipped=Counter(r['skipped'] for r in rows if 'skipped' in r),
+               rebuilt=len(ok), gameplay=Counter(r['gameplay'] for r in ok),
+               steps=sum(r['steps'] for r in ok),
+               steps_by_gameplay={g: sum(r['steps'] for r in ok if r['gameplay'] == g)
+                                  for g in ('encounter', 'supremacy', 'unknown')},
+               hours=round(sum(r['steps'] for r in ok) * STEP / 3600, 2),
+               unsupported_other_vehicles=sum(len(r.get('unsupported', [])) for r in ok),
+               replays_with_unsupported_other=sum(bool(r.get('unsupported')) for r in ok),
+               enemy_poses_outside_aoi=[sum(r['enemy_poses_outside_aoi'][0] for r in ok),
+                                        sum(r['enemy_poses_outside_aoi'][1] for r in ok)],
+               own_shots=sum(r['own_shots'] for r in ok),
+               own_shots_with_reload=sum(r['own_shots_with_reload'] for r in ok),
+               first_step_median=float(np.median([r['first_step'] for r in ok if r.get('first_step') is not None])),
+               consumable_slots=Counter(r['consumable_slots'] for r in ok),
+               versions=Counter(r.get('version') for r in ok))
+    samples = {}
+    for f in sorted(QA_OUT.glob('samples.part*.npz')):
+        with np.load(f) as z:
+            for k in z.files:
+                samples.setdefault(k, []).append(z[k])
+    samples = {k: np.concatenate(v) for k, v in samples.items()}
+    teacher = {}
+    for d in teacher_dirs:
+        for f in sorted(glob.glob(f'{d}/*.npz'))[::every]:
+            with np.load(f) as z:
+                for k in ('own', 'allies', 'enemies', 'enemy_mask'):
+                    teacher.setdefault(k, []).append(z[k][::10].astype(np.float32))
+    teacher = {k: np.concatenate(v) for k, v in teacher.items()}
+    if samples and teacher:
+        shift = {}
+        for j, name in enumerate(OWN_NAMES):
+            a, b = samples['own'][:, j], teacher['own'][:, j]
+            shift[name] = dict(replay=round(float(a.mean()), 3), sim=round(float(b.mean()), 3),
+                               replay_sd=round(float(a.std()), 3), sim_sd=round(float(b.std()), 3))
+        out['own_feature_means'] = shift
+        out['visible_enemies_per_step'] = dict(replay=round(float(samples['enemy_mask'].sum(1).mean()), 2),
+                                               sim=round(float(teacher['enemy_mask'].sum(1).mean()), 2))
+        out['samples'] = dict(replay=int(len(samples['own'])), sim=int(len(teacher['own'])))
+    return out
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -925,6 +975,7 @@ def main(argv=None):
     q.add_argument('--workers', type=int, default=2)
     q.add_argument('--limit', type=int)
     q.add_argument('--shard', type=int, help=argparse.SUPPRESS)
+    sub.add_parser('qa-summary')
     v = sub.add_parser('validate')
     v.add_argument('--game', required=True)
     v.add_argument('--map', default='canyon')
@@ -951,6 +1002,11 @@ def main(argv=None):
                                   env=env, preexec_fn=lambda: os.nice(10))
                  for k in range(args.workers)]
         print(json.dumps(dict(replays=len(names), exit_codes=[p.wait() for p in procs])), flush=True)
+        return
+    if args.command == 'qa-summary':
+        summary = qa_summary()
+        (QA_OUT / 'summary.json').write_text(json.dumps(summary, indent=1, default=dict))
+        print(json.dumps({k: v for k, v in summary.items() if k != 'own_feature_means'}, default=dict))
         return
     if args.command == 'validate':
         table = error_table(validate(args.game, args.map, args.seed, seconds=args.seconds, shading=args.shading))

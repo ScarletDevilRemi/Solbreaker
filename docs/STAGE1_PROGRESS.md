@@ -517,3 +517,87 @@ is running.
   - They do not say whether the reduction is a full reset, or what happens when a tank leaves.
   - So the "too eager reset" question is not settled. The leave rule matters as much as
     damage here and is the main suspect.
+
+### Replay → client-view observation rebuild (3 Dec, 21:40–22:20Z; nothing trained on it)
+
+Asked for by the coordinator's relay (Tyler's 21:24Z message, as the coordinator read it, approves
+replay drive labels under the same rules; I have asked Tyler to confirm directly). Code:
+`solbreaker/rl/replay_view.py`, tests `tests/test_rl_replay_view.py`. Replays are only read.
+
+**What it does.** `ReplayView` subclasses `ClientView` and fills the same `Known` table from a
+replay's own records, so `ClientView.observation()` runs unchanged and every feature keeps its
+meaning. Sources, all from what the server sent the recorder's client:
+- **Who is visible:** kind 5 (entity create) = the vehicle enters the client's area of interest;
+  kind 4 (u32 entity) = it leaves. Poses (0x0A) arrive only in between: over all 530 rebuilt
+  replays, **0 of 3.73 M enemy pose records fall outside an enter/leave window**. (REPLAY_LABEL_QA
+  had kind 4 as a candidate lock target; it is the leave record.)
+- **Each vehicle:** pose, health (property 3, and the create's own property block), alive (1),
+  packed turret/gun angles (2), modules and fire (7, 8, 9), max HP (13), shots (Vehicle method 0).
+- **Own tank:** reload (Avatar 12: state 3 full reload, 7 autoloader interval, 4 time change,
+  0 ready), shell selection (Avatar 7), ammo rows and clip (Avatar 17 kind 10), consumable slots
+  (Avatar 17 kind 11, slot order = first listing), turret/gun angles (0x27).
+- **Team reload timers:** UpdateArena op 15 (Avatar 48), present for allies in every replay.
+- **Mode and capture:** the arena type id's gameplay word (Avatar base create): 0 = Encounter
+  (UpdateArena op 8 BasePoints on every such replay), 1 = Supremacy (op 12/13 points instead).
+  For Encounter, capture totals come from op 8. Our Encounter circle is checked against the
+  replays: every recorded capture-point gain of the recorder's team had an attacker within our
+  circle (median nearest attacker 9–24 m; radius 20–25 m; 15 maps).
+- **Static cards:** the roster's vehicles at top configuration with the simulator's stock
+  equipment (so cards mean the same as in the sim); a vehicle our data can't build gets an empty
+  card with its recorded HP.
+- **Aim circle:** not recorded; computed with the simulator's own model (`GunAim.update_dispersion`)
+  from the recorded hull poses, turret/gun angles and own shots.
+- **Shading:** `ReplayShading` builds a headless arena with the battle's 14 vehicles (any tier,
+  new `arena_factory.any_loadout`), places every vehicle the client can see at its recorded hull
+  pose (with pitch and roll) and gun angles each step, parks the rest, and runs `RasterShader`:
+  48×48 for the previous step's target (the replay label: enemy nearest the aim point), 12×12 for
+  each visible enemy every 5 steps, as in the env.
+
+**Validation against the simulator** (`python -m solbreaker.rl.replay_view validate --shading`):
+`SimRecorder` writes a stock game, from any seat, as the records a replay of that client holds
+(enter/leave on visibility changes, 10 Hz poses, property changes, shots, Avatar messages in the
+replay encodings, UpdateArena 8 and 15), built from the `ClientView` table (which the parity test
+checks against the decoded wire stream every tick) and the seat's private state. `ReplayView`
+then rebuilds the observations, which are compared with the env's, field by field:
+- mountain, seed 3, 60 s, all 14 seats (8,400 seat-steps): every own, ally, enemy, terrain and
+  map feature agrees within 0.01 on ≥ 99 % of steps, except:
+  - own speed: from poses, not the engine; within 0.01 on 62 %, mean error 0.012 (0.24 m/s);
+  - aim circle: mean error 0.008 (feature units), max 0.085;
+  - ally and enemy velocities, enemy position history: 10 Hz poses vs 30 Hz frames, max error
+    0.03.
+- Fine shading (48×48, 3,094 steps): within 1 % of pixels on 96.8 % of steps, mean 0.2 % of
+  pixels differ (the target's gun angles are the packed ones, as the client gets them). Enemy
+  12×12 shading: within 1 % on ≥ 99 %.
+- The test runs two seats for 40 s and asserts the same tolerances.
+
+**Coverage, all 535 replays** (`qa`, 3 niced workers, 12 min; `runtime/replay-view/summary.json`):
+
+| | |
+|---|---|
+| Rebuilt | 530 (1 error: no roster entry for the recorder; 4 skipped: the recorder's vehicle, Charioteer or Titan Strife, is not in our data) |
+| Mode | 257 Encounter, 273 Supremacy |
+| Steps (10 Hz, recorder alive, in battle) | 1.19 M (33.1 h): Encounter 0.59 M, Supremacy 0.60 M |
+| Other vehicles we can't build | 23 vehicles in 23 replays (empty card, recorded HP) |
+| Own shots with a reload message within 0.5 s | 6,243 of 6,328 (98.7 %) |
+| Consumable slots listed | 3 in 529 replays, 2 in 1 |
+| Visible enemies per step | 2.19 (sim teacher data 2.39) |
+
+Shading spot check (6 random replays, 1 Hz, 1,260 steps): the previous step's target is set
+on 189 steps and shaded on 174 (the rest: target left view); 3 ms per shaded step.
+
+**Not recoverable, or different from the simulator** (feature means: replay vs sim teacher data):
+- **Crew injuries:** Avatar method 16 has another layout in 11.22 replays (10 bytes, no vehicle
+  id). Set to 0 (the sim sets one in about 0.2 % of steps).
+- **Supremacy:** no Encounter circle, capture totals 0. Training on these would teach
+  capture-point play the sim doesn't have; see the decision below.
+- **Real distribution shift, not decoding errors:** players carry more premium/HE shells
+  (ammo slot 1 0.30 vs 0.11) and select them more (shell 1 selected 32 % vs 13 %); they use
+  consumables differently per slot (the slots hold different consumables); HP is lower (0.77 vs
+  0.87); the gun is depressed more (pitch 0.051 vs 0.010 rad); speed is higher (0.16 vs 0.12);
+  enemy cards span all tiers (the sim is Tier X only); own module damage almost never appears
+  (track breaks 0 vs 0.5 % in the sim; real own tracks are probably sent another way, not found).
+
+**Decisions needed before any training on replays:**
+1. Confirm replay training is allowed (the coordinator's reading of the 21:24Z message).
+2. Encounter only (0.59 M steps, matches the sim), or Supremacy too with a mode input?
+3. Split by recorder as agreed: the roster gives nicknames, so recorders can be held out whole.
