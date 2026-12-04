@@ -706,3 +706,25 @@ Reading: k2 is a small, not significant, step up on k1 against stock (first wins
 ratio 0.89, hit rate 0.64, fewer wiggles), and level with it head to head: both stay put
 (about 0.8 of the time) and in 27 of 48 games never meet, so 47 are timed-out draws. The
 replay data did not make the policy drive more. k2 goes to the short PPO check (run4).
+- 01:05Z PPO `run4` iteration 0: 24-game Elo vs stock 11.3 [-37.0, 56.3] (1 W / 16 D / 7 L), still None over the last 0 iterations.
+- 02:03Z PPO `run4` iteration 13: 24-game Elo vs stock -20.4 [-131.9, 71.0] (1 W / 14 D / 9 L), still 0.778 over the last 4 iterations.
+- 03:04Z PPO `run4` iteration 24: 24-game Elo vs stock -4.4 [-72.0, 56.3] (1 W / 15 D / 8 L), still 0.774 over the last 4 iterations.
+- 03:28Z PPO `run4` iteration 24: 48-game Elo vs stock -12.3 [-72.0, 34.1] (1 W / 31 D / 16 L), still 0.774 over the last 4 iterations.
+
+**PPO run4 result** (from k2, 01:05Z-03:28Z, 24 iterations, key heads). The PPO evaluations
+sample every head, fire included, so their hit rates are not comparable with the
+threshold-fire BC checks above.
+
+| PPO protocol | iteration 0 (= k2), 24 games | iteration 24, 48 games |
+|---|---|---|
+| Elo [95% CI] | 11.3 [-37, 56] | -12.3 [-72, 34] |
+| W / D / L | 1 / 16 / 7 | 1 / 31 / 16 |
+| damage ratio | 0.73 | 0.74 |
+| standing still | 0.77 | 0.76 |
+| metres per tank-minute | 60.8 | 66.3 |
+| first contact (median) | 56 s | 48 s |
+| hit rate (sampled fire) | 0.32 | 0.35 |
+| presses per minute | 25.9 | 26.5 |
+
+No measurable change in 2.4 h: Elo within noise, slightly more driving. Like run2/run3, too
+short and too sparse a signal to move the policy. Next: k3 (key events up-weighted).
