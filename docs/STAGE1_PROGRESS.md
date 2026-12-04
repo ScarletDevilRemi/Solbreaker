@@ -728,3 +728,46 @@ threshold-fire BC checks above.
 
 No measurable change in 2.4 h: Elo within noise, slightly more driving. Like run2/run3, too
 short and too sparse a signal to move the policy. Next: k3 (key events up-weighted).
+
+**k3: key press/release events up-weighted** (4 Dec, 03:30Z-05:56Z). k2 + 60 min BC, key
+events x5 against "keep" in each key head (`--key-event-weight 5`). Other heads unchanged
+(teacher validation drive 0.70, target 0.79, look 0.82, cell median 4.95 px).
+
+Per-key event metrics (`bc key-threshold`; +-1 step; "event when p(event) >= t", t chosen by
+the mean +-1 F1 of held-out teacher games and replay-validation recorders):
+
+| key | model | t | teacher P / R | replay P / R | sampled rate vs labels, teacher / replay |
+|---|---|---|---|---|---|
+| W | k2 | 0.15 | 0.36 / 0.57 | 0.39 / 0.64 | 0.041 vs 0.037 / 0.031 vs 0.025 |
+| W | k3 | 0.6 | 0.37 / 0.52 | 0.40 / 0.59 | 0.112 vs 0.037 / 0.087 vs 0.025 |
+| A | k2 | 0.15 | 0.51 / 0.89 | 0.36 / 0.61 | 0.050 vs 0.045 / 0.053 vs 0.040 |
+| A | k3 | 0.6 | 0.54 / 0.86 | 0.34 / 0.43 | 0.133 vs 0.045 / 0.167 vs 0.040 |
+| S | k2 | 0.1 | 0.29 / 0.33 | 0.36 / 0.72 | 0.007 vs 0.008 / 0.032 vs 0.023 |
+| S | k3 | 0.5 | 0.32 / 0.31 | 0.39 / 0.71 | 0.025 vs 0.008 / 0.086 vs 0.023 |
+| D | k2 | 0.15 | 0.51 / 0.89 | 0.35 / 0.46 | 0.055 vs 0.052 / 0.046 vs 0.039 |
+| D | k3 | 0.6 | 0.54 / 0.86 | 0.31 / 0.35 | 0.149 vs 0.052 / 0.179 vs 0.039 |
+
+The weighting did not make events easier to detect: at each model's best threshold the
++-1-step precision and recall are the same (worse for A/D on replays). It only scaled the
+event probabilities up about 3x, so k3 *sampled* presses 3x too often. The low A/D recall
+reported for k2 was the argmax rule (argmax is almost always "keep"); k2's sampled event rates
+already match the labels and its thresholded recall is 0.57-0.89 on teacher games.
+
+24-game screen of the act-time rules (k3, vs stock, sampled drive):
+
+| rule | Elo [95% CI] | W / D / L | still | m per tank-min | first contact | presses/min | A/D wiggles/min | damage ratio |
+|---|---|---|---|---|---|---|---|---|
+| sample | 41.5 [-4, 86] | 0 / 20 / 4 | 0.74 | 44 | 51 s | 125 | 23.5 | 1.16 |
+| threshold | 71.0 [-4, 129] | 1 / 20 / 3 | 0.91 | 26 | 60 s | 8 | 0.4 | 1.02 |
+| state (drive head) | -110.7 [-207, -37] | 1 / 9 / 14 | 0.81 | 47 | 60 s | 20 | 2.2 | 0.71 |
+
+Chosen by Elo: threshold. 48 games: vs stock Elo 85.5 [41, 129], 3 / 40 / 5, still 0.92,
+26 m per tank-minute, 7.5 presses/min; vs k2 92.8 [78, 100] (k2 = 100), 0 / 47 / 1, still 0.97,
+no contact in 40 of 48 games.
+
+Reading: the best Elo comes from barely moving. Draws count half, and 40 of 48 games are timed-out
+draws, so a frozen policy that loses little scores well; by wins (draws = losses) nothing here is
+better than k2 (4 of 48). The threshold rule is also not what PPO plays (PPO samples the key
+heads), and sampled k3 jitters (125 presses and 23 A/D wiggles a minute). So the long PPO run
+(run5) starts from k2, not k3: it was started from k3 at 05:55Z by the scripted pick and
+restarted from k2 at 05:57Z (the k3 attempt is kept as `runtime/ppo/run5-k3-aborted`, logs only).
