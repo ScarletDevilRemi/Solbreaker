@@ -322,11 +322,13 @@ def to_torch(obs, labels, valid, device):
 
 
 def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, focal_gamma=2., key_weight=1.,
-           drive_weight=1., source_weights=None, trigger_aim_weight=1.):
+           drive_weight=1., source_weights=None, trigger_aim_weight=1., key_event_weight=1., key_loss='ce'):
     """Summed cross-entropy over heads. ``fire_loss``: 'weighted' (class-weighted CE) or 'focal'
     (class-weighted focal loss, which also down-weights the many easy no-fire steps).
     ``source_weights`` (head -> scale, "key" for the key heads) scales the loss of replay rows
-    (``y['source'] == 1``); ``trigger_aim_weight`` further scales their aim heads at a shot."""
+    (``y['source'] == 1``); ``trigger_aim_weight`` further scales their aim heads at a shot.
+    ``key_event_weight`` up-weights press/release against keep (~97 % of key labels) in each key
+    head, and ``key_loss='focal'`` uses the class-weighted focal loss there too."""
     import torch
     import torch.nn.functional as F
 
@@ -389,7 +391,18 @@ def losses(out, y, valid, burn_in=0, fire_loss='weighted', fire_weight=None, foc
         if not m.any():
             continue
         logits, target = out[k][m], y[k][m]
-        loss = ce(logits, target, row_weight(k, m))
+        if key_event_weight == 1. and key_loss == 'ce':
+            loss = ce(logits, target, row_weight(k, m))
+        else:
+            # Class weights (keep 1, press and release key_event_weight), normalised like fire.
+            from .keys import KEEP
+            cw = torch.where(target == KEEP, 1., float(key_event_weight))
+            w = row_weight(k, m)
+            r = cw if w is None else cw * w
+            # The impossible event is masked to -inf; its log-probability never enters the loss.
+            logp = F.log_softmax(logits, -1).gather(-1, target[:, None])[:, 0]
+            per = -logp if key_loss == 'ce' else (1 - logp.exp()) ** focal_gamma * -logp
+            loss = (r * per).sum() / cw.sum()
         total = total + key_weight * loss
         parts[k] = float(loss.detach())
         correct[k] = (int((logits.argmax(-1) == target).sum()), int(m.sum()))
@@ -440,6 +453,84 @@ def fire_metrics(probs, labels, threshold=.5, tolerance=1):
                 balanced_accuracy=round((recall_pos + recall_neg) / 2, 4), average_precision=ap,
                 fire_rate=ratio(tp + fp, tp + fp + tn + fn), teacher_rate=ratio(tp + fn, tp + fp + tn + fn),
                 shots=shots)
+
+
+def key_event_metrics(probs, labels, threshold=.5, tolerance=1):
+    """Press/release metrics of one key head from per-chunk sequences: ``probs`` = p(event) =
+    1 - p(keep) per step, ``labels`` = 1 event, 0 keep, -1 unlabelled (not counted). An event is
+    predicted where p(event) >= ``threshold``; the event type follows from the held state (a held
+    key can only be released, a free one only pressed). Exact and +-``tolerance``-step precision
+    and recall, as for fire."""
+    tp = fp = fn = 0
+    hit = events = good = predicted = rows = 0
+    for p, y in zip(probs, labels):
+        known = y >= 0
+        pred = (p >= threshold) & known
+        pos = (y == 1) & known
+        tp += int((pred & pos).sum()); fp += int((pred & ~pos).sum()); fn += int((~pred & pos).sum())
+        hit += int((pos & _dilate(pred, tolerance)).sum()); events += int(pos.sum())
+        good += int((pred & _dilate(pos, tolerance)).sum()); predicted += int(pred.sum())
+        rows += int(known.sum())
+    ratio = lambda a, b: round(a / b, 4) if b else None
+    out = dict(threshold=threshold, recall=ratio(tp, tp + fn), precision=ratio(tp, tp + fp),
+               recall_pm1=ratio(hit, events), precision_pm1=ratio(good, predicted),
+               event_rate=ratio(events, rows), predicted_rate=ratio(predicted, rows), events=events)
+    p, q = out['precision_pm1'] or 0., out['recall_pm1'] or 0.
+    out['f1_pm1'] = round(2 * p * q / max(p + q, 1e-9), 4)
+    return out
+
+
+KEY_THRESHOLDS = (.05, .1, .15, .2, .3, .4, .5, .6, .7)
+
+
+def key_event_sequences(model, data, device, max_chunks=600):
+    """{key head: (probs, labels)} per chunk row for ``key_event_metrics``."""
+    import torch
+    from .keys import KEEP, KEY_HEADS
+    seqs = {k: ([], []) for k in KEY_HEADS}
+    with torch.no_grad():
+        for obs, y, valid in data.sequential(max_chunks):
+            t, yy, v = to_torch(obs, y, valid, device)
+            out, _ = model(t, target=yy['target'].clamp(min=0), cell=yy['cell'].clamp(min=0), goal='goal' in yy)
+            for k in KEY_HEADS:
+                if k not in yy or k not in out:
+                    continue
+                p = (1 - out[k].softmax(-1)[..., KEEP]).cpu().numpy()
+                lab = yy[k].cpu().numpy()
+                lab = np.where(v.cpu().numpy() & (lab >= 0), (lab != KEEP).astype(np.int64), -1)
+                for b in range(p.shape[0]):
+                    seqs[k][0].append(p[b]); seqs[k][1].append(lab[b])
+    return seqs
+
+
+def key_thresholds(checkpoint, directory, max_chunks=600, device='mps'):
+    """Per-key event precision/recall (exact and +-1 step) at each threshold in ``KEY_THRESHOLDS``
+    on the checkpoint's held-out teacher games and, when it was trained with replays, on its
+    replay validation recorders. The chosen threshold per key maximises the mean of the two
+    +-1-step F1 scores (teacher only without replays)."""
+    import torch
+    state, model, data = _held_out(checkpoint, directory, device)
+    sets = dict(teacher=key_event_sequences(model, data, device, max_chunks))
+    split = Path(checkpoint).parent / 'replay_split.json'
+    if split.exists():
+        paths = [Path(p) for p in json.loads(split.read_text())['validation']]
+        replay = GameStream(paths, state['args']['length'], np.random.default_rng(1), buffer=1)
+        sets['replay'] = key_event_sequences(model, replay, device, max_chunks)
+    result = {}
+    for k in sets['teacher']:
+        rows = {name: [key_event_metrics(*seqs[k], t) for t in KEY_THRESHOLDS] for name, seqs in sets.items()}
+        score = [np.mean([rows[name][i]['f1_pm1'] for name in rows]) for i in range(len(KEY_THRESHOLDS))]
+        best = int(np.argmax(score))
+        result[k] = dict(best=KEY_THRESHOLDS[best], **{name: dict(at_best=r[best], at_sample=None, rows=r)
+                                                         for name, r in rows.items()})
+        for name, seqs in sets.items():
+            # Expected event rate when sampling (the default act rule) vs the labelled rate.
+            p_all = np.concatenate(seqs[k][0]) if seqs[k][0] else np.zeros(0)
+            y_all = np.concatenate(seqs[k][1]) if seqs[k][1] else np.zeros(0)
+            known = y_all >= 0
+            result[k][name]['at_sample'] = dict(sampled_rate=round(float(p_all[known].mean()), 4) if known.any() else None,
+                                                event_rate=round(float((y_all[known] == 1).mean()), 4) if known.any() else None)
+    return result
 
 
 def _dilate(x, k):
@@ -700,6 +791,7 @@ def train(args):
         out_, _ = model(t, target=y['target'].clamp(min=0), cell=y['cell'].clamp(min=0), goal='goal' in y)
         loss, parts, _ = losses(out_, y, v, burn_in=args.burn_in, fire_loss=args.fire_loss,
                                     fire_weight=args.fire_weight, key_weight=args.key_weight,
+                                    key_event_weight=args.key_event_weight, key_loss=args.key_loss,
                                     drive_weight=args.drive_weight, source_weights=source_weights,
                                     trigger_aim_weight=args.trigger_aim_weight)
         optimizer.zero_grad(set_to_none=True)
@@ -749,6 +841,10 @@ def main(argv=None):
     f.add_argument('--checkpoint', required=True)
     f.add_argument('--data', required=True, nargs='+')
     f.add_argument('--write', action='store_true', help='store the F1-best threshold in the checkpoint')
+    kt = sub.add_parser('key-threshold')
+    kt.add_argument('--checkpoint', required=True)
+    kt.add_argument('--data', required=True, nargs='+')
+    kt.add_argument('--write', action='store_true', help='store the chosen per-key thresholds in the checkpoint')
     e = sub.add_parser('evaluate')
     e.add_argument('--checkpoint', required=True)
     e.add_argument('--data', required=True, nargs='+')
@@ -772,6 +868,9 @@ def main(argv=None):
     t.add_argument('--fire-weight', type=float, default=FIRE_WEIGHT)
     t.add_argument('--resume')
     t.add_argument('--key-weight', type=float, default=1., help='weight of each press/release key head loss')
+    t.add_argument('--key-event-weight', type=float, default=1.,
+                   help='class weight of press/release vs keep in each key head')
+    t.add_argument('--key-loss', choices=('ce', 'focal'), default='ce')
     t.add_argument('--drive-weight', type=float, default=1., help='weight of the old per-step drive head loss')
     t.add_argument('--goal-labels', help='rl.goal label root: also train the goal head (per-game input only)')
     t.add_argument('--fresh-optimizer', action='store_true')
@@ -793,6 +892,14 @@ def main(argv=None):
             import torch
             state = torch.load(args.checkpoint, map_location='cpu')
             state['fire_threshold'] = result['best']['threshold']
+            torch.save(state, args.checkpoint)
+    elif args.command == 'key-threshold':
+        result = key_thresholds(args.checkpoint, args.data)
+        print(json.dumps(result, indent=1))
+        if args.write:
+            import torch
+            state = torch.load(args.checkpoint, map_location='cpu')
+            state['key_threshold'] = {k: r['best'] for k, r in result.items()}
             torch.save(state, args.checkpoint)
     elif args.command == 'evaluate':
         print(json.dumps(evaluate_checkpoint(args.checkpoint, args.data), indent=1))

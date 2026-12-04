@@ -31,14 +31,14 @@ EVAL_MAPS = ('holland', 'lagoon', 'erlenberg', 'himmelsdorf')
 
 
 def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, sample_heads=(), temperature=1.,
-         opponent=None):
+         opponent=None, key_rule='sample'):
     """One game; returns its outcome row. ``opponent``: a checkpoint for the other team (same
     acting settings) instead of the stock bots."""
     from .actor import PolicyActor
     from .env import BlitzEnv
     started = time.perf_counter()
     actor = PolicyActor.load(checkpoint, 'cpu', greedy=greedy, seed=seed, sample_heads=sample_heads,
-                             temperature=temperature)
+                             temperature=temperature, key_rule=key_rule)
     seats = [(policy_team, s) for s in range(7)]
     other = [(3 - policy_team, s) for s in range(7)]
     rival = (PolicyActor.load(opponent, 'cpu', greedy=greedy, seed=seed + 1, sample_heads=sample_heads,
@@ -97,7 +97,7 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
                                    metres_driven=round(moved, 1),
                                    still_fraction=round(still / max(lived, 1), 3), tank_steps=lived,
                                    first_contact_s=round(contact * .1, 1) if contact is not None else None,
-                                   keys=_key_summary(flags)), opponent=opponent)
+                                   keys=_key_summary(flags)), opponent=opponent, key_rule=key_rule)
     finally:
         env.close()
 
@@ -204,7 +204,8 @@ def run(args):
         tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
                       minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads),
                       temperature=args.temperature,
-                      opponent=str(Path(opponent).resolve()) if opponent else None)
+                      opponent=str(Path(opponent).resolve()) if opponent else None,
+                      key_rule=getattr(args, 'key_rule', 'sample'))
                  for m, s, t in jobs]
     with out.open('a') as f:
         for task, row, error in run_tasks(function, tasks, workers):
@@ -239,6 +240,8 @@ def main(argv=None):
     p.add_argument('--temperature', type=float, default=1., help='softmax temperature of sampled heads')
     p.add_argument('--sample-heads', nargs='*', default=[], help='heads sampled even when greedy, e.g. drive')
     p.add_argument('--output', required=True, help='games .jsonl (resumable)')
+    p.add_argument('--key-rule', choices=('sample', 'threshold', 'state'), default='sample',
+                   help="the evaluated policy's key events (rl.actor); the opponent always samples")
     p.add_argument('--opponent', help='checkpoint playing the other team (default: stock bots)')
     args = p.parse_args(argv)
     if bool(args.checkpoint) == bool(args.strategy):

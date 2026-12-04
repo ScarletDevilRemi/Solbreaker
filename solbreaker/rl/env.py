@@ -159,7 +159,8 @@ class BlitzEnv:
             self.held[seat] = apply_events(self.held[seat], action)
             free = self.held[seat]
         else:
-            free = DRIVE_FLAGS[int(action.get('drive', 0))]
+            # Per-step drive class: the held keys are that class's flags (observed next step).
+            self.held[seat] = free = DRIVE_FLAGS[int(action.get('drive', 0))]
         x, _, z = own.pose.position
         match.send_control(seat, driver.flags(self.step_index, x, z, own.pose.yaw, own.health, free))
         slot = int(action.get('shell', 0))

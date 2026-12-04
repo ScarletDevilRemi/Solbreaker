@@ -132,6 +132,38 @@ class PolicyKeyTests(unittest.TestCase):
         expected = 4 * math.log(1 / 3) + math.log(1 / 8) + math.log(1 / 2) + 2 * math.log(1 / 4) + math.log(1 / 48)
         self.assertAlmostEqual(float(logp[0, 0]), expected, places=4)
 
+    def test_key_event_weight_raises_the_loss_of_missed_events(self):
+        from solbreaker.rl import bc
+        B, T = 1, 4
+        sizes = dict(drive=9, target=8, cell=144, sub=16, lead=45, look=48, fire=2, shell=4, consumable=4)
+        out = {k: torch.zeros(B, T, n) for k, n in sizes.items()}
+        out.update({k: torch.tensor([[[3., 0., 0.]] * T]) for k in K.KEY_HEADS})        # confident keep
+        y = {k: torch.zeros(B, T, dtype=torch.long) for k in bc.HEADS}
+        y.update({k: torch.full((B, T), -1, dtype=torch.long) for k in K.KEY_HEADS})
+        y['key_w'][0] = torch.tensor([K.KEEP, K.KEEP, K.KEEP, K.PRESS])
+        valid = torch.ones(B, T, dtype=torch.bool)
+        _, plain, _ = bc.losses(out, y, valid)
+        _, same, _ = bc.losses(out, y, valid, key_event_weight=1., key_loss='focal', focal_gamma=0.)
+        _, weighted, _ = bc.losses(out, y, valid, key_event_weight=5.)
+        self.assertAlmostEqual(same['key_w'], plain['key_w'], places=5)
+        self.assertGreater(weighted['key_w'], 2 * plain['key_w'])
+
+    def test_key_event_metrics_with_one_step_tolerance(self):
+        from solbreaker.rl import bc
+        p = np.array([.0, .9, .0, .0, .8, .0, .0, .7])
+        y = np.array([0, 0, 1, 0, 0, 0, 1, -1])            # last step unlabelled
+        m = bc.key_event_metrics([p], [y], threshold=.5)
+        self.assertEqual((m['recall'], m['precision']), (0., 0.))
+        self.assertEqual(m['recall_pm1'], .5)              # the event at 2 has a prediction at 1
+        self.assertEqual(m['precision_pm1'], .5)           # of the predictions at 1 and 4 (7 unlabelled)
+        self.assertEqual(m['events'], 2)
+
+    def test_threshold_rule_picks_the_possible_event(self):
+        from solbreaker.rl.actor import PolicyActor
+        logits = torch.tensor([[[0., float('-inf'), -1.], [0., -3., float('-inf')]]])   # held W; free A
+        out = PolicyActor._threshold_event(logits, .2)
+        self.assertEqual(out.tolist(), [[K.RELEASE, K.KEEP]])
+
 
 @requires_game
 class EnvKeyTests(unittest.TestCase):
@@ -166,6 +198,16 @@ class EnvKeyTests(unittest.TestCase):
                 self.assertEqual(tank.flags & 15, D)
                 np.testing.assert_array_equal(obs[(1, 0)]['keys_held'], [0, 0, 0, 1])
             self.assertEqual(len(sent), 22)                    # one control RPC per step
+        finally:
+            env.close()
+
+    def test_drive_class_actions_are_observed_as_held_keys(self):
+        from solbreaker.rl.env import BlitzEnv, noop_action
+        env = BlitzEnv(GAME, shading=False, enemy_shading=False)
+        try:
+            env.reset(7, 'holland', policy_seats=[(1, 0)])
+            obs, *_ = env.step({(1, 0): dict(noop_action(), drive=6)})          # W + D
+            np.testing.assert_array_equal(obs[(1, 0)]['keys_held'], [1, 0, 0, 1])
         finally:
             env.close()
 

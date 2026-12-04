@@ -27,13 +27,25 @@ class PolicyActor:
     """Keeps one recurrent state per seat; ``__call__(step, {seat: obs}) -> {seat: action}``."""
 
     def __init__(self, model, device='cpu', *, greedy=True, seed=0, fire_threshold=None, sample_heads=(),
-                 temperature=1., use_goal=None, use_keys=None):
+                 temperature=1., use_goal=None, use_keys=None, key_rule='sample', key_threshold=None):
         self.model = model.to(device).eval()
         # Emit a ``goal`` action (rl.goal) only for a model with a trained goal head.
         self.use_goal = getattr(model, 'goal_trained', False) if use_goal is None else use_goal
         # Event-based driving (rl.keys) for a model with trained key heads; the key heads are
         # sampled whenever ``drive`` would be (argmax would always "keep").
         self.use_keys = getattr(model, 'keys_trained', False) if use_keys is None else use_keys
+        # How key events are chosen: 'sample' (as ``_pick``), 'threshold' (press/release when
+        # p(event) = 1 - p(keep) >= the key's threshold, from ``bc key-threshold``), or 'state'
+        # (no key heads: the per-step desired held state from the ``drive`` head, whose changes
+        # are the presses and releases).
+        if key_rule not in ('sample', 'threshold', 'state'):
+            raise ValueError(key_rule)
+        if key_rule == 'state':
+            self.use_keys = False
+        if key_rule == 'threshold' and not key_threshold:
+            raise ValueError('key_rule threshold needs key thresholds (bc key-threshold --write)')
+        self.key_rule = key_rule
+        self.key_threshold = dict(key_threshold or {})
         # Fire when p(fire) >= threshold (greedy argmax almost never fires: shots are ~0.3 % of
         # teacher steps and their exact step is close to random).
         self.fire_threshold = fire_threshold
@@ -54,6 +66,8 @@ class PolicyActor:
         state = torch.load(path, map_location='cpu')
         model.load_state_dict(state['model'])
         kw.setdefault('fire_threshold', state.get('fire_threshold'))
+        if kw.get('key_rule') == 'threshold':
+            kw.setdefault('key_threshold', state.get('key_threshold'))
         return cls(model, device, **kw)
 
     def reset(self):
@@ -64,6 +78,16 @@ class PolicyActor:
             return logits.argmax(-1)
         probs = (logits.float() / self.temperature).softmax(-1).cpu()
         return torch.multinomial(probs.reshape(-1, probs.shape[-1]), 1, generator=self.generator).view(probs.shape[:-1]).to(logits.device)
+
+    @staticmethod
+    def _threshold_event(logits, threshold):
+        """(B, T, 3) masked key logits -> the possible event where p(event) >= threshold, else keep."""
+        from .keys import KEEP
+        p = logits.float().softmax(-1)
+        event = p.clone()
+        event[..., KEEP] = -1.
+        choice = event.argmax(-1)
+        return torch.where(1 - p[..., KEEP] >= threshold, choice, torch.full_like(choice, KEEP))
 
     @torch.no_grad()
     def __call__(self, step, observations):
@@ -83,7 +107,10 @@ class PolicyActor:
         picks = {k: self._pick(out[k], k) for k in ('drive', 'sub', 'lead', 'look', 'fire', 'shell', 'consumable')}
         if self.use_keys:
             for k, logits in self.model.key_logits(feats, x.get('keys_held')).items():
-                picks[k] = self._pick(logits, k)
+                if self.key_rule == 'threshold':
+                    picks[k] = self._threshold_event(logits, self.key_threshold[k])
+                else:
+                    picks[k] = self._pick(logits, k)
             picks.pop('drive')
         if self.use_goal:
             picks['goal'] = self._pick(self.model.goal_logits(x['map'], feats), 'goal')
