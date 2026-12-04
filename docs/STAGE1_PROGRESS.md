@@ -784,3 +784,4 @@ restarted from k2 at 05:57Z (the k3 attempt is kept as `runtime/ppo/run5-k3-abor
 - 15:59Z PPO `run5` iteration 102: held-out 24-game Elo vs stock -72.0 [-207.1, 26.5] (1 W / 11 D / 12 L), still 0.774, presses/min 23.4, first contact 47.7 s; KL to BC 0.07849, update KL 0.0101, lr 5e-05, key entropy [0.0821, 0.0715, 0.03, 0.0659].
 - 17:09Z PPO `run5` iteration 116: held-out 24-game Elo vs stock 26.5 [-54.1, 100.0] (2 W / 15 D / 7 L), still 0.744, presses/min 27.0, first contact 47.3 s; KL to BC 0.07303, update KL 0.00832, lr 5e-05, key entropy [0.076, 0.0653, 0.027, 0.0592].
 - 18:19Z PPO `run5` iteration 127: 48-game check vs stock: Elo 34.1 [-20.4, 85.5] (4 W / 31 D / 13 L), still 0.776, no contact in 0.
+- 18:45Z PPO `run5` iteration 127: 48-game check vs the run start: Elo 107.2 [100.0, 121.7] (1 W / 47 D / 0 L), still 0.791, no contact in 26.
