@@ -671,3 +671,38 @@ spot check reproduces the playback: activations at 54.8 s (slot F), 67.8 s (V), 
 
 k2 = k1 + 60 min of this mix; then fire threshold, 48 games vs stock, and 48 head-to-head
 games vs k1 (`evaluate --opponent`).
+
+**k2 results** (4 Dec 2026, 00:49Z). Training: 57,592 steps in 60 min from k1, lr 1e-4,
+focal fire loss. Fire threshold 0.4 (recall 0.75, precision 0.32 on teacher validation).
+
+| Teacher validation | k1 | k2 |
+|---|---|---|
+| drive | 0.590 | 0.714 |
+| target | 0.800 | 0.792 |
+| cell top-1 / median px | 0.138 / 4.95 | 0.142 / 4.74 |
+| look | 0.813 | 0.817 |
+| fire recall / precision (0.5) | 0.47 / 0.39 | 0.58 / 0.35 |
+
+Replay validation (45 files from recorders held out of training): drive 0.84, target 0.94,
+look 0.30, aim bin 0.11, fire recall 0.51 at precision 0.10 (player shots are rarer than
+the teacher's); key-event recall W 0.25, A 0.07, S 0.34, D 0.04.
+
+48 games each (side-swapped, sampled drive, EVAL_MAPS). Elo has stock = 100, draws count half.
+
+| | k1 vs stock | k2 vs stock | k2 vs k1 |
+|---|---|---|---|
+| Elo [95% CI] | 3.5 [-54, 56] | 11.3 [-46, 71] | 92.8 [78, 100] (k1 = 100) |
+| W / D / L | 0 / 35 / 13 | 4 / 28 / 16 | 0 / 47 / 1 |
+| damage ratio | 0.80 | 0.89 | 1.02 |
+| standing still | 0.76 | 0.77 | 0.80 |
+| metres per tank-minute | 56.7 | 54.9 | 52.7 |
+| first contact (median) | 47 s | 56 s | 105 s; none in 27 games |
+| hit rate | 0.57 | 0.64 | 0.48 |
+| presses per minute | 31.1 | 24.2 | 19.9 |
+| hold median W/A/S/D (s) | 0.6/0.2/0.9/0.2 | 0.55/0.2/0.9/0.2 | 0.7/0.3/1.1/0.2 |
+| A/D wiggles per minute | 3.9 | 2.6 | 1.9 |
+
+Reading: k2 is a small, not significant, step up on k1 against stock (first wins, damage
+ratio 0.89, hit rate 0.64, fewer wiggles), and level with it head to head: both stay put
+(about 0.8 of the time) and in 27 of 48 games never meet, so 47 are timed-out draws. The
+replay data did not make the policy drive more. k2 goes to the short PPO check (run4).
