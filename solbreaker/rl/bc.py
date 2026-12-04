@@ -510,6 +510,11 @@ def key_thresholds(checkpoint, directory, max_chunks=600, device='mps'):
     +-1-step F1 scores (teacher only without replays)."""
     import torch
     state, model, data = _held_out(checkpoint, directory, device)
+    if isinstance(data, GameStream):
+        # Held-out files are in name order, so the first chunks would all be DAgger games, whose
+        # learner seats carry no key events: use the teacher-only games.
+        teacher = [p for p in data.paths if not _summary(p).get('learner_seats')]
+        data = GameStream(teacher or data.paths, state['args']['length'], np.random.default_rng(1), buffer=1)
     sets = dict(teacher=key_event_sequences(model, data, device, max_chunks))
     split = Path(checkpoint).parent / 'replay_split.json'
     if split.exists():
@@ -657,6 +662,11 @@ def fire_threshold(checkpoint, directory, max_chunks=600, device='mps'):
         rows.append(r)
     best = max(rows, key=lambda r: r['f1_pm1'])
     return dict(rows=rows, best=best)
+
+
+def _summary(path):
+    with np.load(path) as z:
+        return json.loads(bytes(z['summary']).decode()) if 'summary' in z.files else {}
 
 
 def replay_summaries(paths):
