@@ -186,6 +186,7 @@ def run(args):
     if out.exists():
         rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
         done = {(r['map'], r['seed'], r['policy_team']) for r in rows}
+    opponent = getattr(args, 'opponent', None)          # callers building their own Namespace (ppo)
     jobs = []
     for i in range(args.pairs):
         map_key = args.maps[i % len(args.maps)]
@@ -203,7 +204,7 @@ def run(args):
         tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
                       minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads),
                       temperature=args.temperature,
-                      opponent=str(Path(args.opponent).resolve()) if args.opponent else None)
+                      opponent=str(Path(opponent).resolve()) if opponent else None)
                  for m, s, t in jobs]
     with out.open('a') as f:
         for task, row, error in run_tasks(function, tasks, workers):
