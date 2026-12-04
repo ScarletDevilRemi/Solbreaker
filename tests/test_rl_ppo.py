@@ -170,6 +170,30 @@ class TaskTests(unittest.TestCase):
         later = ppo.iteration_tasks('/g', 1, cfg, 'c.pt', '/tmp/x')
         self.assertFalse({(t['map_key'], t['seed']) for t in later} & set(pairs))
 
+    def test_self_play_joins_the_opponent_rotation_once_the_pool_has_checkpoints(self):
+        cfg = ppo.Config(games=12)
+        tasks = ppo.iteration_tasks('/g', 0, cfg, 'c.pt', '/tmp/x', pool=['/p/iter0000.pt', '/p/iter0080.pt'])
+        kinds = [t['opponent'] for t in tasks[::2]]
+        self.assertEqual(kinds[:3], ['stock', 'win-seeking-pilot', '/p/iter0000.pt'])
+        self.assertEqual(kinds[5], '/p/iter0080.pt')
+        for a, b in zip(tasks[::2], tasks[1::2]):
+            self.assertEqual((a['opponent'], {a['policy_team'], b['policy_team']}), (b['opponent'], {1, 2}))
+
+    def test_behaviour_and_training_summaries(self):
+        rows = [dict(damage_dealt=100, damage_received=50,
+                     behaviour=dict(tank_steps=600, still_fraction=.5, metres_driven=600., first_contact_s=40.,
+                                    keys=dict(minutes=1., presses_per_minute=20.))),
+                dict(damage_dealt=0, damage_received=50,
+                     behaviour=dict(tank_steps=600, still_fraction=1., metres_driven=0., first_contact_s=None,
+                                    keys=dict(minutes=1., presses_per_minute=10.)))]
+        b = ppo.behaviour_summary(rows)
+        self.assertEqual((b['still'], b['presses_per_minute'], b['no_contact'], b['damage_ratio']), (.75, 15., 1, 1.))
+        self.assertEqual(b['metres_per_tank_minute'], 300.)
+        t = ppo._training_summary([dict(kl=.02, approx_kl=.01, lr=1e-5, entropy=3., head_entropy=dict(key_w=.1)),
+                                   dict(kl=.04, approx_kl=.01, lr=1e-5, entropy=3., head_entropy=dict(key_w=.3))])
+        self.assertAlmostEqual(t['kl_to_bc'], .03)
+        self.assertAlmostEqual(t['head_entropy']['key_w'], .2)
+
 
 @requires_game
 class SmokeTests(unittest.TestCase):
@@ -219,6 +243,18 @@ class SmokeTests(unittest.TestCase):
             ppo.save(out, model, critic, opt, copt, 1, cfg, init, [stats])
             actor = PolicyActor.load(out, greedy=False)
             self.assertIsNone(actor.fire_threshold)
+
+    def test_a_self_play_rollout_records_only_the_learner_team(self):
+        from solbreaker.rl.policy import Policy
+        torch.manual_seed(0)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            init = d / 'init.pt'
+            torch.save(dict(model=Policy().state_dict(), fire_threshold=None), init)
+            summary = ppo.rollout_task(str(GAME), 'fort', 3, str(init), str(d / 'r.npz'), 2, str(init),
+                                       chunk=16, max_steps=20, keys=True)
+        self.assertEqual(summary['agent_steps'], 7 * 20)
+        self.assertEqual((summary['opponent'], summary['opponent_checkpoint']), (ppo.SELF_PLAY, 'init.pt'))
 
 
 if __name__ == '__main__':

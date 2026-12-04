@@ -57,6 +57,7 @@ def _present(actions):
     return [k for k in ALL_HEADS if k in actions]
 OBS_FIELDS = ('own', 'allies', 'enemies', 'enemy_mask', 'local_terrain', 'map_dynamic', 'shading', 'enemy_shading')
 OPPONENTS = ('stock', 'win-seeking-pilot')
+SELF_PLAY = 'self-play'               # a past checkpoint of the run (``--pool-hours``) on the other team
 # Per unit of each ``BlitzEnv`` reward component (damage in HP; a tier X tank has ~1,500-2,500).
 # Run 1 (3 Dec) used damage_received -5e-4; halved so taking fire costs less than dealing it earns.
 REWARD_WEIGHTS = dict(damage_dealt=1e-3, damage_received=-2.5e-4, kills=.2, tracking_assist=5e-4,
@@ -328,10 +329,15 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
     actor = SamplingActor(load_policy(checkpoint), temperature, seed, keys=keys)
     heads = policy_heads(keys)
     seats = [(policy_team, s) for s in range(7)]
-    strategies = None if opponent == 'stock' else {3 - policy_team: opponent}
+    # Self-play: ``opponent`` is a past checkpoint of this run (a .pt path) that plays the other
+    # team, sampled like the learner; its seats are not recorded.
+    self_play = str(opponent).endswith('.pt')
+    others = [(3 - policy_team, s) for s in range(7)] if self_play else []
+    rival = SamplingActor(load_policy(opponent), temperature, seed + 7, keys=keys) if self_play else None
+    strategies = None if opponent == 'stock' or self_play else {3 - policy_team: opponent}
     env = BlitzEnv(game, minutes=minutes, cache_resources=False)
     try:
-        obs = env.reset(seed, map_key, None, seats, strategies=strategies)
+        obs = env.reset(seed, map_key, None, seats + others, strategies=strategies)
         static_map = obs[seats[0]]['map'][list(STATIC_MAP)].astype(np.float16)
         rows = {k: [] for k in OBS_FIELDS}
         rec = {k: [] for k in ('seat', 't', 'logp', 'privileged', 'rewards', 'keys_held', *('action_' + h for h in heads))}
@@ -367,7 +373,11 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
                     moved += d
                     still += d < .05
                 last_pos[seat] = p
-            obs, rewards, terms, _, info = env.step({s: a for s, (a, _, _) in picks.items()})
+            actions = {s: a for s, (a, _, _) in picks.items()}
+            if rival is not None:
+                rival_live = {s: obs[s] for s in others if tank(s).alive}
+                actions.update({s: a for s, (a, _, _) in (rival(rival_live) if rival_live else {}).items()})
+            obs, rewards, terms, _, info = env.step(actions)
             for seat in picks:
                 rec['rewards'].append([0. if k == 'win' else rewards[seat][k] for k in REWARD_COMPONENTS])
             done = terms['__all__']
@@ -375,7 +385,9 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
         winner = info.get('winner') or 0
         outcome = 1. if winner == policy_team else -1.          # a timeout (winner 0) is a loss for both
         tally = info.get('tally', {})
-        summary = dict(map=map_key, seed=seed, policy_team=policy_team, opponent=opponent, winner=winner,
+        summary = dict(map=map_key, seed=seed, policy_team=policy_team,
+                       opponent=SELF_PLAY if self_play else opponent,
+                       opponent_checkpoint=Path(opponent).name if self_play else None, winner=winner,
                        outcome=outcome, finish_reason=info.get('finish_reason'), steps=step,
                        agent_steps=len(rec['seat']),
                        damage_dealt=sum(r['damage_dealt'] for s, r in tally.items() if s[0] == policy_team),
@@ -580,17 +592,24 @@ def update(model, reference, critic, optimizer, critic_optimizer, paths, cfg, de
     return stats
 
 
-def iteration_tasks(game, iteration, cfg, checkpoint, out_dir, seed0=1_000_000, maps=None):
-    """Rollout tasks: each (map, seed) is played from both sides, against both opponents in turn."""
+def iteration_tasks(game, iteration, cfg, checkpoint, out_dir, seed0=1_000_000, maps=None, pool=()):
+    """Rollout tasks: each (map, seed) is played from both sides, against the opponents in turn:
+    stock, Win-seeking and, once ``pool`` (past checkpoints) is not empty, self-play against a
+    pool checkpoint (the pool entries in turn)."""
     from .evaluate import TRAIN_MAPS
     maps = list(maps or TRAIN_MAPS)
+    pool = [str(p) for p in pool]
+    kinds = OPPONENTS + ((SELF_PLAY,) if pool else ())
     tasks = []
     for i in range(cfg.games):
         g = iteration * cfg.games + i
-        map_key, seed = maps[(g // 2) % len(maps)], seed0 + g // 2
+        pair = g // 2
+        map_key, seed = maps[pair % len(maps)], seed0 + pair
+        kind = kinds[pair % len(kinds)]
+        opponent = pool[(pair // len(kinds)) % len(pool)] if kind == SELF_PLAY else kind
         tasks.append(dict(game=str(game), map_key=map_key, seed=seed, checkpoint=str(checkpoint),
                           out_path=str(Path(out_dir) / f'{map_key}-{seed}-{1 + i % 2}.npz'), policy_team=1 + i % 2,
-                          opponent=OPPONENTS[(g // 2) % len(OPPONENTS)], minutes=cfg.game_minutes, chunk=cfg.chunk,
+                          opponent=opponent, minutes=cfg.game_minutes, chunk=cfg.chunk,
                           temperature=cfg.temperature, keys=cfg.keys))
     return tasks
 
@@ -618,6 +637,51 @@ def quick_elo(game, checkpoint, output, pairs, workers, seed=910000, minutes=7):
                               maps=list(EVAL_MAPS), seed=seed, minutes=minutes, workers=workers, cpu_fraction=.8,
                               sample=True, temperature=1., sample_heads=[], output=str(output))
     return run(args)['overall']
+
+
+def eval_games(game, checkpoint, output, pairs, workers, seed, opponent=None, minutes=7):
+    """Side-swapped games of ``checkpoint`` (every head sampled) vs stock, or vs ``opponent`` (a
+    checkpoint, also sampled); returns (Elo summary, behaviour summary)."""
+    from .evaluate import EVAL_MAPS, run
+    args = argparse.Namespace(game=str(game), checkpoint=str(checkpoint), strategy=None, pairs=pairs,
+                              maps=list(EVAL_MAPS), seed=seed, minutes=minutes, workers=workers, cpu_fraction=.8,
+                              sample=True, temperature=1., sample_heads=[], output=str(output),
+                              opponent=str(opponent) if opponent else None)
+    overall = run(args)['overall']
+    rows = [json.loads(line) for line in Path(output).read_text().splitlines() if line.strip()]
+    return overall, behaviour_summary(rows)
+
+
+def behaviour_summary(rows):
+    """Evaluation rows -> standing-still fraction (tank-step weighted), metres per tank-minute,
+    presses per minute, first-contact median and games without contact."""
+    b = [r['behaviour'] for r in rows if r.get('behaviour')]
+    if not b:
+        return {}
+    steps = sum(x['tank_steps'] for x in b)
+    keys = [x['keys'] for x in b if x.get('keys')]
+    minutes = sum(k['minutes'] for k in keys)
+    contact = [x['first_contact_s'] for x in b if x.get('first_contact_s') is not None]
+    return dict(still=round(sum(x['still_fraction'] * x['tank_steps'] for x in b) / max(steps, 1), 3),
+                metres_per_tank_minute=round(sum(x['metres_driven'] for x in b) / max(steps * .1 / 60, 1e-9), 1),
+                presses_per_minute=round(sum(k['presses_per_minute'] * k['minutes'] for k in keys) / minutes, 1)
+                if minutes else None,
+                first_contact_s_median=round(float(np.median(contact)), 1) if contact else None,
+                no_contact=len(b) - len(contact),
+                damage_ratio=round(sum(r['damage_dealt'] for r in rows) / max(sum(r['damage_received'] for r in rows), 1), 3))
+
+
+def _training_summary(rows):
+    """Means of the KL, learning rate and per-head entropy over iteration rows."""
+    rows = [r for r in rows if r.get('kl') is not None]
+    if not rows:
+        return {}
+    heads = sorted({k for r in rows for k in r.get('head_entropy', {})})
+    mean = lambda k: round(float(np.mean([r[k] for r in rows if r.get(k) is not None])), 5)
+    return dict(iterations=len(rows), kl_to_bc=mean('kl'), approx_kl=mean('approx_kl'), lr=mean('lr'),
+                entropy=mean('entropy'),
+                head_entropy={h: round(float(np.mean([r['head_entropy'][h] for r in rows if h in r.get('head_entropy', {})])), 4)
+                              for h in heads})
 
 
 def _component_means(games):
@@ -690,6 +754,62 @@ def train(args):
     deadline = end - args.final_reserve * 60
     emit(dict(kind='start', device=str(device), config=asdict(cfg), start_iteration=iteration,
               free_gb=round(free_gb(out), 1)))
+    if not any(r.get('kind') == 'run_start' for r in log):
+        log.append(dict(kind='run_start', unix=started_at, iteration=iteration))
+    run_started = next(r['unix'] for r in log if r.get('kind') == 'run_start')
+    start_policy = Path(args.start or args.init)
+    pool_dir = out / 'pool'
+
+    def last(kind):
+        return max((r['unix'] for r in log if r.get('kind') == kind and 'unix' in r), default=None)
+
+    def progress(text):
+        if args.progress_log:
+            with open(args.progress_log, 'a') as f:
+                f.write(f"- {time.strftime('%H:%M', time.gmtime())}Z PPO `{out.name}` iteration {iteration}: {text}\n")
+
+    def since(kind):
+        t = last(kind)
+        return [r for r in log if r.get('kind') == 'iteration' and (t is None or r.get('unix', 0) > t)]
+
+    def add_to_pool():
+        path = checkpoint_now()
+        pool_dir.mkdir(exist_ok=True)
+        shutil.copyfile(path, pool_dir / path.name)
+        row = dict(kind='pool', iteration=iteration, unix=time.time(), checkpoint=path.name,
+                   pool=sorted(p.name for p in pool_dir.glob('iter*.pt')))
+        log.append(row)
+        emit(row)
+
+    def held_out():
+        path = checkpoint_now()
+        result, behaviour = eval_games(args.game, path, out / f'heldout-iter{iteration:04d}.jsonl', args.heldout_pairs,
+                                       cfg.workers, args.heldout_seed, minutes=args.eval_game_minutes)
+        row = dict(kind='heldout', iteration=iteration, unix=time.time(), seed=args.heldout_seed,
+                   elo=result.get('elo'), ci95=result.get('ci95'), wins=result.get('wins'), draws=result.get('draws'),
+                   losses=result.get('losses'), **behaviour, training=_training_summary(since('heldout')))
+        log.append(row)
+        emit(row)
+        t = row['training']
+        progress(f"held-out {2 * args.heldout_pairs}-game Elo vs stock {row['elo']} {row['ci95']} "
+                 f"({row['wins']} W / {row['draws']} D / {row['losses']} L), still {row.get('still')}, "
+                 f"presses/min {row.get('presses_per_minute')}, first contact {row.get('first_contact_s_median')} s; "
+                 f"KL to BC {t.get('kl_to_bc')}, update KL {t.get('approx_kl')}, lr {t.get('lr')}, "
+                 f"key entropy {[t.get('head_entropy', {}).get(k) for k in KEY_HEADS]}.")
+
+    def milestone():
+        path = checkpoint_now()
+        row = dict(kind='milestone', iteration=iteration, unix=time.time())
+        for name, opponent, seed in (('stock', None, args.milestone_seed), ('start', start_policy, args.milestone_seed)):
+            result, behaviour = eval_games(args.game, path, out / f'milestone-{name}-iter{iteration:04d}.jsonl',
+                                           args.milestone_pairs, cfg.workers, seed, opponent=opponent,
+                                           minutes=args.eval_game_minutes)
+            row[name] = dict(result, **behaviour)
+            progress(f"{2 * args.milestone_pairs}-game check vs {name if opponent is None else 'the run start'}: "
+                     f"Elo {result.get('elo')} {result.get('ci95')} ({result.get('wins')} W / {result.get('draws')} D / "
+                     f"{result.get('losses')} L), still {behaviour.get('still')}, no contact in {behaviour.get('no_contact')}.")
+        log.append(row)
+        emit(row)
 
     def checkpoint_now():
         path = out / f'iter{iteration:04d}.pt'
@@ -734,6 +854,16 @@ def train(args):
             if time.time() >= deadline:
                 stop = 'time budget'
                 break
+            now = time.time()
+            if args.pool_hours and (last('pool') is None or now - last('pool') >= args.pool_hours * 3600):
+                add_to_pool()
+                continue
+            if args.heldout_every and (last('heldout') is None or now - last('heldout') >= args.heldout_every * 60):
+                held_out()
+                continue
+            if args.milestone_hours and now - (last('milestone') or run_started) >= args.milestone_hours * 3600:
+                milestone()
+                continue
             if last_eval is None or time.time() - last_eval >= args.eval_every * 60:
                 evaluate_now(args.eval_pairs, 'quick')
                 last_eval = time.time()
@@ -741,7 +871,8 @@ def train(args):
             began = time.perf_counter()
             current = checkpoint_now()
             rollout_dir = out / 'rollouts' / f'{iteration:04d}'
-            tasks = iteration_tasks(args.game, iteration, cfg, current.resolve(), rollout_dir, args.seed)
+            pool = sorted(p.resolve() for p in pool_dir.glob('iter*.pt')) if args.pool_hours else []
+            tasks = iteration_tasks(args.game, iteration, cfg, current.resolve(), rollout_dir, args.seed, pool=pool)
             try:
                 paths, games, errors = [], [], []
                 for task, result, error in run_tasks('solbreaker.rl.ppo:rollout_task', tasks, cfg.workers):
@@ -766,7 +897,7 @@ def train(args):
                                train_policy=iteration >= cfg.critic_warmup)
             finally:
                 shutil.rmtree(rollout_dir, ignore_errors=True)
-            row = dict(kind='iteration', iteration=iteration, games=len(games), errors=errors,
+            row = dict(kind='iteration', iteration=iteration, unix=time.time(), games=len(games), errors=errors,
                        rollout_seconds=round(rollout_seconds, 1),
                        update_seconds=round(time.perf_counter() - began - rollout_seconds, 1),
                        components=_component_means(games),
@@ -775,7 +906,7 @@ def train(args):
                        presses_per_minute=round(float(np.mean([g['presses_per_minute'] for g in games])), 1)
                        if games and games[0].get('presses_per_minute') is not None else None,
                        **stats)
-            for opponent in OPPONENTS:
+            for opponent in OPPONENTS + (SELF_PLAY,):
                 mine = [g for g in games if g['opponent'] == opponent]
                 if mine:
                     row[opponent] = dict(games=len(mine), wins=sum(g['winner'] == g['policy_team'] for g in mine),
@@ -815,6 +946,14 @@ def main(argv=None):
     p.add_argument('--eval-pairs', type=int, default=12)
     p.add_argument('--final-pairs', type=int, default=24)
     p.add_argument('--eval-game-minutes', type=int, default=7, help='game length in evaluations (tests only)')
+    p.add_argument('--pool-hours', type=float, default=0., help='add the current policy to the self-play pool '
+                   'this often (0: no self-play); pool checkpoints are kept')
+    p.add_argument('--heldout-every', type=float, default=0., help='minutes between held-out Elo checks (0: none)')
+    p.add_argument('--heldout-pairs', type=int, default=12)
+    p.add_argument('--heldout-seed', type=int, default=950000, help='fixed held-out seeds, never used to pick best.pt')
+    p.add_argument('--milestone-hours', type=float, default=0., help='hours between checks vs stock and vs the start')
+    p.add_argument('--milestone-pairs', type=int, default=24)
+    p.add_argument('--milestone-seed', type=int, default=960000)
     p.add_argument('--cpu', action='store_true')
     for f in fields(Config):
         p.add_argument('--' + f.name.replace('_', '-'), type=type(f.default))
