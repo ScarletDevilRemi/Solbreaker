@@ -88,6 +88,9 @@ class Arena:
     # Local sandbox ram rule (opt-in ground impacts only), not a client value:
     # HP per kJ of the normal impact energy share each participant absorbs.
     RAM_DAMAGE_PER_KILOJOULE = .5
+    # HE that detonates on a wreck (``ballistics.WRECKS_ABSORB_SHELLS``) still splashes
+    # live enemies nearby (live rule, confirmed by the owner 2026-12-02; rare in practice).
+    WRECK_HE_SPLASH = True
     def __init__(self, accounts, descriptor, terrain, collision_scene=None, *,
                  space_id=1, entity_base=0, solo=True, now=None, shell=None, incremental=False,
                  vehicle_scenes=None, map_spec=None, recon_enabled=False, recon_game=None,
@@ -280,6 +283,7 @@ class Arena:
         recon_enabled = recon_enabled and not (self.mad_games_mode or self.uprising is not None)
         self.team_spotting = not recon_enabled
         self._spotting_checks = {}
+        self.last_spotters = {}  # target -> latest observer that spotted it
         # The dedicated stream must never alter ballistics or damage.
         self.recon_rng = random.Random(self.result_id+':recon') if recon_enabled else None
         self.recon = ReconState(random_sample=self.recon_rng.random) if recon_enabled else None
@@ -636,7 +640,6 @@ class Arena:
                     self.time_stop_enabled = False
                     self.emit('time_stop_worker_error', reason=str(error))
         if self.training_bots:
-            from .bot_navigation import Navigation
             if self.bot_director is None:self.bot_director=BotDirector(self)
             if self.bot_director.navigation is None:
                 if self._bot_navigation_builder is None:
@@ -644,7 +647,7 @@ class Arena:
                     self._navigation_cpu_ms = 0.
                     goals={eid:self.bot_director.patrol_goal(self.vehicles[eid],self.training_bots[eid])
                            for eid in self.training_bots}
-                    self._bot_navigation_builder=Navigation.build(self.world,self.training_bots,goals)
+                    self._bot_navigation_builder=self.bot_director.build_navigation(goals)
                 cpu = time.thread_time()
                 try:
                     next(self._bot_navigation_builder)
@@ -1385,6 +1388,11 @@ class Arena:
         self.pending_ignitions.pop(vehicle.entity_id, None)
         if fire is None:
             return
+        # A repair kit used at its input time (after the interval start) may
+        # already have stopped this fire later than an earlier shell impact in
+        # the same fixed step; a death from that impact stops it at the kit time.
+        if fire.clock is not None:
+            at = max(at, fire.clock)
         if not fire_advanced and vehicle.entity_id not in self.advancing_fires:
             self._advance_fire(vehicle, at)
         # The caller has processed all due ticks through this exact clock.
@@ -1486,8 +1494,12 @@ class Arena:
         if damage <= 0:
             return
         # Projectile substeps accumulate floating-point time independently of
-        # the fixed grid. Clip only that numerical boundary drift.
-        at = max(self.module_clock, min(now, contact.at))
+        # the fixed grid. Clip only that numerical boundary drift. A repair kit
+        # used earlier in this interval (at its input time, after the interval
+        # start) may already have moved the track clock past an earlier shell
+        # contact time; such a hit lands at the repair time instead.
+        at = max(self.module_clock, min(now, contact.at),
+                 *(t.last_time for t in target.tracks.values() if t.last_time is not None))
         self._advance_tracks(target, at)
         state = target.tracks[contact.hit.part]
         if self.mad_games_mode:
@@ -1692,6 +1704,12 @@ class Arena:
     def emit(self, kind, actor=0, target=0, **data):
         if kind in ('feedback', 'health') and target in self.vehicles:
             vehicle = self.vehicles[target]
+            data.setdefault('hidden_from_team', 3-vehicle.team
+                            if vehicle.mad_cloaked or vehicle.mad_unspotted else 0)
+        elif kind in ('module_state', 'state_modifiers') and actor in self.vehicles:
+            # Live client: module, crew and fire state of an enemy concealed from a
+            # team never reaches that team's clients (the owner still gets it).
+            vehicle = self.vehicles[actor]
             data.setdefault('hidden_from_team', 3-vehicle.team
                             if vehicle.mad_cloaked or vehicle.mad_unspotted else 0)
         if diagnostics.get_recorder() is not None:
@@ -3311,6 +3329,10 @@ class Arena:
         vehicle = self.vehicle_for(account_id)
         if setting == 17 and shell_id == 0:
             return self.reload_magazine(account_id)
+        return self.select_vehicle_shell(vehicle, setting, shell_id)
+
+    def select_vehicle_shell(self, vehicle, setting, shell_id):
+        """Apply a shell selection at the current simulation tick for a player or a bot."""
         if (not self.started or self.finished_at or not vehicle.alive or setting not in (0,1)
                 or type(shell_id) is not int or vehicle.ammo_by_shell.get(shell_id,0)<=0):
             return False
@@ -4158,7 +4180,14 @@ class Arena:
         if hidden != was_hidden:
             if hidden:
                 self._lose_target(vehicle.entity_id, include_owner=False)
-            self.emit('mad_cloak', vehicle.entity_id, enabled=hidden, pose=vehicle.pose, health=vehicle.health)
+            reveal = {}
+            if not hidden:
+                # Snapshots the revealing clients need: state changed while hidden is
+                # only sent now (see the ``hidden_from_team`` tags in ``emit``).
+                critical, destroyed = self.module_state(vehicle)
+                reveal = dict(critical=critical, destroyed=destroyed, modifiers=self.state_modifiers(vehicle))
+            self.emit('mad_cloak', vehicle.entity_id, enabled=hidden, pose=vehicle.pose, health=vehicle.health,
+                      **reveal)
         ghost = self.uprising is not None and self.uprising.has(vehicle.entity_id, uprising.GHOST)
         if not self.team_spotting:
             return
@@ -4241,6 +4270,9 @@ class Arena:
             optics = getattr(observer.definition, 'spotting', None)
             if optics is not None and 114 in observer.definition.optional_devices:
                 sight *= 1. + optics.optics_bonus
+            # LOCAL (community-documented, unverified): an injured commander halves view
+            # range. Only vehicles with opt-in crew state are affected.
+            sight *= self._crew_role_factor(observer, 'commander')
             for target in targets:
                 if target.team == observer.team or target.mad_cloaked or target.entity_id in spotted:
                     continue
@@ -4292,6 +4324,8 @@ class Arena:
                 self._set_mad_spotted(vehicle, False, now)
                 continue
             if (observer := spotted.get(vehicle.entity_id)) is not None:
+                # Credit record only (spotting-damage reward); never read by game rules.
+                self.last_spotters[vehicle.entity_id] = observer.entity_id
                 retention = mad_games.SPOT_RETENTION
                 if vehicle.entity_id in short_retention:
                     retention *= (mad_games.SABOTEUR_RETENTION_FACTOR if vehicle.mad_passive == mad_games.SABOTEUR
@@ -4869,6 +4903,10 @@ class Arena:
             # A penetrating HE bursts inside the vehicle. Its blast does not
             # also damage neighbouring tanks. Otherwise evaluate every living
             # enemy at this collision time, never at the fire-time position.
+            wreck_contact = target is not None and not target.alive
+            if wreck_contact and not self.WRECK_HE_SPLASH:
+                self._apply_impact(event,event.result,event.target,direct=True,shell=shell,fire_at=fire_at)
+                return
             if event.result.outcome!='penetrated' and self.world is not None:
                 primary = None
                 extra = []
@@ -5095,6 +5133,11 @@ class Arena:
                 shooter.piercings += 1
                 target.piercings_received += 1
             self.emit('feedback',event.shooter,target.entity_id,outcome=result.outcome)
+            if direct and shell is not None:
+                # Only bots under an optional match strategy carry this record.
+                observer = getattr(self.training_bots.get(event.shooter), 'shell_feedback', None)
+                if observer is not None:
+                    observer.record(target.entity_id, shell.compact_id, damage > 0)
         if damage:
             damage = self._damage_health(target, damage, event.shooter, fire_at, shell_hit=True,
                                          hit_effect=hit_effect, reflector_hit=bool(reflected and hit_effect))
@@ -5198,9 +5241,12 @@ class Arena:
         self._end_vehicle_cloak(target, at)
         if shell_hit and enemy:
             shooter.hits += 1
+        hidden_from_team = 3-target.team if target.mad_cloaked or target.mad_unspotted else 0
         if enemy:
             shooter.damage += damage
-            self.emit('damage_statistics',shooter.entity_id,damage=shooter.damage)
+            # A lethal hit is public (kill feed), so only a surviving hidden target hides it.
+            self.emit('damage_statistics',shooter.entity_id,damage=shooter.damage,
+                      hidden_from_team=hidden_from_team if damage < target.health else 0)
             if self.uprising is not None:
                 reward = uprising.damage_reward(shooter.damage, damage)
                 if damage == target.health:
@@ -5213,7 +5259,8 @@ class Arena:
             if sources:
                 helper = self.vehicles[max(sources,key=lambda row:row[1])[0]]
                 helper.assisted_damage += damage
-                self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage)
+                self.emit('assisted_statistics',helper.entity_id,damage=helper.assisted_damage,
+                          hidden_from_team=hidden_from_team if damage < target.health else 0)
         health_before_hit = target.health
         self._set_health(target, target.health - damage, at)
         if ram_blast_energy and not target.alive:
@@ -5221,7 +5268,6 @@ class Arena:
                       position=target.pose.position, at=at)
         self._reset_base_capture(target, source)
         target.damage_received += damage
-        hidden_from_team = 3-target.team if target.mad_cloaked or target.mad_unspotted else 0
         if not target.alive:
             was_hidden = target.mad_cloaked or target.mad_unspotted
             target.mad_cloaked = target.mad_unspotted = False
@@ -6653,6 +6699,7 @@ class Arena:
                     impact = advance(projectile,self.world,segment_before,segment_after,
                                      segment_end-segment_start,self.rng,sweep_cache=armor_sweeps.get(key),
                                      missile_target=target,
+                                     wrecks=frozenset(e for e,v in self.vehicles.items() if not v.alive),
                                      segment_limit=self.proving_ground.shot_limit if self.proving_ground else None)
                     if impact:
                         break

@@ -196,6 +196,8 @@ class TrainingBot:
         self.STOP_DISTANCE = max(self.profile.stop_distance, tactics[2]) if tactics else self.profile.stop_distance
         self.SHOT_CHECK_SECONDS = self.profile.shot_check_seconds
         self.sighted = self.aim = None
+        # Optional match-strategy pilot state; None for stock bots.
+        self.pilot_contact = None
         self.next_shot_check = 0.
 
     def controls(self, pose, target_position, now, *, closing_speed=0., braking_acceleration=12.,
@@ -258,8 +260,13 @@ class TrainingBot:
 
     def shot_check_due(self, now):
         """Limit expensive collision queries; this does not bypass gun reload."""
-        if now < self.next_shot_check:
+        due = self.next_shot_check
+        if self.pilot_contact is not None and self._pilot_steady(self.target_id, now):
+            due -= self.SHOT_CHECK_SECONDS - DIFFICULTIES['hard'].shot_check_seconds
+        if now < due:
             return False
+        # Keep the ordinary deadline so losing sight restores normal cadence
+        # immediately. The pilot never accumulates unused checks.
         self.next_shot_check = now + self.SHOT_CHECK_SECONDS
         return True
 
@@ -309,7 +316,26 @@ class TrainingBot:
             self.aim = (target_id, now+self.profile.aim_resample_seconds, offset)
         x, y, z = target_position
         dx, dy, dz = self.aim[2]
+        if self.pilot_contact is not None and self._pilot_steady(target_id, now):
+            # Reuse this same random UI offset and its original resample time.
+            # The pilot uses the existing hard-preset bound on cursor movement.
+            scale = DIFFICULTIES['hard'].aim_error / self.profile.aim_error
+            dx, dy, dz = scale * dx, scale * dy, scale * dz
         return (x+dx, y+self.AIM_HEIGHT+dy, z+dz)
+
+    def observe_pilot_contact(self, target, now, next_sample):
+        previous = self.pilot_contact
+        if target is None:
+            self.pilot_contact = None
+            return
+        since = (previous[1] if previous is not None and previous[0] == target
+                 and now <= previous[2] else now)
+        self.pilot_contact = (target, since, next_sample + 1e-6)
+
+    def _pilot_steady(self, target, now):
+        entity, since, expires = self.pilot_contact
+        return (target == entity and target in self.visible and now <= expires
+                and now - since >= self.profile.reaction_seconds)
 
     def sight_confirmed(self, target_id, visible, now):
         """Require continuous sight of one target for the reaction time."""
@@ -378,6 +404,37 @@ class BotDirector:
                           combat_drive_ticks=0,combat_hold_ticks=0,
                           combat_blocked=0,combat_corridor_checks=0,
                           firing_repositions=0,finisher_switches=0)
+        # Optional scripted Encounter strategy (see bot_match_strategy). None
+        # keeps every stock decision path unchanged.
+        self.match_strategy = None
+        self.team_focus = {}
+
+    def build_navigation(self, goals):
+        from .bot_navigation import Navigation
+        nav = yield from Navigation.build(self.arena.world, self.arena.training_bots, goals)
+        strategy = self.match_strategy
+        if strategy is not None and strategy.corridors is not None:
+            yield from strategy.prepare_navigation(nav)
+        return nav
+
+    def set_match_strategy(self, sides):
+        """Select a scripted Encounter strategy per team, e.g. ``{1: 'win-seeking-pilot'}``.
+
+        Empty or None restores stock behaviour. If navigation is already built,
+        the strategy's loading-time preparation runs here at once.
+        """
+        from .bot_match_strategy import MatchStrategy
+        from .bot_team_focus import TeamFocus
+        self.match_strategy = MatchStrategy(self, sides) if sides else None
+        if any(board.pilot for board in self.team_focus.values()):
+            for ai in self.arena.training_bots.values():
+                ai.pilot_contact = None
+        self.team_focus = {team: TeamFocus(pilot=variant in MatchStrategy.PILOT_VARIANTS)
+                           for team, variant in (sides or {}).items() if variant in MatchStrategy.FOCUS_VARIANTS}
+        strategy = self.match_strategy
+        if strategy is not None and strategy.corridors is not None and self.navigation is not None:
+            for _ in strategy.prepare_navigation(self.navigation):
+                pass
 
     def patrol_goal(self, bot, ai):
         goals = self.patrols.get(bot.entity_id, ())
@@ -971,7 +1028,7 @@ class BotDirector:
             # real geometry; the normal drivetrain still validates each move.
             node=nav.node(bot.pose.position)
             rays=getattr(self.arena.world,'_static_rays',None)
-            if (node is None or nav.walkable.ravel()[node]
+            if (node is None or nav.actor_walkable(bot.entity_id, node)
                     or nav.node(end) is None or rays is None):return False
             width=self._traffic_size(bot)[0]
             offsets=(-width,0.,width)
@@ -993,7 +1050,7 @@ class BotDirector:
     def _margin_escape(self, bot, ai, now):
         """Leave a conservative disc margin along the hull's current heading."""
         nav=self.navigation;node=nav.node(bot.pose.position)
-        if node is None or nav.walkable.ravel()[node]:
+        if node is None or nav.actor_walkable(bot.entity_id, node):
             ai.margin_goal=None
             return None
         x,y,z=bot.pose.position
@@ -1010,7 +1067,7 @@ class BotDirector:
         # Check two finite distances; never steer through an unavailable A*.
         for distance in (nav.radius*2.,nav.radius*3.):
             end=(x+dx*distance,y,z+dz*distance);target=nav.node(end)
-            if target is None or not nav.walkable.ravel()[target]:continue
+            if not nav.actor_walkable(bot.entity_id, target):continue
             end=(end[0],nav.point(target)[1],end[2])
             if not self._traffic_corridor_clear(bot,end):continue
             hits=rays([(x+dz*d,y+.8,z-dx*d) for d in offsets],
@@ -1264,6 +1321,9 @@ class BotDirector:
 
     def _drive(self, bot, ai, now):
         a=self.arena;nav=self.navigation
+        strategy=self.match_strategy
+        strategic=strategy is not None and bot.team in strategy.variants
+        capture_without_endpoint=False
         ai.route_watch_obstacle=None
         ai.route_watch_entity=None
         patrol_changed=False
@@ -1289,9 +1349,20 @@ class BotDirector:
         chosen=ai.choose_target(bot.pose.position,candidates)
         chosen=ai.target_id=self._finisher_target(bot,ai,candidates,chosen,now)
         push = self.team_pushes.get(bot.team)
+        focus = self.team_focus.get(bot.team) if self.team_focus else None
+        focus_active = (focus is not None and capture is not None and a.battle_mode == 'encounter'
+                        and a.started and not a.finished_at)
         if push is not None and bot.entity_id in push.goals and push.target in ai.visible:
             chosen = ai.target_id = push.target
+        elif focus_active:
+            chosen = ai.target_id = focus.choose(a, bot, ai, candidates, chosen, now, strategy.stats[bot.team])
         seen=chosen in ai.visible
+        if focus_active and focus.pilot:
+            ai.observe_pilot_contact(chosen if seen else None, now, now + self.DECISION_TICKS * a.STEP)
+            if ai.pilot_contact is not None and ai._pilot_steady(chosen, now):
+                strategy.stats[bot.team]['pilot_steady_decisions'] += 1
+        elif self.team_focus and ai.pilot_contact is not None:
+            ai.pilot_contact = None
         if not seen or chosen!=previous_target:
             ai.cover_goal=None
             ai.combat_align=False
@@ -1309,7 +1380,13 @@ class BotDirector:
                 self.orders.abandon(bot,now)
                 nav.cancel(bot.entity_id)
                 order=self.orders.select(bot,ai,now,chosen)
-        kind='combat' if seen else order.kind if order is not None else 'patrol'
+        capture_with_contact = False
+        if strategic:
+            order = strategy.order(bot, ai, now, order, seen)
+            capture_with_contact = seen and order is not None and order.kind in ('capture','objective_approach')
+            if capture_with_contact:
+                ai.cover_goal = None
+        kind='combat' if seen and not capture_with_contact else order.kind if order is not None else 'patrol'
         if kind!=ai.order_kind:
             ai.approach_ground=None;ai.next_approach_check=0.
             # Brief sight loss must not cancel the same approach search on
@@ -1337,10 +1414,20 @@ class BotDirector:
             goal = order.goal
             ai.cover_goal = None
             self._reset_maneuver(ai)
-        elif seen:
+        elif seen and not capture_with_contact:
             goal=ai.known[chosen][0];self._cover(bot,ai,goal,now)
         elif order is not None:
             goal=order.goal
+            if strategic and nav is not None and kind=='capture' and capture is not None:
+                blocked=frozenset(n for n,until in ai.route_bad_cells.items() if until>now)
+                search=nav.searches.get(bot.entity_id) if ai.route_kind==kind else None
+                destination=nav.capture_goal(bot.entity_id,goal,capture.point,order.stop_distance,blocked,search)
+                capture_without_endpoint=destination is None
+                if destination is not None:
+                    goal=destination
+                if ai.route_kind==kind and goal!=ai.order_goal:
+                    ai.route_kind=None
+                    ai.next_plan=0.
         else:
             goal=self.patrol_goal(bot,ai)
             if goal is None:
@@ -1384,6 +1471,14 @@ class BotDirector:
                 braking_acceleration=braking,align_at_stop=align,
                 stop_distance=stop)
             return
+        if strategic and strategy.corridors is not None:
+            course = strategy.corridors.controls(self, bot, ai, now, strategy.stats.get(bot.team))
+            if course is not None:
+                waypoint, flags = course
+                self._reset_maneuver(ai)
+                ai.firing_position = None
+                bot.flags = self._avoid(bot, waypoint, flags, now)
+                return
         escape=self._margin_escape(bot,ai,now)
         if escape is not None:
             self._reset_maneuver(ai)
@@ -1448,7 +1543,10 @@ class BotDirector:
         self._prune_route_obstacles(bot,ai,now)
         blocked=frozenset(ai.route_bad_cells)
         search=nav.searches.get(bot.entity_id)
-        if now>=ai.next_plan:
+        if capture_without_endpoint:
+            if search is not None:nav.cancel(bot.entity_id)
+            search=None
+        elif now>=ai.next_plan:
             plan_goal = nav.point(search.goal) if search is not None else goal
             moved = math.hypot(plan_goal[0] - goal[0], plan_goal[2] - goal[2]) > 8.
             retry=search is not None and search.done and not search.path
@@ -1477,7 +1575,7 @@ class BotDirector:
                 # physical geometry corridor check; never chase the enemy
                 # directly through an unavailable route.
                 entry=nav.point(search.start)
-                if (node is not None and not nav.walkable.ravel()[node]
+                if (node is not None and not nav.actor_walkable(bot.entity_id, node)
                         and math.dist(entry,bot.pose.position)<=nav.radius*2.):
                     x,y,z=bot.pose.position;ex,ey,ez=entry
                     distance=math.hypot(ex-x,ez-z)
