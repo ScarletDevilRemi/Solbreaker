@@ -859,3 +859,4 @@ opponents are Win-seeking 50 %, stock 35 %, self-play pool 15 %. 48-game checks 
 Win-seeking and run5-final (seeds 960000) at 12 h and at the end; hourly held-out Elo as before.
 Smoke test (9 iterations of 1-minute games, all timeouts): outcome rewards -2.24 to +0.15, e.g.
 even HP -1.0, own 0.926 vs enemy 0.754 -> +0.15, own 0.788 vs 0.974 -> -2.24.
+- 08:53Z PPO `run6` iteration 0: held-out 24-game Elo vs stock 41.5 [-37.0, 114.5] (1 W / 18 D / 5 L), still 0.745, presses/min 24.7, first contact 47.1 s; KL to BC None, update KL None, lr None, key entropy [None, None, None, None].
