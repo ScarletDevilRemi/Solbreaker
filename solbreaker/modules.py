@@ -141,6 +141,11 @@ class TrackState:
     def last_damage_at(self):
         return self._last_damage_at
 
+    @property
+    def last_time(self):
+        """Latest time this track was advanced, damaged or repaired (None before the first)."""
+        return self._last_time
+
     def _time(self, now):
         now = _number(now, 'time')
         if self._last_time is not None and now < self._last_time:

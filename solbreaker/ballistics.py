@@ -22,6 +22,11 @@ from .orientation import matrix, quaternion
 
 
 MAX_STEP = 1/240
+# Live rule (confirmed 2026-12-02): every armour surface of a destroyed tank - hull,
+# turret, spaced armour, tracks and gun - is indestructible and absorbs any shell
+# that touches it (no penetration, no damage, no module/crew hits, no pass-through).
+# ``advance`` applies it to the entities passed as ``wrecks``.
+WRECKS_ABSORB_SHELLS = True
 MISSILE_TURN_MULTIPLIER = 2.4
 # A target's curved surface can move several centimetres during a very fast
 # free-flight tumble.  Bound the *attitude* increment separately from time: a
@@ -521,7 +526,7 @@ def _missile_velocity(projectile, position, velocity, target, dt):
 
 
 def advance(projectile, world, before, after, dt, rng, *, sweep_cache=None, missile_target=None,
-            prop_contact=None, segment_limit=None):
+            prop_contact=None, segment_limit=None, wrecks=frozenset()):
     """Advance one shell over this world step; return only an actual contact/end."""
     # A free rigid body can rotate far faster than a tracked hull.  Keep the
     # same time cap for gravity and translational sweep, plus a strictly bound
@@ -576,6 +581,17 @@ def advance(projectile, world, before, after, dt, rng, *, sweep_cache=None, miss
                 target_state = (interpolate(before[target],after[target],(i+fraction)/count)
                                 if target in before and target in after else None)
                 projectile.target_armor_state = (target_state.armor_state if target_state else None)
+                if WRECKS_ABSORB_SHELLS and target in wrecks:
+                    # Absorbed by the wreck at its first surface, whatever part it is.
+                    # HE still detonates here (its splash is the arena's decision).
+                    cosine = min(1., max(0., -float(np.dot(relative_direction, hit.normal))))
+                    return projectile.impact(hit.point,tangent,
+                                             result=ShotResult('not_penetrated',hit,0,0.,hit.thickness,math.acos(cosine)),
+                                             target=target,at=projectile.time+h*fraction,collision=True,
+                                             relative_direction=relative_direction,
+                                             target_orientation=(target_state.orientation if target_state else None),
+                                             target_armor_state=projectile.target_armor_state,
+                                             target_state=target_state)
                 result = resolve_shell([hit],relative_direction,projectile.shell,rng,
                                     state=projectile.penetration,target=target)
                 if projectile.recon_tracking and hit.external and target not in projectile._seen_recon_targets:
@@ -633,7 +649,8 @@ def advance(projectile, world, before, after, dt, rng, *, sweep_cache=None, miss
                 segment_after = {entity:interpolate(old,after[entity],(i+1)/count)
                                  for entity,old in before.items() if entity in after}
                 impact = advance(projectile,world,segment_before,segment_after,remainder,rng,
-                                 missile_target=missile_target, prop_contact=prop_contact, segment_limit=segment_limit)
+                                 missile_target=missile_target, prop_contact=prop_contact, segment_limit=segment_limit,
+                                 wrecks=wrecks)
                 if impact is not None:
                     return impact
             continue
