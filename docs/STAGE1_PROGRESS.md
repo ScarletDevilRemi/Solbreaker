@@ -826,3 +826,27 @@ restarted from k2 at 05:57Z (the k3 attempt is kept as `runtime/ppo/run5-k3-abor
 - 04:47Z PPO `run5` iteration 483: held-out 24-game Elo vs stock -54.1 [-131.9, 11.3] (0 W / 14 D / 10 L), still 0.75, presses/min 26.5, first contact 51.2 s; KL to BC 0.12207, update KL 0.00917, lr 5e-05, key entropy [0.0698, 0.0689, 0.0212, 0.061].
 - 06:01Z PPO `run5` iteration 495: held-out 24-game Elo vs stock 41.5 [-37.0, 114.5] (1 W / 18 D / 5 L), still 0.745, presses/min 24.7, first contact 47.1 s; KL to BC 0.12546, update KL 0.00921, lr 5e-05, key entropy [0.0726, 0.0715, 0.0229, 0.0657].
 - 06:20Z PPO `run5` iteration 495: 48-game Elo vs stock -20.4 [-81.3, 26.5] (1 W / 30 D / 17 L), still 0.784 over the last 4 iterations.
+
+**run5 final check** (6 Dec). run5 stopped on its time budget at 06:01Z after 495 iterations
+(48 h); its closing 48-game evaluation (seeds 910000) gave Elo -20.4 [-81, 27], 1 / 30 / 17.
+Same protocol as the 12/24/36-hour checks: 48 games, 24 side-swapped pairs, seeds 960000-960023,
+EVAL_MAPS, every head sampled; Elo with the opponent = 100, draws half.
+
+| | final (iter 495) vs stock | k2 (start) vs stock, same seeds | final vs k2 |
+|---|---|---|---|
+| Elo [95% CI] | -4.4 [-54, 42] | -37.0 [-111, 27] | 121.7 [100, 144] |
+| W / D / L | 2 / 30 / 16 | 2 / 26 / 20 | 3 / 45 / 0 |
+| standing still | 0.73 | 0.76 | 0.75 |
+| metres per tank-minute | 86 | 59 | 89 |
+| no contact | 0 / 48 | 0 / 48 | 11 / 48 |
+| first contact (median) | 48 s | 55 s | 94 s |
+| damage ratio | 0.73 | 0.70 | 0.81 |
+
+(k2 fires at its stored BC threshold, so its hit rate, 0.59, is not comparable with the PPO
+checkpoint's sampled fire, 0.37.)
+
+Reading: 48 h of PPO gave a small improvement. Head to head the final policy beats its start
+3-0 with 45 draws (CI above 100). Against stock it is +33 Elo over k2 on the same seeds, within
+noise (4 fewer losses, same wins). It drives about 45 % further than k2 (86 vs 59 m per
+tank-minute) and stands still a little less (0.73 vs 0.76), without dealing more damage than it
+takes. Most games are still timed-out draws, so the outcome reward carries little signal.
