@@ -850,3 +850,12 @@ Reading: 48 h of PPO gave a small improvement. Head to head the final policy bea
 noise (4 fewer losses, same wins). It drives about 45 % further than k2 (86 vs 59 m per
 tank-minute) and stands still a little less (0.73 vs 0.76), without dealing more damage than it
 takes. Most games are still timed-out draws, so the outcome reward carries little signal.
+
+**PPO run6** (Tyler's choice, 6 Dec: "Score timeouts + more Win-seeking"). Started 08:42Z,
+ends 08:42Z on 7 Dec (24 h, final checks included), from `run5-final.pt` with the KL anchor on
+BC k2 and otherwise run 5's settings. Changes: a timeout earns -1 + 2 clip(dHP / 0.3, -1, 1)
+(weighted; dHP = own team's remaining HP fraction - the enemy's) instead of a flat -3, and the
+opponents are Win-seeking 50 %, stock 35 %, self-play pool 15 %. 48-game checks vs stock,
+Win-seeking and run5-final (seeds 960000) at 12 h and at the end; hourly held-out Elo as before.
+Smoke test (9 iterations of 1-minute games, all timeouts): outcome rewards -2.24 to +0.15, e.g.
+even HP -1.0, own 0.926 vs enemy 0.754 -> +0.15, own 0.788 vs 0.974 -> -2.24.
