@@ -41,11 +41,15 @@ def play(game, map_key, seed, checkpoint, policy_team, minutes=7, greedy=True, s
                              temperature=temperature, key_rule=key_rule)
     seats = [(policy_team, s) for s in range(7)]
     other = [(3 - policy_team, s) for s in range(7)]
+    # ``opponent``: a checkpoint (.pt) plays the other team; any other name is a scripted match
+    # strategy for the other team's stock bots (e.g. 'win-seeking-pilot').
+    checkpoint_rival = bool(opponent) and str(opponent).endswith('.pt')
     rival = (PolicyActor.load(opponent, 'cpu', greedy=greedy, seed=seed + 1, sample_heads=sample_heads,
-                              temperature=temperature) if opponent else None)
+                              temperature=temperature) if checkpoint_rival else None)
+    strategies = {3 - policy_team: opponent} if opponent and not checkpoint_rival else None
     env = BlitzEnv(game, minutes=minutes, cache_resources=False)
     try:
-        obs = env.reset(seed, map_key, None, seats + other if rival else seats)
+        obs = env.reset(seed, map_key, None, seats + other if rival else seats, strategies=strategies)
         done, info, step = False, {}, 0
         tank = lambda seat: env.match.arena.vehicles[env.match.seats[seat]]
         arena = env.match.arena
@@ -204,7 +208,8 @@ def run(args):
         tasks = [dict(game=args.game, map_key=m, seed=s, checkpoint=str(Path(args.checkpoint).resolve()), policy_team=t,
                       minutes=args.minutes, greedy=not args.sample, sample_heads=list(args.sample_heads),
                       temperature=args.temperature,
-                      opponent=str(Path(opponent).resolve()) if opponent else None,
+                      opponent=(str(Path(opponent).resolve()) if str(opponent).endswith('.pt') else opponent)
+                      if opponent else None,
                       key_rule=getattr(args, 'key_rule', 'sample'))
                  for m, s, t in jobs]
     with out.open('a') as f:

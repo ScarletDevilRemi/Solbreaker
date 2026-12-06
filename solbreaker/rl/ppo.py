@@ -70,6 +70,26 @@ OUTCOME_WEIGHT = 3.                   # x (+1 win, -1 loss or timeout), credited
 # constant -3 that carried no signal towards winning. There is deliberately no per-step time
 # penalty: dead tanks receive no further rewards, so one would make dying early pay.
 CAPTURE_WEIGHT = 2.
+# Timeout scoring (``Config.timeout_hp``, run 6): instead of a flat loss, a timeout earns
+# OUTCOME_WEIGHT x outcome = -1 + 2 x clip(dHP / TIMEOUT_HP_SCALE, -1, 1), where dHP = own team's
+# remaining HP fraction - the enemy's. Range [-3, +1]: an even timeout is mildly negative, a
+# clear HP lead earns up to +1, still below a win (+3).
+TIMEOUT_HP_SCALE = .3
+
+
+def team_hp_fractions(vehicles, team):
+    """``privileged_state()['vehicles']`` -> (own, enemy) remaining HP fraction (dead tanks 0)."""
+    def frac(t):
+        rows = [r for s, r in vehicles.items() if s[0] == t]
+        total = sum(r['max_health'] for r in rows)
+        return sum(r['health'] for r in rows if r['alive']) / total if total else 0.
+    return frac(team), frac(3 - team)
+
+
+def timeout_outcome(own_hp, enemy_hp):
+    """Unweighted outcome of a timeout under HP scoring (x OUTCOME_WEIGHT = -1 + 2 clip(dHP / .3))."""
+    d = float(np.clip((own_hp - enemy_hp) / TIMEOUT_HP_SCALE, -1., 1.))
+    return (-1. + 2. * d) / OUTCOME_WEIGHT
 CAPTURE_OWN, CAPTURE_ENEMY = -2, -1       # privileged_vector indices of the capture fractions
 VEHICLE_FEATURES = 19
 PRIVILEGED_SIZE = 14 * VEHICLE_FEATURES + 3
@@ -102,6 +122,9 @@ class Config:
     max_grad_norm: float = 1.
     duty: float = .8
     keys: bool = False                # event-based driving (rl.keys) instead of the per-step drive head
+    timeout_hp: bool = False          # score a timeout by the remaining-HP difference (TIMEOUT_HP_SCALE)
+    opponent_mix: str = ''            # e.g. 'win-seeking-pilot:10,stock:7,self-play:3' (pairs per cycle);
+                                      # empty: stock, Win-seeking and (with a pool) self-play in turn
 
     @classmethod
     def from_dict(cls, d):
@@ -321,7 +344,7 @@ def load_policy(path):
 
 
 def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponent='stock', minutes=7, chunk=64,
-                 temperature=1., max_steps=None, keys=False):
+                 temperature=1., max_steps=None, keys=False, timeout_hp=False):
     """One rollout game (worker entry point); writes ``out_path`` (.npz) and returns its summary."""
     from .env import BlitzEnv
     from .teacher import STATIC_MAP, _compact
@@ -384,11 +407,15 @@ def rollout_task(game, map_key, seed, checkpoint, out_path, policy_team, opponen
             step += 1
         winner = info.get('winner') or 0
         outcome = 1. if winner == policy_team else -1.          # a timeout (winner 0) is a loss for both
+        own_hp, enemy_hp = team_hp_fractions(env.privileged_state()['vehicles'], policy_team)
+        if winner == 0 and timeout_hp:
+            outcome = timeout_outcome(own_hp, enemy_hp)
         tally = info.get('tally', {})
         summary = dict(map=map_key, seed=seed, policy_team=policy_team,
                        opponent=SELF_PLAY if self_play else opponent,
                        opponent_checkpoint=Path(opponent).name if self_play else None, winner=winner,
                        outcome=outcome, finish_reason=info.get('finish_reason'), steps=step,
+                       hp_own=round(own_hp, 3), hp_enemy=round(enemy_hp, 3),
                        agent_steps=len(rec['seat']),
                        damage_dealt=sum(r['damage_dealt'] for s, r in tally.items() if s[0] == policy_team),
                        damage_received=sum(r['damage_dealt'] for s, r in tally.items() if s[0] != policy_team),
@@ -599,19 +626,38 @@ def iteration_tasks(game, iteration, cfg, checkpoint, out_dir, seed0=1_000_000, 
     from .evaluate import TRAIN_MAPS
     maps = list(maps or TRAIN_MAPS)
     pool = [str(p) for p in pool]
-    kinds = OPPONENTS + ((SELF_PLAY,) if pool else ())
+    kinds = mix_cycle(cfg.opponent_mix) if cfg.opponent_mix else OPPONENTS + ((SELF_PLAY,) if pool else ())
     tasks = []
     for i in range(cfg.games):
         g = iteration * cfg.games + i
         pair = g // 2
         map_key, seed = maps[pair % len(maps)], seed0 + pair
         kind = kinds[pair % len(kinds)]
-        opponent = pool[(pair // len(kinds)) % len(pool)] if kind == SELF_PLAY else kind
+        if kind == SELF_PLAY and not pool:
+            kind = 'stock'
+        selfplay_index = sum(k == SELF_PLAY for k in kinds[:pair % len(kinds)]) + \
+            (pair // len(kinds)) * sum(k == SELF_PLAY for k in kinds)
+        opponent = pool[selfplay_index % len(pool)] if kind == SELF_PLAY else kind
         tasks.append(dict(game=str(game), map_key=map_key, seed=seed, checkpoint=str(checkpoint),
                           out_path=str(Path(out_dir) / f'{map_key}-{seed}-{1 + i % 2}.npz'), policy_team=1 + i % 2,
                           opponent=opponent, minutes=cfg.game_minutes, chunk=cfg.chunk,
-                          temperature=cfg.temperature, keys=cfg.keys))
+                          temperature=cfg.temperature, keys=cfg.keys, timeout_hp=cfg.timeout_hp))
     return tasks
+
+
+def mix_cycle(spec):
+    """'a:10,b:7,c:3' -> a cycle of 20 opponent kinds, spread evenly (largest remainder)."""
+    counts = {}
+    for part in spec.split(','):
+        name, n = part.rsplit(':', 1)
+        counts[name.strip()] = int(n)
+    total = sum(counts.values())
+    out, given = [], dict.fromkeys(counts, 0)
+    for i in range(total):
+        name = max(counts, key=lambda k: (counts[k] * (i + 1) / total - given[k], counts[k]))
+        given[name] += 1
+        out.append(name)
+    return tuple(out)
 
 
 def save(path, model, critic, optimizer, critic_optimizer, iteration, cfg, reference_path, log):
@@ -800,12 +846,14 @@ def train(args):
     def milestone():
         path = checkpoint_now()
         row = dict(kind='milestone', iteration=iteration, unix=time.time())
-        for name, opponent, seed in (('stock', None, args.milestone_seed), ('start', start_policy, args.milestone_seed)):
+        for name in args.milestone_opponents:
+            opponent = None if name == 'stock' else start_policy if name == 'start' else name
+            seed = args.milestone_seed
             result, behaviour = eval_games(args.game, path, out / f'milestone-{name}-iter{iteration:04d}.jsonl',
                                            args.milestone_pairs, cfg.workers, seed, opponent=opponent,
                                            minutes=args.eval_game_minutes)
             row[name] = dict(result, **behaviour)
-            progress(f"{2 * args.milestone_pairs}-game check vs {name if opponent is None else 'the run start'}: "
+            progress(f"{2 * args.milestone_pairs}-game check vs {'the run start' if name == 'start' else name}: "
                      f"Elo {result.get('elo')} {result.get('ci95')} ({result.get('wins')} W / {result.get('draws')} D / "
                      f"{result.get('losses')} L), still {behaviour.get('still')}, no contact in {behaviour.get('no_contact')}.")
         log.append(row)
@@ -906,6 +954,9 @@ def train(args):
                        presses_per_minute=round(float(np.mean([g['presses_per_minute'] for g in games])), 1)
                        if games and games[0].get('presses_per_minute') is not None else None,
                        **stats)
+            # Per game: opponent, winner, remaining HP fractions and the weighted outcome reward.
+            row['outcomes'] = [[g['opponent'], g['winner'], g.get('hp_own'), g.get('hp_enemy'),
+                                round(OUTCOME_WEIGHT * g['outcome'], 3)] for g in games]
             for opponent in OPPONENTS + (SELF_PLAY,):
                 mine = [g for g in games if g['opponent'] == opponent]
                 if mine:
@@ -925,6 +976,8 @@ def train(args):
               free_gb=round(free_gb(out), 1)))
     if args.final_pairs and free_gb(out) >= args.min_free_gb:
         evaluate_now(args.final_pairs, 'final')
+    if args.final_milestone and args.milestone_hours and free_gb(out) >= args.min_free_gb:
+        milestone()
     emit(dict(kind='done', best=best and {k: best[k] for k in ('iteration', 'elo', 'ci95')}, final=final.name))
 
 
@@ -954,6 +1007,9 @@ def main(argv=None):
     p.add_argument('--milestone-hours', type=float, default=0., help='hours between checks vs stock and vs the start')
     p.add_argument('--milestone-pairs', type=int, default=24)
     p.add_argument('--milestone-seed', type=int, default=960000)
+    p.add_argument('--milestone-opponents', nargs='+', default=['stock', 'start'],
+                   help="stock, start (the run's starting policy) or a strategy, e.g. win-seeking-pilot")
+    p.add_argument('--final-milestone', action='store_true', help='also run the milestone checks at the end')
     p.add_argument('--cpu', action='store_true')
     for f in fields(Config):
         p.add_argument('--' + f.name.replace('_', '-'), type=type(f.default))

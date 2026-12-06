@@ -194,6 +194,31 @@ class TaskTests(unittest.TestCase):
         self.assertAlmostEqual(t['kl_to_bc'], .03)
         self.assertAlmostEqual(t['head_entropy']['key_w'], .2)
 
+    def test_timeout_is_scored_by_the_remaining_hp_difference(self):
+        weighted = lambda own, enemy: ppo.OUTCOME_WEIGHT * ppo.timeout_outcome(own, enemy)
+        self.assertAlmostEqual(weighted(.5, .5), -1.)                      # even: mildly negative
+        self.assertAlmostEqual(weighted(.6, .3), 1.)                       # clear lead: +1 (cap)
+        self.assertAlmostEqual(weighted(.9, .1), 1.)
+        self.assertAlmostEqual(weighted(.3, .6), -3.)                      # clear deficit: as a loss
+        self.assertAlmostEqual(weighted(.55, .5), -1. + 2 * .05 / .3)
+        rows = {(1, 0): dict(health=500, max_health=1000, alive=True), (1, 1): dict(health=300, max_health=1000, alive=False),
+                (2, 0): dict(health=1000, max_health=1000, alive=True), (2, 1): dict(health=0, max_health=1000, alive=False)}
+        self.assertEqual(ppo.team_hp_fractions(rows, 1), (.25, .5))        # a dead tank counts 0
+
+    def test_opponent_mix_cycle_matches_the_shares(self):
+        cycle = ppo.mix_cycle('win-seeking-pilot:10,stock:7,self-play:3')
+        self.assertEqual(len(cycle), 20)
+        self.assertEqual({k: cycle.count(k) for k in set(cycle)}, {'win-seeking-pilot': 10, 'stock': 7, 'self-play': 3})
+        self.assertLessEqual(max(len(r) for r in ''.join('x' if k == 'self-play' else '.' for k in cycle).split('.')), 1)
+        cfg = ppo.Config(games=8, opponent_mix='win-seeking-pilot:10,stock:7,self-play:3', timeout_hp=True)
+        tasks = [t for it in range(5) for t in ppo.iteration_tasks('/g', it, cfg, 'c.pt', '/tmp/x', pool=['/p/a.pt', '/p/b.pt'])]
+        kinds = [('self' if t['opponent'].endswith('.pt') else t['opponent']) for t in tasks[::2]]
+        self.assertEqual((kinds.count('win-seeking-pilot'), kinds.count('stock'), kinds.count('self')), (10, 7, 3))
+        self.assertEqual({t['opponent'] for t in tasks if t['opponent'].endswith('.pt')}, {'/p/a.pt', '/p/b.pt'})
+        self.assertTrue(all(t['timeout_hp'] for t in tasks))
+        no_pool = ppo.iteration_tasks('/g', 0, cfg, 'c.pt', '/tmp/x')
+        self.assertFalse(any(t['opponent'] == ppo.SELF_PLAY for t in no_pool))
+
 
 @requires_game
 class SmokeTests(unittest.TestCase):
