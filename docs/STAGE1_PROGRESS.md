@@ -861,3 +861,4 @@ Smoke test (9 iterations of 1-minute games, all timeouts): outcome rewards -2.24
 even HP -1.0, own 0.926 vs enemy 0.754 -> +0.15, own 0.788 vs 0.974 -> -2.24.
 - 08:53Z PPO `run6` iteration 0: held-out 24-game Elo vs stock 41.5 [-37.0, 114.5] (1 W / 18 D / 5 L), still 0.745, presses/min 24.7, first contact 47.1 s; KL to BC None, update KL None, lr None, key entropy [None, None, None, None].
 - 09:03Z PPO `run6` iteration 0: 24-game Elo vs stock 11.3 [-72.0, 71.0] (1 W / 16 D / 7 L), still None over the last 0 iterations.
+- 10:07Z PPO `run6` iteration 13: held-out 24-game Elo vs stock -20.4 [-131.9, 56.3] (0 W / 16 D / 8 L), still 0.774, presses/min 21.7, first contact 50.7 s; KL to BC 0.13106, update KL 0.00848, lr 4e-05, key entropy [0.0746, 0.073, 0.027, 0.0641].
