@@ -886,3 +886,4 @@ even HP -1.0, own 0.926 vs enemy 0.754 -> +0.15, own 0.788 vs 0.974 -> -2.24.
 - 07:13Z PPO `run6` iteration 229: 48-game Elo vs stock 41.5 [-12.3, 85.5] (4 W / 32 D / 12 L), still 0.766 over the last 4 iterations.
 - 07:32Z PPO `run6` iteration 229: 48-game check vs stock: Elo -20.4 [-81.3, 34.1] (0 W / 32 D / 16 L), still 0.725, no contact in 0.
 - 07:47Z PPO `run6` iteration 229: 48-game check vs win-seeking-pilot: Elo -341.7 [-568.8, -238.0] (1 W / 5 D / 42 L), still 0.707, no contact in 0.
+- 08:17Z PPO `run6` iteration 229: 48-game check vs the run start: Elo 85.5 [63.7, 100.0] (0 W / 46 D / 2 L), still 0.779, no contact in 15.
