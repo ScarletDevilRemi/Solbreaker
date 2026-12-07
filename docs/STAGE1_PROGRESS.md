@@ -878,3 +878,4 @@ even HP -1.0, own 0.926 vs enemy 0.754 -> +0.15, own 0.788 vs 0.974 -> -2.24.
 - 22:08Z PPO `run6` iteration 143: 24-game Elo vs stock -20.4 [-131.9, 71.0] (1 W / 14 D / 9 L), still 0.794 over the last 4 iterations.
 - 23:09Z PPO `run6` iteration 155: held-out 24-game Elo vs stock 41.5 [-54.1, 129.0] (3 W / 14 D / 7 L), still 0.778, presses/min 22.3, first contact 52.9 s; KL to BC 0.13312, update KL 0.00962, lr 5e-05, key entropy [0.0752, 0.067, 0.0272, 0.0587].
 - 00:23Z PPO `run6` iteration 170: held-out 24-game Elo vs stock 26.5 [-37.0, 100.0] (3 W / 13 D / 8 L), still 0.752, presses/min 24.8, first contact 50.6 s; KL to BC 0.13308, update KL 0.00912, lr 5e-05, key entropy [0.0688, 0.0679, 0.0261, 0.061].
+- 01:33Z PPO `run6` iteration 184: held-out 24-game Elo vs stock -4.4 [-110.7, 85.5] (3 W / 11 D / 10 L), still 0.74, presses/min 27.3, first contact 43.4 s; KL to BC 0.13135, update KL 0.00924, lr 5e-05, key entropy [0.0744, 0.0736, 0.0265, 0.0631].
