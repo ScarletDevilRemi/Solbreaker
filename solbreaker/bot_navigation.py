@@ -60,6 +60,15 @@ class Search:
     landmark_terms: tuple = ()
 
 
+@dataclass
+class _CaptureDestination:
+    key: tuple
+    node: int | None
+    goal: tuple | None
+    alternatives: list | None = None
+    previous_failure: Search | None = None
+
+
 class Navigation:
     CELL = 2.
     MAX_CELLS = 262144
@@ -109,9 +118,15 @@ class Navigation:
         # installed as a hard gate by build(). XML/static slope stays hard.
         self.actor_climb_edges = {}
         self.actor_climb_costs = {}
+        # Optional per-actor terrain masks (cell -> walkable). Stock builds
+        # install none, so actor_walkable() is the shared walkable grid.
+        self.actor_terrain_cells = {}
         self.removed = set()
         self.generation = 0
         self.searches = {}
+        # Encounter endpoints resolved by capture_goal(); only optional match
+        # strategies call it.
+        self._capture_destinations = {}
         self.queue = deque()
         self.routes = OrderedDict()
         self._landmark_fields = {}
@@ -460,10 +475,14 @@ class Navigation:
         cells and their neighbours, not a full-map rebuild in a battle tick.
         """
         nodes=np.arange(self.nx*self.nz) if nodes is None else nodes
+        self._edges[nodes]=self._edge_masks(nodes,self.walkable.ravel(),self.slope)
+
+    def _edge_masks(self, nodes, flat, slope):
+        """Directed edge bits for ``nodes`` over a walkable mask and slope limit."""
         z,x=np.divmod(nodes,self.nx)
-        flat=self.walkable.ravel();height=self.heights.ravel()
+        height=self.heights.ravel()
         masks=np.zeros(len(nodes),dtype=np.uint8)
-        limit=math.tan(self.slope)*self.cell
+        limit=math.tan(slope)*self.cell
         for bit,(dx,dz,length) in enumerate(self.NEIGHBOURS):
             xx,zz=x+dx,z+dz
             valid=(xx>=0)&(xx<self.nx)&(zz>=0)&(zz<self.nz)
@@ -478,7 +497,7 @@ class Navigation:
                     &(np.abs(height[target]-height[horizontal])<=limit)
                     &(np.abs(height[target]-height[vertical])<=limit))
             masks |= allowed.astype(np.uint8)<<bit
-        self._edges[nodes]=masks
+        return masks
 
     def _configured_uphill_slope(self, definition):
         """A healthy at-rest traction estimate, not a moving tank's hard limit."""
@@ -561,10 +580,17 @@ class Navigation:
         z=math.floor((position[2]-self.bounds[1])/self.cell)
         return z*self.nx+x if 0<=x<self.nx and 0<=z<self.nz else None
 
-    def nearest(self, position, rings=6, *, blocked=()):
+    def actor_walkable(self, entity, node):
+        if node is None or not self.walkable.ravel()[node]:
+            return False
+        cells = self.actor_terrain_cells.get(entity)
+        return cells is None or bool(cells[node])
+
+    def nearest(self, position, rings=6, *, blocked=(), entity=None):
         node=self.node(position)
         if node is None:return None
         z,x=divmod(node,self.nx)
+        cells=self.actor_terrain_cells.get(entity)
         for r in range(rings+1):
             best=None
             for dz in range(-r,r+1):
@@ -573,11 +599,61 @@ class Navigation:
                     xx,zz=x+dx,z+dz
                     if 0<=xx<self.nx and 0<=zz<self.nz and self.walkable[zz,xx]:
                         candidate=zz*self.nx+xx
-                        if candidate in blocked:continue
+                        if candidate in blocked or cells is not None and not cells[candidate]:continue
                         rank=((self.point(candidate)[0]-position[0])**2+(self.point(candidate)[2]-position[2])**2,candidate)
                         if best is None or rank<best:best=rank
             if best is not None:return best[1]
         return None
+
+    def capture_goal(self, entity, preferred, circle, stop, blocked=(), failed=None):
+        """Resolve one Encounter order. A* still owns reachability and its tick budget."""
+        key = (self.generation, preferred, circle.position, circle.radius, stop, blocked)
+        state = self._capture_destinations.get(entity)
+        if state is None or state.key != key:
+            node = self.nearest(preferred, blocked=blocked, entity=entity)
+            usable = node is not None and circle.contains(self.point(node))
+            state = _CaptureDestination(key, node, preferred if usable else None)
+            self._capture_destinations[entity] = state
+            # An old task's exhausted search cannot reject a fresh assignment.
+            if not usable and failed is not None and failed.done and not failed.path:
+                state.previous_failure = failed
+        if state.goal is not None:
+            # Preserve the ordinary planner's retry behavior for a legal
+            # preferred endpoint. Only replacement cells advance after failure.
+            if state.alternatives is None:
+                return state.goal
+            if (failed is None or failed is state.previous_failure or not failed.done or failed.path
+                    or failed.goal != state.node or failed.generation != self.generation
+                    or failed.blocked != blocked):
+                return state.goal
+        if state.alternatives is None:
+            # Enumerate within the clipped capture rectangle once per actor,
+            # geometry generation and exclusion set. Leave room to brake inside.
+            cx, _, cz = circle.position
+            radius = max(0., circle.radius - stop)
+            x0, z0 = self.bounds[:2]
+            columns = range(max(0, math.ceil((cx-radius-x0)/self.cell-.5)),
+                            min(self.nx, math.floor((cx+radius-x0)/self.cell-.5)+1))
+            rows = range(max(0, math.ceil((cz-radius-z0)/self.cell-.5)),
+                         min(self.nz, math.floor((cz+radius-z0)/self.cell-.5)+1))
+            candidates = []
+            for z in rows:
+                for x in columns:
+                    node = z*self.nx+x
+                    if node == state.node or node in blocked or not self.actor_walkable(entity, node):
+                        continue
+                    px, _, pz = self.point(node)
+                    if (px-cx)**2 + (pz-cz)**2 <= radius**2:
+                        candidates.append(((px-preferred[0])**2 + (pz-preferred[2])**2, node))
+            state.alternatives = sorted(candidates, reverse=True)
+        # Try each endpoint at most once. An empty list leaves only the driver's
+        # existing short, clearance-checked approach until the graph changes.
+        if state.alternatives:
+            _, state.node = state.alternatives.pop()
+            state.goal = self.point(state.node)
+        else:
+            state.node = state.goal = None
+        return state.goal
 
     def traversable(self, a, b, *, blocked=(), climb_edges=None):
         az,ax=divmod(a,self.nx);bz,bx=divmod(b,self.nx)
@@ -653,7 +729,7 @@ class Navigation:
         Explicit restart reconnects from the live position to a compatible tail.
         """
         blocked=self._blocked_snapshot(blocked)
-        a,b=self.nearest(start,blocked=blocked),self.nearest(goal,blocked=blocked)
+        a,b=self.nearest(start,blocked=blocked,entity=entity),self.nearest(goal,blocked=blocked,entity=entity)
         if a is None or b is None:
             self.cancel(entity)
             return None

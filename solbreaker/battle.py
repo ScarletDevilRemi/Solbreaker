@@ -529,6 +529,13 @@ def destructible_state(arena):
     return state
 
 
+def _hidden_from(data, vehicle, player):
+    """An event about ``vehicle`` tagged (or, untagged, currently) concealed from ``player``'s team."""
+    if 'hidden_from_team' in data:
+        return data['hidden_from_team'] == player.team
+    return vehicle is not None and mad_games.concealed(vehicle, player.team)
+
+
 def module_snapshot(arena, vehicle):
     """(critical, destroyed) module IDs; arenas without module state are healthy."""
     state = getattr(arena,'module_state',None)
@@ -1571,6 +1578,9 @@ def event_messages(arena, player, events):
                     health = d.get('health', actor.health)
                     result += vehicle_property(client_actor, 3, struct.pack('<h', health))
                     result += health_changed(client_actor, health, 0)
+                    if 'critical' in d:
+                        result += module_state_messages(client_actor, d['critical'], d['destroyed'])
+                        result += state_modifiers_message(client_actor, d['modifiers'])
                 if not d['enabled'] and _can_view_reload(arena, player, actor):
                     allied_reload.add(event.actor)
         elif event.kind == 'uprising_cloak_fx' and actor.team == player.team:
@@ -1615,7 +1625,10 @@ def event_messages(arena, player, events):
             if stopped or any(row[0] == d['ident'] for row in active):
                 result += active_equipment_message(arena, actor, active, entity_id=client_actor)
         elif event.kind=='module_state':
-            # Immutable snapshots from the event, not the live vehicle state.
+            # Immutable snapshots from the event, not the live vehicle state. An
+            # enemy concealed from this team: nothing (sent on reveal, mad_cloak).
+            if not own and _hidden_from(d, actor, player):
+                continue
             result += module_state_messages(client_actor, d['critical'], d['destroyed'])
             if own:
                 result += module_damage_message(event.actor, d['reason'], d['extra'])
@@ -1624,7 +1637,8 @@ def event_messages(arena, player, events):
         elif event.kind=='module_repair' and own:
             result += module_repair_message(event.actor, d['extra'], d['progress'], d['duration'])
         elif event.kind=='state_modifiers':
-            result += state_modifiers_message(client_actor, d['modifiers'])
+            if own or not _hidden_from(d, actor, player):
+                result += state_modifiers_message(client_actor, d['modifiers'])
         elif event.kind=='armor_states':
             # Arena stores a complete immutable snapshot on the event.  Every
             # observer needs it because property16 controls public geometry.
@@ -1701,13 +1715,15 @@ def event_messages(arena, player, events):
                       else victim is not None and mad_games.concealed(victim, player.team))
             if not hidden:
                 result += shot_feedback(client_target,d['outcome'])
-        elif event.kind=='damage_statistics' and own:
+        elif event.kind=='damage_statistics' and own and d.get('hidden_from_team') != player.team:
+            # Damage to an enemy the shooter's team cannot see is not shown (the
+            # cumulative counter catches up with the next visible hit).
             # Avatar cell property 10 (+0x118): cumulative damage dealt.
             result += b'\x13\xa8'+struct.pack('<I',d['damage'])
         elif event.kind=='blocked_statistics' and own:
             # Property 11 (+0x11c): cumulative damage blocked by armor.
             result += b'\x13\xa9'+struct.pack('<I',d['damage'])
-        elif event.kind=='assisted_statistics' and own:
+        elif event.kind=='assisted_statistics' and own and d.get('hidden_from_team') != player.team:
             # Property 12 (+0x120): damage assisted by immobilisation.
             result += b'\x13\xaa'+struct.pack('<I',d['damage'])
         elif event.kind=='health':

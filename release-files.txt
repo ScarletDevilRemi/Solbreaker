@@ -342,10 +342,16 @@ solbreaker/benchmark_submission.py
 solbreaker/big_boss.py
 solbreaker/bootstrap.py
 solbreaker/bot_ai.py
+solbreaker/bot_capture_corridor.py
+solbreaker/bot_elo_supplies.py
+solbreaker/bot_match_strategy.py
 solbreaker/bot_navigation.py
+solbreaker/bot_objective_access.py
 solbreaker/bot_orders.py
 solbreaker/bot_roster.py
+solbreaker/bot_team_focus.py
 solbreaker/bot_traffic.py
+solbreaker/bot_win_seeking.py
 solbreaker/build_info.py
 solbreaker/camouflage.py
 solbreaker/captures.py
